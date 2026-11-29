@@ -67,7 +67,7 @@ from .sessions import SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, p
 from .store import SAVINGS_FIELDS, month_start
 from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
-from . import agenttools, datapolicy, outcomes, screening
+from . import agenttools, datapolicy, outcomes, redact, screening
 from . import work as worktypes
 from .success import SETTING as SUCCESS_SETTING
 from .success import VERSION_SETTING as SUCCESS_VERSION
@@ -185,7 +185,7 @@ def parse_tags(value: str) -> dict[str, str]:
 # API's compaction (responses_compact.py), and the exploration arm of a task start and the level it would have had
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
-                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", *worktypes.TAGS)
+                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "screen_redacted", *worktypes.TAGS)
 
 
 # Claude Code's own labels (its LLM-gateway headers; the last two with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1, which `meritorder
@@ -825,6 +825,8 @@ class Gateway:
         team = self.cfg.team(principal.team)
         if team.agent_tools.mode == "enforce":
             body, _ = self.agent_tools(body, "anthropic", team)  # counted as it would be sent
+        if team.screening.secrets != "off":
+            body, _ = self.redact_secrets(body, team, refuse=False)  # a count never refuses; the provider sees no secret
         requested = str(body.get("model") or "")
         model = self.cfg.model(requested)
         if model is None and requested not in ("", self.cfg.routing.auto_model) and self.cfg.tier(requested) is None:
@@ -877,6 +879,8 @@ class Gateway:
                 raise GatewayError(404, f"embedding model '{body.get('model')}' is not configured", "not_found_error")
             if not team.allows_model(model.name):
                 raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+            if team.screening.secrets != "off":
+                body, _ = self.redact_secrets(body, team)
             await self.admit(principal, team, count(body.get("input")))
             routes = self.embedding_routes(model, team, headers)
             done = await self.embed_on(model, routes, body)
@@ -996,6 +1000,10 @@ class Gateway:
             # Before anything reads the request: what's left out is left out every turn, so routing, sessions and the
             # prompt cache all see the same request turn to turn.
             body, tool_tags = self.agent_tools(body, client_fmt, team)
+        if team.screening.secrets != "off":
+            # Before anything reads it too: the same secret becomes the same marker every turn (redact.py, decision 79).
+            body, redacted = self.redact_secrets(body, team)
+            tool_tags = {**tool_tags, **redacted}
         stream = bool(body.get("stream"))
         sid, _ = session_id(headers, body, client_fmt, principal.user_id)
         thread = sid + thread_suffix(headers)  # the conversation within the session (a subagent, a side request)
@@ -1368,6 +1376,26 @@ class Gateway:
             self._tools_noted.clear()
         for field_, value in fresh:
             self.spawn(self.state.hset_json(f"agenttools:seen:{team}", field_, value))
+
+    def redact_secrets(self, body: dict, team: TeamConfig, refuse: bool = True) -> tuple[dict, dict[str, str]]:
+        """The request with its secrets replaced by markers, and its ledger tag (``screen_redacted``: the kinds). With the
+        team on ``block`` (and ``refuse``), a secret in the new messages refuses the request with a 400 that says what
+        kind it was and where, never the secret. A failure in the scan sends the request as it was, and is logged."""
+        t0 = time.perf_counter()
+        try:
+            out, found, new = redact.redact_body(body)
+        except Exception as e:  # noqa: BLE001
+            log.warning("secret scanning failed: %s", e)
+            return body, {}
+        self.metrics.observe("meritorder_secret_scan_seconds", {}, time.perf_counter() - t0)
+        if refuse and team.screening.secrets == "block" and new:
+            self.metrics.inc("meritorder_secrets_blocked_total", {"team": team.name})
+            what = "; ".join(f"{', '.join(sorted(kinds))} in a {where.replace('_', ' ')}" for where, kinds in sorted(new.items()))
+            raise GatewayError(400, f"this request carries a secret ({what}), and team '{team.name}' refuses requests that do. "
+                                    "Take it out of the conversation (or rewind past it) and send it again.", "invalid_request_error")
+        for kind, n in found.items():
+            self.metrics.inc("meritorder_secrets_redacted_total", {"kind": kind, "team": team.name}, n)
+        return out, ({"screen_redacted": "+".join(sorted(found))} if found else {})
 
     def screen(self, session: Session, body: dict, team: str) -> dict[str, str]:
         """Request screening in shadow mode (screening.py): what's new since the session's last turn, as ledger tags and

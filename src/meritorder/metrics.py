@@ -21,6 +21,8 @@ HISTOGRAMS = {
                                     (0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300)),
     "meritorder_screening_seconds": ("Time spent screening a request's new messages in shadow mode (screening.py).",
                                      (0.00005, 0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01)),
+    "meritorder_secret_scan_seconds": ("Time spent finding and redacting secrets in a request (redact.py), for teams with "
+                                       "screening.secrets on.", (0.0001, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.1)),
     "meritorder_work_embedding_seconds": ("The work classifier's embedding of a task's first prompt and its comparison with each "
                                           "type's examples (work.py), from the task's start.",
                                           (0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5)),
@@ -89,6 +91,11 @@ class Metrics:
                                                  "continuation), failed (couldn't be kept).",
             "meritorder_learned_router_total":"Requests the learned router saw, by mode and outcome (used, agrees, shadow, unsure, "
                                                "stale, missing, failed; named: a named model's request, recorded for training).",
+            "meritorder_secrets_redacted_total": "Secrets replaced with a marker before a request went to the provider, by kind and "
+                                                 "team (screening.secrets redact or block; decision 79). The whole history is "
+                                                 "scanned each turn, so a secret counts on every request that carries it.",
+            "meritorder_secrets_blocked_total": "Requests refused because their new messages carried a secret, by team "
+                                                "(screening.secrets: block).",
             "meritorder_work_tasks_total": "Tasks started, by team, work type and what set it (rules: subagent, command, wording or "
                                            "none); an embedding's label replaces the rules' after this (work.py, decision 78).",
             "meritorder_work_embeddings_total": "The work classifier's embeddings of task starts, by outcome: labeled, below_min_score, "

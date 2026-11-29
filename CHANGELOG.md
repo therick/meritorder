@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Secrets in requests, per team (`screening.secrets`): `redact` replaces each key, token, private key or database
+  password with a marker that's the same every turn (so prompt caches keep hitting) before the request is routed;
+  `block` refuses a request whose new messages carry one. Prompts, tool results, tool calls, embedding inputs,
+  `count_tokens` and batches; tagged `screen_redacted` (decision 79). Request screening's settings are now on the
+  console (Configuration → Teams).
 - Work types for reports: each task (a prompt and every request an agent sends for it) is labeled once with what it asks
   for (review, tests, bugfix, feature, ...), and its requests carry `task`, `work`, `work_by` and `work_did` (what the
   agent did: edits by kind of file, test and build runs). Each team picks the rules (the default, free), embeddings

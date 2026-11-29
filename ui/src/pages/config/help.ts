@@ -322,3 +322,9 @@ export const WORK = {
   medium_requests: "A task with at least this many requests counts as medium effort. Default 5.",
   hard_requests: "A task with at least this many requests counts as hard. Default 25.",
 } as const;
+
+export const SCREENING = {
+  section: "What agents' requests carry that a security team would want to know, and the keys in them. Only kinds and counts are kept, never the text or the key.",
+  mode: "Shadow: hidden Unicode, keys, risky tool calls (a download piped to a shell, uploads, credential reads, config writes) and untrusted content are recorded as ledger tags (`screen`) and metrics; nothing is changed or refused. Off: not looked at.",
+  secrets: "Keys, tokens, private keys, passwords in database URLs and the like, in anything going to the provider: the system prompt, prompts, tool results, tool calls, the whole history every turn. Redact: each is replaced with a marker such as `[REDACTED:github:1a2b3c4d]`, the same for the same secret every turn, so the prompt cache keeps hitting and the model can still tell keys apart. Block: a request whose new messages carry one is refused with an error saying what kind and where; one already in the history is redacted. Requests carrying one are tagged `screen_redacted`.",
+} as const;

@@ -103,9 +103,9 @@ an admin; keys in tool arguments and results recorded or blocked; per-team tool 
 for agents, per-person OAuth tokens for servers that act as each person, one endpoint joining several servers' tools,
 and limits per tool.
 
-1. **Secret scanning on prompts.** API keys, tokens, private keys and database URLs found by pattern and entropy
-   rules, then redacted, blocked or alerted on, per team. Only the kind and position are recorded, never the value.
-   Responses are scanned too.
+1. **Secret scanning on prompts.** Built (decision 79, `screening.secrets`): keys, tokens, private keys, database
+   passwords and random-looking assigned values redacted with stable markers, or new ones blocked, per team. Next:
+   responses, as they stream.
 2. **Input normalization.** Base64 and hex decoded; invisible Unicode (tag characters, zero-width, bidi overrides)
    and mixed-script lookalikes flagged. Its results feed the other checks.
 3. **Prompt-injection signals in agent sessions.** Risky tool calls (sending data to a URL taken from untrusted
