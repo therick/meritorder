@@ -28,7 +28,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from .screening import SECRETS
+from .screening import B64, SECRETS, decoded
 
 MAX_STRING = 4_000_000  # a string longer than this isn't scanned (an inlined file of that size is data, not a prompt)
 
@@ -50,6 +50,11 @@ MARKER = re.compile(r"\[REDACTED:[a-z_]+:[0-9a-f]{8}\]")
 SKIP_BLOCKS = {"thinking", "redacted_thinking", "image", "document", "input_image", "input_file", "reasoning"}
 SKIP_KEYS = {"type", "role", "id", "tool_use_id", "tool_call_id", "call_id", "name", "model", "signature", "data", "media_type",
              "encrypted_content", "cache_control", "url", "image_url", "file_id", "status", "index"}
+
+
+def _real_assignment(text: str) -> bool:
+    m = ASSIGNED.search(text)
+    return bool(m) and not PLACEHOLDER.search(m.group(1)) and entropy(m.group(1)) >= 3.0
 
 
 def entropy(s: str) -> float:
@@ -111,6 +116,18 @@ def _redact(text: str, found: Counter | None) -> str:
             return m.group(0)[: s - m.start()] + marker(kind, m.group(group)) + m.group(0)[e - m.start():]
 
         text = rx.sub(swap, text)
+    if len(text) >= 24 and B64.search(text):
+        # A secret base64-encoded (a Kubernetes Secret's data, a basic-auth header): the whole run becomes the marker.
+
+        def encoded(m: re.Match) -> str:
+            inner = decoded(m.group(0))
+            if inner and any(rx.search(inner[0]) for _, rx in SECRETS) or inner and ASSIGNED.search(inner[0]) and _real_assignment(inner[0]):
+                if found is not None:
+                    found["encoded_secret"] += 1
+                return marker("encoded_secret", m.group(0))
+            return m.group(0)
+
+        text = B64.sub(encoded, text)
     low = text.lower()
     if any(t in low for t in ASSIGNED_TRIGGERS) and ASSIGNED.search(text):
 

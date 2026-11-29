@@ -2375,3 +2375,17 @@ default).
 
 **Revisit if:** `meritorder_tool_calls_blocked_total` shows the rules holding back calls people meant (they'd run them by
 hand, or turn it off); or Codex's patches need reading (`apply_patch` writing configuration isn't caught).
+
+## 81. Input normalization: base64 and hex decoded and read with the same rules
+
+**Why:** the simplest way past a pattern is to encode what it looks for: a key in a Kubernetes Secret's base64, a
+`curl | sh` as `echo … | base64 -d | bash`, a lookalike letter in a domain.
+
+**How:** runs of 24 or more base64 (standard or URL-safe) or hex characters are decoded, and kept only when they decode
+to text (UTF-8, 95% printable): hashes, ids and binary data decode to noise and are dropped, so no new false alarms come
+from them. The decoded text goes through the same rules (keys, hidden characters, the shell rules, as `encoded_<kind>`),
+and redaction replaces an encoded secret's whole run. Two new rules: decoding something into a shell (`decode_to_shell`),
+and words mixing Latin with Cyrillic or Greek letters (`homoglyph`). It adds well under a millisecond to a turn.
+
+**Not chosen:** decoding everything (URL encoding, ROT13, gzip, nested encodings): each adds false alarms for little
+gain; added when screening's numbers show a need.

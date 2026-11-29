@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Screening reads through base64 and hex: keys and shell commands hidden in them are found (`encoded_secret`,
+  `encoded_pipe_to_shell`, ...), and redaction replaces an encoded secret whole. New kinds: `decode_to_shell`
+  (`base64 -d | sh`) and `homoglyph` (Latin mixed with Cyrillic or Greek in a word) (decision 81).
 - Risky tool calls in models' answers, per team (`screening.tool_calls`: `after_untrusted` or `always`): a call the
   screening rules mark risky (`curl | sh`, uploads, credential reads, config writes, a key in its arguments) is replaced
   with a short notice before the agent gets it, in streams too; the turn then ends so the person sees why. Secrets the

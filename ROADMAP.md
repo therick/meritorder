@@ -106,7 +106,8 @@ and limits per tool.
 1. **Secret scanning on prompts.** Built (decision 79, `screening.secrets`): keys, tokens, private keys, database
    passwords and random-looking assigned values redacted with stable markers, or new ones blocked, per team. Next:
    responses, as they stream.
-2. **Input normalization.** Base64 and hex decoded; invisible Unicode (tag characters, zero-width, bidi overrides)
+2. **Input normalization.** Built (decision 81): base64 and hex decoded and read with the same rules, decode-and-run
+   commands, mixed-script words. Next: other encodings (URL, ROT13, Unicode escapes). Base64 and hex decoded; invisible Unicode (tag characters, zero-width, bidi overrides)
    and mixed-script lookalikes flagged. Its results feed the other checks.
 3. **Prompt-injection signals in agent sessions.** Blocking built (decision 80, `screening.tool_calls`): risky tool
    calls in answers are held back, always or after untrusted content. Next: hosted detectors on untrusted results. Risky tool calls (sending data to a URL taken from untrusted
