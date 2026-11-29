@@ -714,6 +714,23 @@ class MemoryStore(MemoryBatches, MemoryStored):
     async def record_work_label(self, row: dict) -> None:
         self.__dict__.setdefault("_work_labels", []).append(dict(row))
 
+    async def record_audit(self, row: dict) -> None:
+        self.__dict__.setdefault("_audit", []).append(dict(row))
+
+    async def audit_summary(self, start: datetime, end: datetime, team: str | None = None) -> list[dict]:
+        """The security audit's samples by team and kind: how many, how many held an injection, and their cost."""
+        note_answer("memory")
+        out: dict[tuple, dict] = {}
+        for r in self.__dict__.get("_audit", []):
+            if start <= r["ts"] < end and (team is None or r["team"] == team):
+                g = out.setdefault((r["team"], r["kind"]), {"team": r["team"], "kind": r["kind"], "samples": 0, "injections": 0,
+                                                            "risky_after": 0, "cost": 0.0})
+                g["samples"] += 1
+                g["injections"] += int(bool(r["injection"]))
+                g["risky_after"] += int(bool(r.get("risky_after")) and bool(r["injection"]))
+                g["cost"] += r.get("cost") or 0.0
+        return list(out.values())
+
     async def work_labels(self, start: datetime, end: datetime, team: str | None = None) -> list[dict]:
         """The labeling model's labels, counted by what each classifier said and what it said (``n``), with their cost."""
         note_answer("memory")
@@ -1511,10 +1528,25 @@ CREATE TABLE IF NOT EXISTS work_centroids (
     PRIMARY KEY (model, work)
 );
 """
+# The security audit (decision 83): each sampled untrusted result's verdict, never the result.
+SCHEMA_V27 = """
+CREATE TABLE IF NOT EXISTS audit_samples (
+    id bigserial PRIMARY KEY,
+    ts timestamptz NOT NULL,
+    team text NOT NULL,
+    tool text,
+    injection boolean NOT NULL,
+    kind text,
+    risky_after boolean NOT NULL DEFAULT false,
+    model text,
+    cost double precision NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS audit_samples_ts ON audit_samples (ts);
+"""
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
-              (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26)]
+              (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)
@@ -1967,6 +1999,26 @@ class PostgresStore(PostgresBatches, PostgresStored):
         return [{"work": r["work"], "by": r["by"], "level": r["level"], "effort": r["effort"], "did": r["did"], "tasks": int(r["tasks"]),
                  "requests": int(r["requests"]), "cost": float(r["cost"]), "input_tokens": int(r["input_tokens"]),
                  "output_tokens": int(r["output_tokens"])} for r in rows]
+
+    async def record_audit(self, row: dict) -> None:
+        async with self.pool.acquire() as c:
+            await c.execute("INSERT INTO audit_samples (ts, team, tool, injection, kind, risky_after, model, cost) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                            row["ts"], row["team"], row.get("tool"), bool(row["injection"]), row.get("kind"), bool(row.get("risky_after")),
+                            row.get("model"), float(row.get("cost") or 0))
+
+    async def audit_summary(self, start: datetime, end: datetime, team: str | None = None) -> list[dict]:
+        note_answer("postgres")
+        where, args = ["ts >= $1", "ts < $2"], [start, end]
+        if team is not None:
+            args.append(team)
+            where.append("team = $3")
+        sql = ("SELECT team, kind, count(*) AS samples, count(*) FILTER (WHERE injection) AS injections, "
+               "count(*) FILTER (WHERE injection AND risky_after) AS risky_after, coalesce(sum(cost), 0) AS cost "
+               f"FROM audit_samples WHERE {' AND '.join(where)} GROUP BY 1, 2")
+        async with self.pool.acquire() as c:
+            rows = await c.fetch(sql, *args)
+        return [{"team": r["team"], "kind": r["kind"], "samples": int(r["samples"]), "injections": int(r["injections"]),
+                 "risky_after": int(r["risky_after"]), "cost": float(r["cost"])} for r in rows]
 
     async def record_work_label(self, row: dict) -> None:
         async with self.pool.acquire() as c:

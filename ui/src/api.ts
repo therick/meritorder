@@ -791,6 +791,11 @@ export class Api {
     return this.send<JudgedEstimate>("POST", "/v1/admin/judged-labels/estimate", { team, settings, days });
   }
 
+  /** What screening, redaction, held-back tool calls, moderation and the audit found. */
+  security(range: Range) {
+    return this.get<SecurityReport>(`/v1/reports/security?${new URLSearchParams({ start: range.start, end: range.end })}`);
+  }
+
   /** What the tasks asked for (decision 78): per work type, tasks, cost, levels, effort, and the classifiers' agreement. */
   work(range: Range) {
     return this.get<WorkReport>(`/v1/reports/work?${new URLSearchParams({ start: range.start, end: range.end })}`);
@@ -1092,4 +1097,21 @@ export interface WorkTypeDef {
   agent_types: string[];
   commands: string[];
   examples: string[];
+}
+
+/** GET /v1/reports/security (decisions 71, 79-83). */
+export interface SecurityReport {
+  start: string;
+  end: string;
+  team: string | null;
+  requests: number;
+  untrusted: number;
+  findings: Record<string, number>;
+  redacted: Record<string, number>;
+  blocked: Record<string, number>;
+  response: Record<string, number>;
+  moderation: Record<string, number>;
+  audit: { team: string; samples: number; injections: number; risky_after: number; cost: number; kinds: Record<string, number>; share: number | null }[];
+  settings: Record<string, { screening: string; secrets: string; tool_calls: string; moderation: string; audit: boolean }>;
+  answered_by?: string;
 }

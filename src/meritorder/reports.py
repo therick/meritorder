@@ -620,6 +620,60 @@ def build_router(gateway) -> APIRouter:
                 "work_types": [{"name": t.name, "description": t.description} for t in gateway.cfg.classification.types],
                 "modes": modes, "answered_by": answered_by()}
 
+    @router.get("/security")
+    async def security_report(
+        request: Request,
+        start: str | None = Query(None, description="YYYY-MM-DD, inclusive (default: first of this month)"),
+        end: str | None = Query(None, description="YYYY-MM-DD, exclusive (default: tomorrow)"),
+        team: str | None = None,
+    ):
+        """What screening, redaction, held-back tool calls, moderation and the security audit found (decisions 71, 79-83):
+        requests by kind of finding, from the ledger's tags, and the audit's injection rate in untrusted content. Admins
+        and finance see every team (or one, with ``team``), team leads their own."""
+        p = await principal(request)
+        if not (p.at_least("finance") or p.role == "team_lead"):
+            raise HTTPException(403, "finance, admins and team leads only")
+        scope = team if p.at_least("finance") else p.team
+        s = _parse_day(start, month_start())
+        e = _parse_day(end, datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+        if e <= s:
+            raise HTTPException(400, "end must be after start")
+
+        counted = {"total": 0}
+
+        async def kinds(tag: str, strip: str = "") -> dict[str, int]:
+            out: dict[str, int] = {}
+            for r in await gateway.store.summary(s, e, f"tag:{tag}", team=scope):
+                key = str(r["key"])
+                if tag == "screen":
+                    counted["total"] += int(r["requests"])  # every request, from the same rows (a tag breakdown reads the ledger)
+                if key == "(untagged)":
+                    continue
+                for k in (key.removeprefix(strip).split("+") if key.startswith(strip) else [key]):
+                    out[k] = out.get(k, 0) + int(r["requests"])
+            return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+        audit = await gateway.store.audit_summary(s, e, scope)
+        by_team: dict[str, dict] = {}
+        for r in audit:
+            t = by_team.setdefault(r["team"], {"team": r["team"], "samples": 0, "injections": 0, "risky_after": 0, "cost": 0.0, "kinds": {}})
+            for k in ("samples", "injections", "risky_after", "cost"):
+                t[k] += r[k]
+            if r["kind"] != "none" and r["injections"]:
+                t["kinds"][r["kind"]] = t["kinds"].get(r["kind"], 0) + r["injections"]
+        for t in by_team.values():
+            t["share"] = round(t["injections"] / t["samples"], 4) if t["samples"] else None
+            t["cost"] = round(t["cost"], 6)
+        settings = {t.name: {"screening": t.screening.mode, "secrets": t.screening.secrets, "tool_calls": t.screening.tool_calls,
+                             "moderation": t.moderation.mode, "audit": t.audit.enabled}
+                    for t in gateway.cfg.teams if scope is None or t.name == scope}
+        findings = await kinds("screen")
+        return {"start": s.isoformat(), "end": e.isoformat(), "team": scope, "requests": counted["total"],
+                "findings": findings, "untrusted": sum((await kinds("screen_untrusted")).values()),
+                "redacted": await kinds("screen_redacted"), "blocked": await kinds("screen_blocked"),
+                "response": await kinds("screen_response"), "moderation": await kinds("moderation", "flagged:"),
+                "audit": sorted(by_team.values(), key=lambda t: t["team"]), "settings": settings, "answered_by": answered_by()}
+
     async def bills_report(request: Request, start: str | None, end: str | None, by: str) -> dict:
         from .billing import report
 

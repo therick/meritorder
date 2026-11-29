@@ -90,6 +90,26 @@ function ScreeningSection({ team, set }: { team: Doc; set: (path: (string | numb
             { value: "always", label: "Always hold back" }]}
           onChange={(v) => set(["screening", "tool_calls"], v === "off" ? undefined : v)} />
       </SimpleGrid>
+      <SimpleGrid cols={2}>
+        <Select {...lbl("Moderation", SH.moderation)} allowDeselect={false} value={team.moderation?.mode ?? "off"}
+          data={[{ value: "off", label: "Off" }, { value: "shadow", label: "Shadow: record what it flags" },
+            { value: "route", label: "Route flagged tasks to safe models" }, { value: "refuse", label: "Refuse flagged tasks" }]}
+          onChange={(v) => set(["moderation", "mode"], v === "off" ? undefined : v)} />
+        {(team.moderation?.mode === "route") && (
+          <TagsInput {...lbl("Safe models", SH.safe_models)} description='Globs, e.g. "claude-*". Blank: claude-* and gpt-*.'
+            value={team.moderation?.safe_models ?? []} onChange={(v) => set(["moderation", "safe_models"], v.length ? v : undefined)} clearable />
+        )}
+      </SimpleGrid>
+      <Switch {...lbl("Security audit (a sample, checked by a model)", SH.audit)} description="Sampled untrusted tool results go to the auditing model; only its verdict is kept."
+        checked={!!team.audit?.enabled} onChange={(e) => set(["audit", "enabled"], e.currentTarget.checked || undefined)} />
+      {team.audit?.enabled && (
+        <SimpleGrid cols={2}>
+          <Num label="Monthly cap (USD)" value={team.audit?.max_usd_month} onChange={(v) => set(["audit", "max_usd_month"], v)} min={0.01} step={1}
+            placeholder="required" help={SH.audit_cap} error={team.audit?.max_usd_month == null ? "Required to turn the audit on" : undefined} />
+          <Num label="Share of untrusted results (0–1)" value={team.audit?.sample_rate} onChange={(v) => set(["audit", "sample_rate"], v)}
+            min={0.001} max={1} step={0.01} placeholder="0.05" />
+        </SimpleGrid>
+      )}
       {sc.secrets === "block" && <Text size="xs" c="dimmed">A person whose prompt or tool result carries a key gets an error and has to take it out
         (or rewind past it) before the conversation can go on. Redact never stops anyone.</Text>}
     </Stack>

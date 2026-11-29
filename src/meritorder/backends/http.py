@@ -341,6 +341,10 @@ class OpenAIBackend(HTTPBackend):
     async def embed(self, body: dict) -> UpstreamResponse:
         return await self._post(f"{self.cfg.base_url.rstrip('/')}/embeddings", body, {}, False)
 
+    async def moderate(self, body: dict) -> UpstreamResponse:
+        """OpenAI's moderation endpoint (``/moderations`` under the base URL; moderation.py)."""
+        return await self._post(f"{self.cfg.base_url.rstrip('/')}/moderations", body, {}, False)
+
     async def ocr(self, body: dict) -> UpstreamResponse:
         """Mistral's OCR API (``/ocr`` under the base URL): Mistral's own (``https://api.mistral.ai/v1``) and Mistral's models in
         Microsoft Foundry (``https://<resource>.services.ai.azure.com/providers/mistral/azure``)."""

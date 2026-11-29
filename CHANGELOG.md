@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Security audit per team (`audit`, off, with a required cap): a cheap model checks a sample of the untrusted content
+  agents read for prompt injection, in the background. Reports → Security (`GET /v1/reports/security`) shows screening's
+  findings, redactions, held-back calls, moderation and each team's injection rate (decision 83). Needs migration 27.
+- Moderation per team (`moderation.mode`): OpenAI's free moderation endpoint reads each task's first prompt. Shadow runs
+  it beside the model call and records the categories; route sends flagged tasks only to `safe_models`; refuse refuses
+  them. A failed or late check never stops a request (decision 82).
+- Screening reads through base64 and hex: keys and shell commands hidden in them are found (`encoded_secret`,
+  `encoded_pipe_to_shell`, ...), and redaction replaces an encoded secret whole. New kinds: `decode_to_shell`
+  (`base64 -d | sh`) and `homoglyph` (Latin mixed with Cyrillic or Greek in a word) (decision 81).
 - Risky tool calls in models' answers, per team (`screening.tool_calls`: `after_untrusted` or `always`): a call the
   screening rules mark risky (`curl | sh`, uploads, credential reads, config writes, a key in its arguments) is replaced
   with a short notice before the agent gets it, in streams too; the turn then ends so the person sees why. Secrets the

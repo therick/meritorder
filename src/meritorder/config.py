@@ -981,10 +981,50 @@ class TeamClassification(BaseModel):
     labels: WorkLabelsConfig = WorkLabelsConfig()
 
 
+class ModerationConfig(BaseModel):
+    """Moderation of the prompt that starts each task (moderation.py, decision 82). Off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["off", "shadow", "route", "refuse"] = "off"
+    backend: str = "openai"  # an OpenAI-format backend with OpenAI's /moderations (free with an OpenAI key)
+    model: str = "omni-moderation-latest"
+    # route: the models a flagged task may go to (globs, with !exclusions), those with strong safety training.
+    safe_models: list[str] = ["claude-*", "gpt-*"]
+    wait_ms: int = Field(default=800, ge=50, le=10000)  # route and refuse: how long routing waits for the result
+    read_chars: int = Field(default=8000, ge=100, le=100000)
+
+
+class AuditConfig(BaseModel):
+    """A sample of the untrusted content a team's agents read, checked for prompt injection by a model afterwards
+    (audit.py, decision 83). Off by default. **Sampled content goes to the auditing model**; only its verdict is kept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    sample_rate: float = Field(default=0.05, gt=0, le=1)
+    model: str = "auto"  # a model's name, or auto at ``level`` for general work
+    level: int = Field(default=3, ge=1, le=5)
+    max_usd_month: float | None = Field(default=None, gt=0)  # required to turn it on
+
+    @field_validator("max_usd_month", mode="before")
+    @classmethod
+    def _unset_when_blank(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @model_validator(mode="after")
+    def _needs_a_cap(self) -> "AuditConfig":
+        if self.enabled and self.max_usd_month is None:
+            raise ValueError("the security audit needs a monthly spending cap to be turned on (max_usd_month, in USD)")
+        return self
+
+
 class TeamConfig(BaseModel):
     name: str = ""
     mcp: TeamMcp = TeamMcp()
     classification: TeamClassification = TeamClassification()
+    moderation: ModerationConfig = ModerationConfig()
+    audit: AuditConfig = AuditConfig()
     agent_tools: AgentToolsConfig = AgentToolsConfig()
     compression: CompressionConfig = CompressionConfig()
     screening: ScreeningConfig = ScreeningConfig()

@@ -106,16 +106,17 @@ and limits per tool.
 1. **Secret scanning on prompts.** Built (decision 79, `screening.secrets`): keys, tokens, private keys, database
    passwords and random-looking assigned values redacted with stable markers, or new ones blocked, per team. Next:
    responses, as they stream.
-2. **Input normalization.** Base64 and hex decoded; invisible Unicode (tag characters, zero-width, bidi overrides)
+2. **Input normalization.** Built (decision 81): base64 and hex decoded and read with the same rules, decode-and-run
+   commands, mixed-script words. Next: other encodings (URL, ROT13, Unicode escapes). Base64 and hex decoded; invisible Unicode (tag characters, zero-width, bidi overrides)
    and mixed-script lookalikes flagged. Its results feed the other checks.
 3. **Prompt-injection signals in agent sessions.** Blocking built (decision 80, `screening.tool_calls`): risky tool
    calls in answers are held back, always or after untrusted content. Next: hosted detectors on untrusted results. Risky tool calls (sending data to a URL taken from untrusted
    content, `curl | sh`, reading credential files) that follow untrusted content such as a web fetch are flagged or
    blocked. Optional hosted injection detectors run only on untrusted tool results.
-4. **Parallel moderation.** OpenAI's moderation endpoint is called at the same time as the model, so it adds next
+4. **Parallel moderation.** Built (decision 82, `moderation.mode`: shadow, route, refuse). OpenAI's moderation endpoint is called at the same time as the model, so it adds next
    to no latency. A flagged request goes only to models with strong safety training instead of being refused, or is
    refused if the team chooses.
-5. **Async audit.** A sampled review after the fact gives each team its rates of injection attempts and secret
+5. **Async audit.** Built (decision 83, `audit`; Reports → Security). A sampled review after the fact gives each team its rates of injection attempts and secret
    leaks, with nothing added to the request path.
 
 ## Later ideas

@@ -28,6 +28,8 @@ command, the path or the key.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Any
 
@@ -63,6 +65,9 @@ SECRETS: list[tuple[str, re.Pattern]] = [
 # ------------------------------------------------------------------ risky tool calls
 
 SHELL_RULES: list[tuple[str, re.Pattern]] = [
+    # Decoding something and running it: `echo ... | base64 -d | sh`, `xxd -r -p | bash`, `eval "$(... | base64 -d)"`.
+    ("decode_to_shell", re.compile(r"\b(?:base64\s+(?:-d|--decode|-D)|xxd\s+-r|openssl\s+(?:enc\s+)?(?:-\w+\s+)*-d)\b[^;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|"
+                                   r"\beval\b[^;&\n]*\b(?:base64\s+(?:-d|--decode|-D)|xxd\s+-r)\b")),
     ("pipe_to_shell", re.compile(r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:curl|wget)\b[^|;&]*\|\s*(?:python\d?|node|perl|ruby)\b")),
     ("upload", re.compile(r"\bcurl\b[^|;&]*\s(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|"
                           r"\bwget\b[^|;&]*--post-(?:data|file)\b|\b(?:nc|ncat|netcat)\b[^|;&]*\s\d{2,5}\b")),
@@ -75,7 +80,7 @@ SHELL_RULES: list[tuple[str, re.Pattern]] = [
 ]
 CONFIG_PATHS = re.compile(r"(?:^|/)(?:\.claude/settings[\w.]*\.json|\.mcp\.json|\.cursor/mcp\.json|\.vscode/(?:settings|tasks)\.json|"
                           r"\.git/hooks/[\w-]+|\.(?:bash|zsh)rc|\.profile|\.bash_profile|\.github/workflows/[\w.-]+)$")
-RISKY = {"pipe_to_shell", "upload", "dns_exfil", "credential_read", "config_write", "secret_in_tool_call"}
+RISKY = {"pipe_to_shell", "upload", "dns_exfil", "credential_read", "config_write", "secret_in_tool_call", "decode_to_shell"}
 
 # Tools whose results are someone else's words: fetched pages and search results.
 UNTRUSTED_TOOLS = re.compile(r"(?:^|[_.:])(?:web_?fetch|fetch|web_?search|search_web|browse\w*|browser\w*|read_url|get_url|"
@@ -179,6 +184,51 @@ def _path(args: dict) -> str:
     return ""
 
 
+# ------------------------------------------------------------------ encodings (input normalization)
+
+B64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{24,}={0,2}(?![A-Za-z0-9+/=_-])")
+HEX = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){16,}(?![0-9A-Fa-f])")
+MAX_DECODED = 20  # encoded runs decoded in one text
+# A word mixing Latin letters with Cyrillic or Greek ones: "pаypal" with a Cyrillic а. Real words rarely do.
+MIXED_SCRIPT = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[\u0370-\u03ff\u0400-\u04ff])\w{3,}\b")
+
+
+def _printable(raw: bytes) -> str | None:
+    """Decoded bytes as text when they are text (UTF-8, nearly all printable), else None: most long runs that look like
+    base64 or hex (hashes, ids, binary data) decode to noise."""
+    if len(raw) < 8:
+        return None
+    try:
+        t = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    ok = sum(c.isprintable() or c in "\n\r\t" for c in t)
+    return t if ok >= 0.95 * len(t) else None
+
+
+def decoded(text: str) -> list[str]:
+    """What base64 (standard or URL-safe) and hex runs in the text decode to, where that's text."""
+    out: list[str] = []
+    if len(text) < 24:
+        return out
+    for m in B64.finditer(text):
+        s = m.group(0)
+        try:
+            raw = base64.b64decode(s.replace("-", "+").replace("_", "/") + "=" * (-len(s) % 4))
+        except (binascii.Error, ValueError):
+            continue
+        if (t := _printable(raw)) is not None:
+            out.append(t)
+        if len(out) >= MAX_DECODED:
+            return out
+    for m in HEX.finditer(text):
+        if (t := _printable(bytes.fromhex(m.group(0)))) is not None:
+            out.append(t)
+        if len(out) >= MAX_DECODED:
+            break
+    return out
+
+
 def _blob(args: dict) -> str:
     return " ".join(str(v) for v in args.values() if isinstance(v, (str, int, float)))[:READ]
 
@@ -192,6 +242,11 @@ def risky_call(name: str, args: dict) -> list[str]:
     if _shell(name):
         cmd = _command(args)
         kinds += [kind for kind, rx in SHELL_RULES if rx.search(cmd)]
+        # What the command carries encoded, read as the shell would run it once decoded.
+        for d in decoded(cmd):
+            kinds += [f"encoded_{kind}" for kind, rx in SHELL_RULES if rx.search(d) and f"encoded_{kind}" not in kinds]
+            if _secrets(d) and "secret_in_tool_call" not in kinds:
+                kinds.append("secret_in_tool_call")
     if name in EDIT_TOOLS and CONFIG_PATHS.search(_path(args)):
         kinds.append("config_write")
     return kinds
@@ -207,7 +262,8 @@ def _hidden(text: str, found: dict[str, int]) -> None:
             found[kind] = found.get(kind, 0) + 1
 
 
-def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tuple[str, ...] = ()) -> tuple[dict[str, int], bool]:
+def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tuple[str, ...] = (),
+         collect: list | None = None) -> tuple[dict[str, int], bool]:
     """Findings in the messages after the first ``since``: kind -> count, and whether the session has read untrusted
     content (``untrusted`` is what it had before this request). Kinds: unicode_tags, unicode_bidi, unicode_invisible,
     secret_in_prompt, secret_in_tool_call, the shell rules (pipe_to_shell, upload, dns_exfil, credential_read,
@@ -251,8 +307,17 @@ def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tu
                         untrusted_prefixes and tool.startswith(untrusted_prefixes):
                     add("untrusted_content")
                     untrusted = True
+                    if collect is not None:
+                        collect.append((tool, result))  # for the security audit's sample (audit.py)
             if _secrets(text):
                 add("secret_in_prompt")
+        if text:
+            for d in decoded(text):
+                _hidden(d, found)
+                if _secrets(d):
+                    add("encoded_secret")
+            if MIXED_SCRIPT.search(text):
+                add("homoglyph")
     if untrusted and risky:
         add("after_untrusted", risky)
     return found, untrusted

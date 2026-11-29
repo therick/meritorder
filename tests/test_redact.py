@@ -177,3 +177,14 @@ async def test_embeddings_inputs_are_redacted(client, gateway, monkeypatch):
     gateway.cfg.team("default").screening = ScreeningConfig(secrets="block")
     r = await client.post("/v1/embeddings", headers=auth(), json={"model": "embed-small", "input": f"k {GH}"})
     assert r.status_code == 400 and "github in a prompt" in r.text
+
+
+def test_encoded_secrets_are_redacted_whole():
+    import base64 as b64
+
+    blob = b64.b64encode(f"Authorization: token {GH}".encode()).decode()
+    found = Counter()
+    out = redact.redact_text(f"data:\n  token: {blob}\n", found)
+    assert blob not in out and "[REDACTED:encoded_secret:" in out and found == {"encoded_secret": 1}
+    plain = b64.b64encode(b"just some configuration text here").decode()
+    assert redact.redact_text(plain) == plain

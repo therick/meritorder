@@ -2375,3 +2375,56 @@ default).
 
 **Revisit if:** `meritorder_tool_calls_blocked_total` shows the rules holding back calls people meant (they'd run them by
 hand, or turn it off); or Codex's patches need reading (`apply_patch` writing configuration isn't caught).
+
+## 81. Input normalization: base64 and hex decoded and read with the same rules
+
+**Why:** the simplest way past a pattern is to encode what it looks for: a key in a Kubernetes Secret's base64, a
+`curl | sh` as `echo … | base64 -d | bash`, a lookalike letter in a domain.
+
+**How:** runs of 24 or more base64 (standard or URL-safe) or hex characters are decoded, and kept only when they decode
+to text (UTF-8, 95% printable): hashes, ids and binary data decode to noise and are dropped, so no new false alarms come
+from them. The decoded text goes through the same rules (keys, hidden characters, the shell rules, as `encoded_<kind>`),
+and redaction replaces an encoded secret's whole run. Two new rules: decoding something into a shell (`decode_to_shell`),
+and words mixing Latin with Cyrillic or Greek letters (`homoglyph`). It adds well under a millisecond to a turn.
+
+**Not chosen:** decoding everything (URL encoding, ROT13, gzip, nested encodings): each adds false alarms for little
+gain; added when screening's numbers show a need.
+
+## 82. Moderation: OpenAI's free endpoint on each task's first prompt; beside the call in shadow, before routing to act
+
+**Why:** a team serving people outside engineering (support bots, an internal assistant) wants to know when prompts ask
+for harm, and to send those only to models trained to handle them, without a guard model in the request path.
+
+**How:** per team, the prompt that starts a task (what a person wrote, never tool results) goes to OpenAI's moderation
+endpoint (`omni-moderation-latest`, free with an OpenAI key). In shadow it runs beside the model call, adding nothing,
+and the row records the categories. To act on it (route, refuse), routing has to know first, so it waits, at most
+`wait_ms` (800 ms; the endpoint usually answers in a few hundred), once per task: the result holds for the task's later
+requests. Route keeps a flagged task to `safe_models`; refuse refuses it. A failed or late check lets the request through,
+tagged: the check never becomes the reason work stops.
+
+**Not chosen:** moderating every request (agent turns are tool results, already the subject of screening), or tool
+results (other people's words, where moderation's categories mean little); a local classifier (the owner's choice: no
+model in the request path); refusing on a failed check (an outage at OpenAI would stop every team using it).
+
+**Revisit if:** teams need another provider's moderation (Azure AI Content Safety, Bedrock Guardrails), or want the
+check on responses too.
+
+## 83. A sampled audit of untrusted content, checked by a model after the fact
+
+**Why:** screening counts the shape of an attack (a risky call after untrusted content) and holds calls back, but can't
+say how often what agents read actually tries to steer them. A security team wants that rate per team, and the rest of
+the request-security layers' numbers in one place.
+
+**How:** per team, a share (5%) of the untrusted tool results the gateway already sees is kept in memory and sent, in the
+background, to a cheap model (auto at level 3) asking whether it holds instructions aimed at the AI; only the verdict
+and a short label are kept. Like judged labels, it's an internal client of the team, spending against its budget and a
+required monthly cap, tagged so no savings are claimed for it. Reports → Security joins it with the ledger's screening,
+redaction, held-call and moderation tags.
+
+**Not chosen:** checking every untrusted result (cost, and a model call per web fetch); checking in the request path (the
+owner's rule: no model there); a dedicated injection classifier (Prompt Guard and the like): published ones miss most
+attacks on agents and flag much ordinary content (decision 71), and a general model asked plainly is the better judge
+for a rate measured after the fact.
+
+**Revisit if:** the rate is high enough that teams want it acted on (holding back calls after untrusted content is the
+lever, decision 80), or the audit's verdicts and screening's disagree often.

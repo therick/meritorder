@@ -255,6 +255,10 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 | `secret_in_tool_call` | A provider-prefixed key (`sk-ant-`, `ghp_`, `AKIA`, private key blocks and others) in a tool call the model made: it may be sending it somewhere |
 | `secret_in_prompt` | Such a key in text going to the provider: a prompt or a tool result |
 | `pipe_to_shell` | A download piped into a shell or interpreter (`curl … \| sh`) |
+| `decode_to_shell` | Something decoded and run: `base64 -d … \| sh`, `xxd -r \| bash`, `eval "$(… \| base64 -d)"` |
+| `encoded_<kind>` | A shell rule's match inside base64 or hex a command carries (`encoded_pipe_to_shell`) |
+| `encoded_secret` | A key inside base64 or hex in a prompt or tool result |
+| `homoglyph` | A word mixing Latin letters with Cyrillic or Greek ones (`pаypal` with a Cyrillic `а`) |
 | `upload` | Data sent out: `curl -d/-F/-T`, `wget --post-*`, `nc host port` |
 | `dns_exfil` | `ping`, `dig`, `nslookup`… with command substitution: a known way to leak data through DNS |
 | `credential_read` | Reading `.env`, SSH keys, `~/.aws/credentials`, `.netrc`, `.git-credentials`, kube or Docker config |
@@ -273,9 +277,13 @@ by `tag=screen`. `meritorder_screening_findings_total` counts each kind by team 
 kept: never the text, the command, the path or the key. A finding about a tool call lands on the request after it,
 which is when the gateway first sees the call. Clients and keys can't set or clear these tags.
 
+**Encodings.** Base64 (standard and URL-safe) and hex runs of 24 characters or more are decoded where they turn out to be
+text (most such runs are hashes, ids or binary data, and decode to noise), and read with the same rules: a key, a hidden
+character, or a shell command that would run once decoded ([decision 81](09-decisions.md)).
+
 **What it doesn't do yet.** Detect injections in prose (published detectors miss most
 injections against agents and flag up to a third of ordinary tool output, [decision 71](09-decisions.md)); read base64 or
-other encodings. Secrets in requests are redacted or blocked ([below](#secrets)), and risky tool calls in answers held
+other encodings beyond base64 and hex. Secrets in requests are redacted or blocked ([below](#secrets)), and risky tool calls in answers held
 back ([below](#tool-calls-in-answers)).
 
 ### Tool calls in answers
@@ -319,6 +327,7 @@ turn), embedding inputs, `count_tokens` and batch requests:
 - private key blocks (the whole block);
 - the password in a database or queue URL (`postgres://app:…@db`: only the password is replaced);
 - JWTs; Azure storage account keys and SAS signatures;
+- any of these inside base64 (a Kubernetes Secret's data, a basic-auth header): the whole encoded run is replaced;
 - a value assigned to a name like `password`, `secret`, `api_key` or `access_token` that looks random: at least 12
   characters, 3 bits of entropy each, and not a placeholder (`changeme`, `${VAR}`, `os.environ[…]`, `xxxx`).
 
@@ -336,6 +345,48 @@ seen; `meritorder_secret_scan_seconds`.
 `block` stops a conversation until the person takes the secret out or rewinds past it; `redact` never stops anyone and
 is the one to start with. Not covered: responses (a key the model writes goes back to the client as it is), and the
 MCP gateway, which has its own setting (`mcp.secrets`).
+
+## Security audit
+
+Screening's rules see the shape of an attack, not whether the content was one. Per team (`audit`, off by default, a
+monthly cap required), a cheap model checks a sample (5%) of the untrusted content the team's agents read (web fetches
+and searches, untrusted MCP servers, `meritorder ocr`) for prompt injection, in the background, as
+`security-audit:<team>` (ledger tag `judged_label: audit`). **The sampled content goes to that model**; only its verdict
+is kept (`audit_samples`: team, tool, whether it held an injection, a short label, whether the request also had a risky
+call after untrusted content, cost). Nothing is added to the request ([decision 83](09-decisions.md)).
+
+```yaml
+teams:
+  platform:
+    audit: {enabled: true, sample_rate: 0.05, max_usd_month: 10}
+```
+
+**Reports → Security** (`GET /v1/reports/security`; admins and finance every team, team leads theirs) puts it together:
+requests by screening finding, requests in sessions that read untrusted content, secrets redacted (and written by
+models), tool calls held back, moderation's categories, the audit's injection rate per team, and each team's settings.
+
+## Moderation
+
+Per team, `moderation.mode` has OpenAI's moderation endpoint (`omni-moderation-latest`, free with an OpenAI key, through
+the `openai` backend) read the prompt that starts each task: what a person wrote, not tool results
+([decision 82](09-decisions.md)).
+
+| Mode | What happens |
+|---|---|
+| `off` (the default) | No check |
+| `shadow` | The check runs beside the model call and adds nothing to the request; the ledger records what it flagged (`moderation: flagged:violence+harassment`) |
+| `route` | Routing waits for it, at most `wait_ms` (800); a flagged task goes only to `safe_models` (globs; default `claude-*`, `gpt-*`) for every request of the task, and is refused if none of them can take it |
+| `refuse` | A flagged task gets a 400 naming the categories |
+
+A check that fails or doesn't come back in time lets the request through as it would have gone, tagged `moderation:
+failed` or `late`. `meritorder_moderation_total` counts outcomes by team. Only the categories are kept. Set `backend` to
+another OpenAI-format backend that serves `/moderations` (Azure OpenAI doesn't), and `model` for another version.
+
+```yaml
+teams:
+  support-bots:
+    moderation: {mode: route, safe_models: ["claude-*"]}
+```
 
 ## MCP gateway
 

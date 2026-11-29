@@ -174,3 +174,10 @@ test("Work types are set per team and for the organization", async ({ page }) =>
   await page.getByRole("button", { name: "Customize" }).click();
   await expect(page.getByText(/Types \(12, in order/)).toBeVisible();
 });
+
+test("Reports → Security shows findings, redactions and the audit", async ({ page }) => {
+  await page.goto("./#reports/security");
+  await expect(page.getByText("What screening found")).toBeVisible();
+  await expect(page.getByRole("row", { name: /^platform\s+[\d,]+\s+\d+ \(/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /^support-bots\s+off\s+off\s+off\s+route\s+off$/ })).toBeVisible();
+});

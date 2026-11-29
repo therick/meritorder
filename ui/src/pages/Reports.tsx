@@ -11,6 +11,7 @@ import { Bills } from "./Bills";
 import { LearnedRouter } from "./LearnedRouter";
 import { Levels } from "./Levels";
 import { RequestsView } from "./RequestsView";
+import { Security } from "./Security";
 import { Work } from "./Work";
 import { Person } from "../people";
 
@@ -239,6 +240,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
           <Tabs.Tab value="batches">Batches</Tabs.Tab>
           <Tabs.Tab value="levels">Levels</Tabs.Tab>
           {me.role !== "user" && <Tabs.Tab value="work">Work</Tabs.Tab>}
+          {me.role !== "user" && <Tabs.Tab value="security">Security</Tabs.Tab>}
           {(me.role === "finance" || me.role === "admin") && <Tabs.Tab value="bills">Bills</Tabs.Tab>}
           {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="router">Learned router</Tabs.Tab>}
         </Tabs.List>
@@ -248,6 +250,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
         <Tabs.Panel value="batches"><Batches api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="levels"><Levels api={api} me={me} /></Tabs.Panel>
         <Tabs.Panel value="work"><Work api={api} me={me} range={range} /></Tabs.Panel>
+        <Tabs.Panel value="security"><Security api={api} range={range} /></Tabs.Panel>
         <Tabs.Panel value="bills"><Bills api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="router"><LearnedRouter api={api} me={me} /></Tabs.Panel>
       </Tabs>

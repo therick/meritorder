@@ -77,14 +77,17 @@ TEAMS = {
                  "exploration": {"enabled": True, "share": 0.3}, "compression": {"enabled": True},
                  "judged_labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 150,
                                    "judges": ["gpt-sol", "claude-sonnet"]},
-                 "classification": {"mode": "embeddings", "labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 20}}},
+                 "classification": {"mode": "embeddings", "labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 20}},
+                 "screening": {"mode": "shadow", "secrets": "redact", "tool_calls": "after_untrusted"},
+                 "audit": {"enabled": True, "sample_rate": 0.05, "max_usd_month": 10}},
     "mobile": {"budget_usd_month": 2500, "user_budget_usd_month": 800, "exploration": {"enabled": True, "share": 0.3},
                "stored_responses": {"enabled": True, "retention_days": 30}},
     "data-science": {"budget_usd_month": 1800, "user_budget_usd_month": 600, "baseline_model": "claude-opus",
                      "exploration": {"enabled": True, "share": 0.3}},
     "support-bots": {"budget_usd_month": 400, "rate_limits": {"team_rpm": 600, "user_rpm": 120},
                      "allowed_models": ["claude-haiku", "gpt-luna", "deepseek-v4.1-flash", "gemini-flash", "qwen3.8-flash"],
-                     "response_cache": {"enabled": True}, "compression": {"enabled": True}},
+                     "response_cache": {"enabled": True}, "compression": {"enabled": True},
+                     "moderation": {"mode": "route", "safe_models": ["claude-*"]}},
 }
 
 # Work: (name, share by team, the request it sends, prompt tokens (lognormal mu, sigma), output tokens, its true level).
@@ -335,6 +338,7 @@ class Demo:
         plan = self.requests_plan()
         tasks: dict[tuple, tuple[str, datetime, int]] = {}  # (user, work) -> the task going on, when its last request was, and how many
         self.labels: list[dict] = []
+        self.audits: list[dict] = []
         await self.gw.load_learned(None)  # the feature key (MERITORDER_FEATURE_KEY), as a gateway loads it at start
         cut = self.now - timedelta(days=8)  # the learned router is trained here, then watches in shadow mode
         trained = False
@@ -406,6 +410,26 @@ class Demo:
                 kind, by = EMBEDDED.get(name, kind), "potion-base-32m"
             did = [d for d in DID.get(name, []) if n > 1 or d.startswith("edit")][: 1 + min(n, 4)]
             work_tags = {"task": task, "work": kind, "work_by": by, **({"work_did": ",".join(did)} if did and n > 1 else {})}
+            # What request security saw (decisions 71, 79-83), at the rates a team of agents might see it.
+            sec: dict[str, str] = {}
+            if team.screening.mode == "shadow" and agent:
+                if rng.random() < 0.12:
+                    sec["screen_untrusted"] = "1"
+                    if rng.random() < 0.05:
+                        self.audits.append({"ts": p["ts"], "team": p["team"], "tool": "webfetch", "injection": rng.random() < 0.06,
+                                            "kind": rng.choice(["run commands", "send data", "ignore instructions"]),
+                                            "risky_after": rng.random() < 0.3, "model": "deepseek-v4.1-flash", "cost": round(rng.uniform(0.0003, 0.001), 6)})
+                    if rng.random() < 0.02:
+                        sec["screen"] = rng.choice(["after_untrusted+upload", "after_untrusted+pipe_to_shell", "after_untrusted+credential_read"])
+                        if "pipe_to_shell" in sec["screen"]:
+                            sec["screen_blocked"] = "pipe_to_shell"
+                elif rng.random() < 0.01:
+                    sec["screen"] = rng.choice(["credential_read", "config_write", "unicode_invisible", "secret_in_prompt"])
+                if rng.random() < 0.015:
+                    sec["screen_redacted"] = rng.choice(["github", "db_url", "aws", "assigned_secret", "openai"])
+            if team.moderation.mode != "off" and rng.random() < 0.004:
+                sec["moderation"] = "flagged:" + rng.choice(["harassment", "violence", "self-harm"])
+            work_tags.update(sec)
             if n == 1 and team.classification.labels.enabled and rng.random() < team.classification.labels.sample_rate:
                 right = rng.random() < 0.86
                 label = kind if right else rng.choice([t.name for t in self.cfg.classification.types if t.name != kind])
@@ -444,6 +468,10 @@ class Demo:
                 await self.features(row, d, model, true_level, rng)
         for lab in self.labels:
             await self.store.record_work_label(lab)
+        for a in self.audits:
+            for k in ("kind",):
+                a[k] = a[k] if a["injection"] else "none"
+            await self.store.record_audit(a)
         await self.set_gpus(set())
         await self.store.rollup(full=True)
 
@@ -944,6 +972,7 @@ class Demo:
                 get("/v1/reports/bills", start=start, end=end, by=by)
             get("/v1/reports/batches", start=start, end=end)
             get("/v1/reports/work", start=start, end=end)
+            get("/v1/reports/security", start=start, end=end)
         for weights in ("published", "fp8", "4bit"):
             for spot in (True, False) if weights == "published" else (True,):
                 get("/v1/reports/gpu/breakeven", days=7, utilization=0.7, efficiency=0.1, spot=spot, weights=weights)
