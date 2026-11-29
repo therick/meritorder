@@ -63,7 +63,7 @@ async def ch_cfg():
 
 def seeded_rows(n: int = 600, seed: int = 47) -> list[dict]:
     """Ledger rows over the last 40 days, with every kind of value a report groups or filters on: missing models, floors
-    and upstream ids, empty and missing tags, errors, free upgrades, unknown statuses, odd characters in names, batch rows."""
+    and upstream ids, empty and missing tags, errors, free upgrades, unknown statuses, odd characters in names, batch rows, OCR rows."""
     rnd = random.Random(seed)
     rows = []
     people = [("alice", "default"), ("bob", "default"), ("lee", "default"), ("carol", "ops"), ("root", "ops"), ("d\\a'n\tx", "ops")]
@@ -83,6 +83,7 @@ def seeded_rows(n: int = 600, seed: int = 47) -> list[dict]:
             "output_tokens": rnd.randint(0, 9000), "latency_ms": rnd.choice([rnd.randint(50, 90_000), None]),
             "ttft_ms": rnd.choice([rnd.randint(50, 9000), None]),
             **({"service_tier": "batch", "batch_id": f"batch_{i % 2}"} if i % 3 == 0 else {}),  # batch rows too
+            **({"client_format": "ocr", "pages": rnd.randint(1, 300)} if i % 7 == 0 else {}),  # OCR rows, with pages
             **{f: rnd.random() * rnd.choice([0.001, 0.1, 3.0])
                for f in ("actual_cost", "served_api_cost", "baseline_cost", "list_cost", *SAVINGS_FIELDS)},  # every cause
         }))
