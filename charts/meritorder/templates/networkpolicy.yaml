@@ -1,5 +1,5 @@
 {{- /* Optional NetworkPolicies (networkPolicy.enabled). Inbound only: the gateway's port from gatewayFrom (default any
-     source), the worker's metrics port from metricsFrom, and the compressor and controller only from this release's
+     source), the worker's metrics port from metricsFrom, and the compressor, embedder and controller only from this release's
      own pods. Outbound isn't limited. docs/07-deployment.md, "Network policies". */ -}}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
@@ -28,7 +28,7 @@ spec:
   podSelector:
     matchExpressions:
       - {key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}]}
-      - {key: app.kubernetes.io/component, operator: In, values: [worker, controller, compressor]}
+      - {key: app.kubernetes.io/component, operator: In, values: [worker, controller, compressor, embedder]}
   policyTypes: [Ingress]
   ingress:
     - from:

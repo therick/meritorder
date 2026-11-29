@@ -588,6 +588,38 @@ def build_router(gateway) -> APIRouter:
                 row["recommendation"] = None
         return {"days": days, "since": since.isoformat(), "team": scope, **rep, "answered_by": answered_by()}
 
+    @router.get("/work")
+    async def work_report(
+        request: Request,
+        start: str | None = Query(None, description="YYYY-MM-DD, inclusive (default: first of this month)"),
+        end: str | None = Query(None, description="YYYY-MM-DD, exclusive (default: tomorrow)"),
+        team: str | None = None,
+    ):
+        """What the tasks asked for (decision 78): per work type, the tasks, their requests and cost, their levels, how
+        much work each turned out to be, what the agents did, and how often each classifier agreed with the labeling
+        model. Finance and admins see every team (or one, with ``team``), team leads their own."""
+        from . import work
+
+        p = await principal(request)
+        if not (p.at_least("finance") or p.role == "team_lead"):
+            raise HTTPException(403, "finance, admins and team leads only")
+        scope = team if p.at_least("finance") else p.team
+        s = _parse_day(start, month_start())
+        e = _parse_day(end, datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+        if e <= s:
+            raise HTTPException(400, "end must be after start")
+        effort = gateway.cfg.classification.effort
+        rows = await gateway.store.work_tasks(s, e, effort.medium_requests, effort.hard_requests, scope)
+        labels = await gateway.store.work_labels(s, e, scope)
+        rep = work.summarize(rows, labels, effort)
+        modes: dict[str, int] = {}
+        for t in gateway.cfg.teams:
+            if scope is None or t.name == scope:
+                modes[t.classification.mode] = modes.get(t.classification.mode, 0) + 1
+        return {"start": s.isoformat(), "end": e.isoformat(), "team": scope, **rep,
+                "work_types": [{"name": t.name, "description": t.description} for t in gateway.cfg.classification.types],
+                "modes": modes, "answered_by": answered_by()}
+
     async def bills_report(request: Request, start: str | None, end: str | None, by: str) -> dict:
         from .billing import report
 

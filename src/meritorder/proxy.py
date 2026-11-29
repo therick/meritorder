@@ -68,6 +68,7 @@ from .store import SAVINGS_FIELDS, month_start
 from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
 from . import agenttools, datapolicy, outcomes, screening
+from . import work as worktypes
 from .success import SETTING as SUCCESS_SETTING
 from .success import VERSION_SETTING as SUCCESS_VERSION
 from .success import Predictor, SuccessModel, TaskContext, project_hash, repo_hash, track, triage_buckets
@@ -184,7 +185,7 @@ def parse_tags(value: str) -> dict[str, str]:
 # API's compaction (responses_compact.py), and the exploration arm of a task start and the level it would have had
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
-                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated")
+                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", *worktypes.TAGS)
 
 
 # Claude Code's own labels (its LLM-gateway headers; the last two with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1, which `meritorder
@@ -296,6 +297,7 @@ class Ctx:
     # And the conversation's spend counters as admitted ("task:", "task-base:"), None when its team doesn't route that way.
     charge: list[float] = field(default_factory=list)
     task_spent: dict | None = None
+    work: Any = None  # work.Pending: a task start's embedding and label still to come (settled in update_session)
 
     @property
     def sent_estimate(self) -> Estimate:
@@ -364,6 +366,7 @@ class Gateway:
         # The learned router's model and feature key (learned.py): kept across reloads, reloaded when a new one is trained.
         self.learned = router.learned if router is not None else LearnedRouter()
         self.judged = JudgedLabels(self)  # judged labels for the learned router: samples, replays and judging (judged.py)
+        self.work = worktypes.WorkClassifier(self)  # what each task asks for, for reports (work.py, decision 78)
         self.compressor = self.build_compressor(cfg)
         self.follow_reporting(cfg)
 
@@ -875,26 +878,42 @@ class Gateway:
             if not team.allows_model(model.name):
                 raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
             await self.admit(principal, team, count(body.get("input")))
+            routes = self.embedding_routes(model, team, headers)
+            done = await self.embed_on(model, routes, body)
         except GatewayError as e:
             return self.reject("openai", e.status, e.message, e.kind, e.headers)
+        data, route, backend, tokens, cost = done
+        self.record_embedding(principal.user_id, principal.team, principal.key_id, request_tags(headers, principal),
+                              str(body.get("model")), model, route, backend, tokens, cost, t0)
+        data["model"] = model.name
+        return JSONResponse(data, headers={"x-meritorder-model": model.name, "x-meritorder-backend": backend.name,
+                                           "x-meritorder-cost-usd": f"{cost:.8f}"})
+
+    def embedding_routes(self, model: ModelConfig, team: TeamConfig, headers: dict[str, str] | None = None) -> list:
+        """An embedding model's routes a request may use, in the order to try them: the team's, within the caller's data
+        policy, priced, healthy, cheapest first (or, when every one is over capacity, the one that frees up first)."""
         now = time.time()
         usable = [r for r in model.routes
                   if r.backend in self.backends and self.backends[r.backend].format == "openai" and hasattr(self.backends[r.backend], "embed")
                   and self.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
-        if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
+        if headers and (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
             why = {r.backend: no for r in usable if (no := policy.refuses(self.backends[r.backend].cfg))}
             usable = [r for r in usable if r.backend not in why]
             if why and not usable:
-                return self.reject("openai", 403, datapolicy.refusal(policy, why), "permission_error")
+                raise GatewayError(403, datapolicy.refusal(policy, why), "permission_error")
         # An unknown price must never look free: a route with none isn't used (GPUs are charged by their time instead).
         unpriced = [r for r in usable if needs_price(r, self.backends[r.backend].kind)]
         usable = [r for r in usable if r not in unpriced]
         if unpriced and not usable:
-            return self.reject("openai", 503, unpriced_message(model.name, unpriced), "overloaded_error")
+            raise GatewayError(503, unpriced_message(model.name, unpriced), "overloaded_error")
         routes = sorted((r for r in usable if self.backends[r.backend].healthy(now, r.model)), key=lambda r: (not r.priced, r.cost_price().input))
         if not routes:  # every route is over capacity: try the one that frees up first rather than refuse
             busy = [(o.until, r) for r in usable if (o := self.backends[r.backend].skipped(now, r.model)) and o.capacity]
             routes = [r for _, r in sorted(busy, key=lambda x: x[0])]
+        return routes
+
+    async def embed_on(self, model: ModelConfig, routes: list, body: dict) -> tuple[dict, Any, Backend, int, float]:
+        """Send an embeddings request down these routes until one answers: (response, route, backend, tokens, cost)."""
         last: BackendError | None = None
         for route in routes[: self.cfg.routing.max_attempts]:
             backend = self.backends[route.backend]
@@ -917,23 +936,47 @@ class Gateway:
                                   backend.cfg.capacity_tokens_per_second, Usage(input_tokens=tokens))
             else:
                 cost = tokens * route.cost_price().input / 1e6
-            row = {f: 0 for f in ("cache_read_tokens", "cache_write_tokens", "output_tokens", "list_cost", *SAVINGS_FIELDS)}
-            row.update(id=uuid.uuid4(), ts=datetime.now(UTC), user_id=principal.user_id, team=principal.team, key_id=principal.key_id,
-                       session_id=None, tags=request_tags(headers, principal),
-                       client_format="embeddings", requested_model=str(body.get("model")), floor=None, served_model=model.name,
-                       upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, status=200, error=None,
-                       stream=False, upgraded=False, proxy_cache=False, input_tokens=tokens,
-                       latency_ms=int((time.monotonic() - t0) * 1000), ttft_ms=None,
-                       actual_cost=cost, served_api_cost=cost, baseline_cost=cost)
-            row["list_cost"] = cost
-            self.observe(row, spend_keys=self.spend_keys(principal))
-            self.spawn(self.store.record(row))
-            data["model"] = model.name
-            return JSONResponse(data, headers={"x-meritorder-model": model.name, "x-meritorder-backend": backend.name,
-                                               "x-meritorder-cost-usd": f"{cost:.8f}"})
+            return data, route, backend, tokens, cost
         if last is None:
-            return self.reject("openai", 503, f"no healthy backend serves '{model.name}'", "overloaded_error")
-        return error_response("openai", last.status, last.message, kind_for_status(last.status))
+            raise GatewayError(503, f"no healthy backend serves '{model.name}'", "overloaded_error")
+        raise GatewayError(last.status, last.message, kind_for_status(last.status))
+
+    def record_embedding(self, user_id: str, team: str, key_id: str | None, tags: dict, requested: str, model: ModelConfig, route,
+                         backend: Backend, tokens: int, cost: float, t0: float) -> None:
+        row = {f: 0 for f in ("cache_read_tokens", "cache_write_tokens", "output_tokens", "list_cost", *SAVINGS_FIELDS)}
+        row.update(id=uuid.uuid4(), ts=datetime.now(UTC), user_id=user_id, team=team, key_id=key_id,
+                   session_id=None, tags=tags,
+                   client_format="embeddings", requested_model=requested, floor=None, served_model=model.name,
+                   upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, status=200, error=None,
+                   stream=False, upgraded=False, proxy_cache=False, input_tokens=tokens,
+                   latency_ms=int((time.monotonic() - t0) * 1000), ttft_ms=None,
+                   actual_cost=cost, served_api_cost=cost, baseline_cost=cost)
+        row["list_cost"] = cost
+        month = _month_key()
+        self.observe(row, spend_keys=[f"{month}:user:{user_id}", f"{month}:team:{team}", f"{month}:org:all"])
+        self.spawn(self.store.record(row))
+
+    async def embed_for(self, team: TeamConfig, model_name: str, texts: list[str], user_prefix: str) -> list[list[float]] | None:
+        """The gateway's own embeddings (the work classifier's, work.py): the model's routes the team may use, in one
+        request. Its cost goes on the ledger as ``<user_prefix>:<team>``'s, when there is one (a local model's is $0, and
+        isn't recorded). None when the model isn't an embedding model, or no route answered."""
+        model = self.cfg.model(model_name)
+        if model is None or model.kind != "embedding" or not texts:
+            return None
+        t0 = time.monotonic()
+        try:
+            data, route, backend, tokens, cost = await self.embed_on(model, self.embedding_routes(model, team), {"input": texts})
+        except GatewayError as e:
+            log.info("the work classifier's embeddings on %s failed (HTTP %s)", model_name, e.status)
+            return None
+        items = sorted((d for d in data.get("data") or [] if isinstance(d, dict)), key=lambda d: int(d.get("index") or 0))
+        vecs = [d.get("embedding") for d in items]
+        if len(vecs) != len(texts) or not all(isinstance(v, list) and v for v in vecs):
+            return None
+        if cost > 0:
+            user = f"{user_prefix}:{team.name}"
+            self.record_embedding(user, team.name, None, {JUDGED_TAG: "work_embedding"}, model_name, model, route, backend, tokens, cost, t0)
+        return [[float(x) for x in v] for v in vecs]
 
     async def ocr(self, request: Request) -> Response:
         """/v1/ocr (ocr.py): a document's text, from an OCR model's cheapest healthy backend."""
@@ -1080,6 +1123,9 @@ class Gateway:
         tags.update(tool_tags)
         if team.screening.mode == "shadow":
             tags.update(self.screen(session, body, team.name))
+        work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
+                                                  bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags))
+        tags.update(work_tags)
         arm = decision.explore if boundary or decision.explore else session.explore
         if arm and arm.get("arm") != "served" and decision.floor is not None:
             tags["explore"], tags["explore_from"] = arm["arm"], f"{decision.floor.task}:{arm['from']}"  # every turn of the task
@@ -1146,7 +1192,7 @@ class Gateway:
                       output_limit=output_limit, estimate=est, stored=turn, echo=echo, sample=sample,
                       upstream_effort=((upstream_body.get("output_config") or {}).get("effort") or upstream_body.get("reasoning_effort")
                              or (upstream_body.get("reasoning") or {}).get("effort")),
-                      cache_ttls=marker_ttls(upstream_body),
+                      cache_ttls=marker_ttls(upstream_body), work=work_pending,
                       trace_carrier={k: headers[k] for k in ("traceparent", "tracestate") if k in headers})
             ttl = cand.backend.cfg.timeout_seconds + 60
             release = self.inflight.acquire(cand.backend.name, ttl)
@@ -1971,6 +2017,12 @@ class Gateway:
             s.task, s.outcome = track(s.task, s.outcome, ctx.cand.model.name, ctx.cand.chance, pred, ctx.decision.escalation is not None,
                                       spend0=next((v for k, v in spent.items() if k.startswith("task:")), 0.0),
                                       base0=next((v for k, v in spent.items() if k.startswith("task-base:")), 0.0))
+        if ctx.work is not None:
+            pending, ctx.work = ctx.work, None  # once: a refused answer's retry comes back here
+            try:
+                await self.work.settle(pending, s, ctx.tags, ctx.decision.floor.level if ctx.decision.floor else None)
+            except Exception:
+                log.exception("could not settle the work type of task %s", pending.task)
         s.turns += 1
         s.last_seen = now
         s.msg_count = len(msgs)

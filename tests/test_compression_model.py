@@ -12,7 +12,7 @@ import types
 
 import httpx
 import pytest
-from conftest import ADMIN_KEY, auth, last_row
+from conftest import ADMIN_KEY, auth, last_row, client_tags
 from test_affinity import add_gpu, publish, rep
 
 from meritorder import compressor as cmp
@@ -585,7 +585,7 @@ async def test_clients_cannot_set_the_compression_label(client, gateway):
     r = await client.post("/v1/chat/completions", headers={**auth(), "x-meritorder-tags": "compression=model,project=x"},
                           json={"model": "small", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200
-    assert (await last_row(gateway))["tags"] == {"project": "x"}
+    assert client_tags(await last_row(gateway)) == {"project": "x"}
 
 
 async def test_rules_alone_are_labelled_rules(client, gateway):

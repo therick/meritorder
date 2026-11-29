@@ -2296,3 +2296,36 @@ cost more per page; worth adding as a fallback engine if a team needs one.
 **Revisit if:** teams send OCR in bulk (Mistral's batch API takes `/v1/ocr` at half price, and the batch prices are already
 read), need another provider's document API (Azure Document Intelligence, Textract, Document AI: each needs a translator),
 or volume makes self-hosted OCR models on the GPUs worth it.
+
+## 78. Work types for reports: each task labeled once, by rules or a local embedding model
+
+**Why:** Reports said what was spent and on which models, not on what work. An organization running coding agents wants
+to know how much goes to bug fixes, tests, reviews or features, how hard those tasks turn out to be, and what the agents
+actually did, cheaply enough to run on every task and without keeping prompts.
+
+**How:** each task (a person's prompt and every request an agent sends to carry it out; the gateway already finds where
+one starts, sessions.is_task_boundary) is labeled once, when it starts, and every request of it carries the label as ledger
+tags: `task`, `work`, `work_by` and `work_did`, so every report that groups by a tag works on them, and Reports → Work
+counts tasks. Each team picks its classifier. The rules (the default) read the Claude Code subagent type, a slash
+command, then the prompt's wording, in the request path at no cost. The embedding classifier compares the prompt's
+embedding with each type's examples (the mean of the three closest); its embedding starts with the task and runs while the
+model answers, and the first answer waits for it at most 300 ms, so it adds no latency in practice. Its default model is
+Model2Vec's potion-base-32M on `meritorder embedder`: a static embedding table, no neural network, under a millisecond a
+prompt on one CPU core, free, and nothing leaves the machine; any embedding model the gateway routes works too (with
+text-embedding-3-small, about $1 per 100,000 tasks). On 29 prompts written for the test across 12 types, with no
+training, it named 79% right, potion-base-8M 72%, and the rules 55% (they left 11 as `other`); a small set, so the labels
+are how a real organization's figure is found. Labels from a cheap model, for a sample of task starts (off by default, with a
+required monthly cap), measure how often each classifier agrees, and teach the embedding classifier: each type keeps the
+sum of its labeled prompts' embeddings, and its score blends in their average as labels add up. What the agent did comes
+from its tool calls (edits by kind of file, test and build runs, git, ops tools, SQL, web reads), the same reading as the
+coding outcomes. Difficulty is two numbers: the level the rules gave (predicted) and the task's effort by its requests
+(easy, medium, hard), with the labeled level beside the predicted one.
+
+**Not chosen:** a model call on every task (an LLM labeling everything): a cost per task, latency or a queue, and prompts
+sent to another model for analytics. Storing prompts to classify them later: the gateway keeps no content (decision 5).
+A trained classifier head on stored embeddings: it needs each prompt's vector kept; a sum per type keeps nothing of any
+one prompt once a few are in. A local transformer model in the gateway: the request path stays free of models (the owner's
+choice for screening as well); the embedder is its own service, and a static model needs no GPU.
+
+**Revisit if:** the labels show a classifier agreeing less than about 70% for a type that matters; teams want types per
+team rather than one list; or tasks need relabeling after the fact (the ledger's tags are written once).

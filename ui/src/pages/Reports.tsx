@@ -11,6 +11,7 @@ import { Bills } from "./Bills";
 import { LearnedRouter } from "./LearnedRouter";
 import { Levels } from "./Levels";
 import { RequestsView } from "./RequestsView";
+import { Work } from "./Work";
 import { Person } from "../people";
 
 const PRESETS = [{ value: "month", label: "This month" }, { value: "7d", label: "Last 7 days" }, { value: "30d", label: "Last 30 days" }, { value: "last-month", label: "Last month" }];
@@ -160,10 +161,10 @@ function Overview({ api, range, me, onBreakdown }: { api: Api; range: Range; me:
 }
 
 function Breakdown({ api, range, me, initial }: { api: Api; range: Range; me: Me; initial?: string | null }) {
-  const dims = me.role === "user" ? ["model", "backend", "day"] : ["team", "user", "model", "backend", "day"];
+  const dims = me.role === "user" ? ["model", "backend", "day", "work"] : ["team", "user", "model", "backend", "day", "work"];
   const [dim, setDim] = useState(initial && dims.includes(initial) ? initial : dims[0]);
   const [tag, setTag] = useState("project");
-  const groupBy = dim === "tag" ? `tag:${tag}` : dim;
+  const groupBy = dim === "tag" ? `tag:${tag}` : dim === "work" ? "tag:work" : dim;  // work: the work type's tag (decision 78)
   const res = useData(() => api.summary(range, groupBy), [api, range.start, range.end, groupBy]);
   const rows = useMemo(() => [...(res.data?.rows ?? [])].sort((a, b) => b.actual_cost - a.actual_cost), [res.data]);
   const gpus = rows.some((r) => r.gpu_cost);  // the APIs and GPUs columns, when anything ran on GPUs
@@ -237,6 +238,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
           {me.role !== "finance" && <Tabs.Tab value="requests">Requests</Tabs.Tab>}
           <Tabs.Tab value="batches">Batches</Tabs.Tab>
           <Tabs.Tab value="levels">Levels</Tabs.Tab>
+          {me.role !== "user" && <Tabs.Tab value="work">Work</Tabs.Tab>}
           {(me.role === "finance" || me.role === "admin") && <Tabs.Tab value="bills">Bills</Tabs.Tab>}
           {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="router">Learned router</Tabs.Tab>}
         </Tabs.List>
@@ -245,6 +247,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
         <Tabs.Panel value="requests"><RequestsView api={api} me={me} /></Tabs.Panel>
         <Tabs.Panel value="batches"><Batches api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="levels"><Levels api={api} me={me} /></Tabs.Panel>
+        <Tabs.Panel value="work"><Work api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="bills"><Bills api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="router"><LearnedRouter api={api} me={me} /></Tabs.Panel>
       </Tabs>

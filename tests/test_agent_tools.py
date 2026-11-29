@@ -1,7 +1,7 @@
 """Agent tools per team (decision 76): the MCP servers, tools and skills Claude Code, Codex and pi offer the model, read
 from their requests and, in enforce mode, left out when the team doesn't allow them."""
 
-from conftest import ADMIN_KEY, auth, last_row
+from conftest import ADMIN_KEY, auth, last_row, client_tags
 
 from meritorder import agenttools
 from meritorder.config import AgentToolsConfig
@@ -176,7 +176,7 @@ async def test_enforced_through_the_gateway(client, gateway, monkeypatch):
         assert r.status_code == 200, r.text
         assert names(sent[-1]) == ["Bash", "WebFetch", "mcp__docs__search", "Skill"]
         assert "- deploy:" not in sent[-1]["messages"][0]["content"][0]["text"]
-        assert (await last_row(gateway))["tags"] == {"agent_tools": "removed:2"}
+        assert client_tags(await last_row(gateway)) == {"agent_tools": "removed:2"}
         assert "meritorder_agent_tools_removed_total" in gateway.metrics.render()
         await gateway.drain()
         r = await client.get("/v1/admin/agent-tools", headers=auth(ADMIN_KEY))
@@ -189,7 +189,7 @@ async def test_enforced_through_the_gateway(client, gateway, monkeypatch):
         team.agent_tools = AgentToolsConfig()
         await client.post("/v1/messages", headers={**auth(), "x-meritorder-tags": "agent_tools=none"},
                           json={"model": "big", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
-        assert (await last_row(gateway))["tags"] == {}
+        assert client_tags(await last_row(gateway)) == {}
     finally:
         team.agent_tools = AgentToolsConfig()
 

@@ -21,6 +21,9 @@ HISTOGRAMS = {
                                     (0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300)),
     "meritorder_screening_seconds": ("Time spent screening a request's new messages in shadow mode (screening.py).",
                                      (0.00005, 0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01)),
+    "meritorder_work_embedding_seconds": ("The work classifier's embedding of a task's first prompt and its comparison with each "
+                                          "type's examples (work.py), from the task's start.",
+                                          (0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5)),
 }
 
 
@@ -86,6 +89,12 @@ class Metrics:
                                                  "continuation), failed (couldn't be kept).",
             "meritorder_learned_router_total":"Requests the learned router saw, by mode and outcome (used, agrees, shadow, unsure, "
                                                "stale, missing, failed; named: a named model's request, recorded for training).",
+            "meritorder_work_tasks_total": "Tasks started, by team, work type and what set it (rules: subagent, command, wording or "
+                                           "none); an embedding's label replaces the rules' after this (work.py, decision 78).",
+            "meritorder_work_embeddings_total": "The work classifier's embeddings of task starts, by outcome: labeled, below_min_score, "
+                                                "late (not back within classification.wait_ms), failed, no_examples.",
+            "meritorder_work_labels_total": "Task starts sampled for a model's work label, by outcome (labeled, with whether it agrees "
+                                            "with the classifier; capped, dropped, refused, unusable, failed).",
             "meritorder_judged_labels_total": "Requests sampled for judged labels, by what came of them: judged, dropped (the "
                                               "replay couldn't start in time, failed, or the judge's reply was unusable), skipped "
                                               "(the answer's model was as strong), capped (the monthly cap was spent).",

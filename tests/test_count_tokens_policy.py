@@ -1,6 +1,6 @@
 """/v1/messages/count_tokens sends the prompt upstream, so team policy and limits apply to it."""
 
-from conftest import auth
+from conftest import auth, client_tags
 
 from meritorder.backends.base import Backend
 from meritorder.config import BackendConfig, ModelConfig, Route
@@ -71,4 +71,4 @@ async def test_key_tags_win_over_header_tags(gateway, client):
                           headers={**auth(), **hdr})
     assert r.status_code == 200
     row = await last_row(gateway)
-    assert row["tags"] == {"cost_center": "eng-42", "project": "x"}
+    assert client_tags(row) == {"cost_center": "eng-42", "project": "x"}

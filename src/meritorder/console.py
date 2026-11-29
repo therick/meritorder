@@ -160,6 +160,16 @@ def build_router(gateway) -> APIRouter:
             })
         return {"minutes": minutes, "backends": out}
 
+    @router.get("/work-types")
+    async def work_types(request: Request):
+        """The work types in use and the shipped defaults (decision 78), for the config editor: a type list someone
+        edits starts from these."""
+        from .config import ClassificationConfig
+
+        await principal(request)
+        return {"current": [t.model_dump() for t in gateway.cfg.classification.types],
+                "defaults": [t.model_dump() for t in ClassificationConfig().types]}
+
     @router.get("/teams")
     async def teams(request: Request):
         """Each team's limits from config next to its spend this month."""

@@ -1204,6 +1204,9 @@ azure = [
 compressor = [
     { name = "llmlingua" },
 ]
+embedder = [
+    { name = "model2vec" },
+]
 gcp = [
     { name = "google-auth" },
     { name = "requests" },
@@ -1242,6 +1245,7 @@ requires-dist = [
     { name = "google-auth", marker = "extra == 'gcp'", specifier = ">=2.30" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "llmlingua", marker = "extra == 'compressor'", specifier = "==0.2.2" },
+    { name = "model2vec", marker = "extra == 'embedder'", specifier = "==0.10.0" },
     { name = "msgpack", marker = "extra == 'kv-events'", specifier = ">=1.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.30" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.30" },
@@ -1256,7 +1260,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=15" },
 ]
-provides-extras = ["gcp", "azure", "otel", "parquet", "kv-events", "compressor"]
+provides-extras = ["gcp", "azure", "otel", "parquet", "kv-events", "compressor", "embedder"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1269,6 +1273,24 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "pytest-cov", specifier = ">=6.0" },
     { name = "pyzmq", specifier = ">=26" },
+]
+
+[[package]]
+name = "model2vec"
+version = "0.10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "huggingface-hub" },
+    { name = "jinja2" },
+    { name = "joblib" },
+    { name = "numpy" },
+    { name = "safetensors" },
+    { name = "tokenizers" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/04/48/2ceace43798ca7cb8c32c50c7956d7446d7f90a3b3f65b201fb7fd87344c/model2vec-0.10.0.tar.gz", hash = "sha256:47119ef1f917b4da7a0010bf10c587c923639a6af4ea51cb2d424fc329d09d2f", size = 4622501, upload-time = "2026-10-11T10:47:59.266Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/c5/2b1b5648195bfcada5de6a1164d560c968ded8fc68f2ddd6118b21cb26b7/model2vec-0.10.0-py3-none-any.whl", hash = "sha256:a39c40de4f82c5e0e50c14bbb87a935c1c62094f3f0f0d8fde8e24f4a4f35b16", size = 89504, upload-time = "2026-10-11T10:47:57.679Z" },
 ]
 
 [[package]]

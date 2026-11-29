@@ -144,6 +144,8 @@ class Session:
     task: dict | None = None
     # Request screening (decision 71): the session has read untrusted content (a web fetch or search result).
     untrusted: bool = False
+    # The task's work type (work.py, decision 78): {"task", "type", "by", "did"}, carried by each of its requests' tags.
+    work: dict | None = None
 
     @property
     def state_id(self) -> str:

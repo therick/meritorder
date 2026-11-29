@@ -167,7 +167,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.
 | Page | Audience | Shows |
 |---|---|---|
 | **Dispatch** | Admins, finance, team leads | Spend today and this month (APIs · GPUs; a team lead sees the team's shares), against the cost without Merit Order, savings by cause in dollars (self-hosting after GPU cost, below zero when GPUs cost more), what running batches reserved. Live: the merit-order stack from real traffic (a chart and a table of each model's price, tokens per second, share and requests), the request feed (time, user and team, what was asked for and what served it, backend, level, cost, saved against the team's default model, latency; not for finance, which sees aggregates only: `/v1/console/feed` answers 403), backend health, GPU fleet, what needs attention |
-| **Reports** | Everyone (scoped to their role) | Overview: spend vs baseline by day, savings by cause by day, spend by model, and (not for people who see only their own requests) the top teams and top users; breakdowns by team, person, model, backend, day, or tag; Requests (not for finance): the ledger a page at a time, filtered and sorted on the gateway, with a detail drawer and CSV ([below](#the-requests-view-reports--requests)); Levels: how `auto` gives a request its level (the rules in effect and Claude Code's side jobs) and, for each level, the models the person's team may use, cheapest first, and (admins, team leads) whether each level is too high or too low for the work, from exploration (below); Batches: each batch's status, providers, estimated and actual cost and savings (admins can cancel any, people their own); CSV; Bills (finance and admins): the ledger against each provider's own cost data; Learned router (admins, team leads): where it and the rules disagree, what each would cost, and the outcomes, with its model versions and training (admins), and judged labels: how many, what they cost, how far they agree with the outcome signals, and each team's month against its cap; which store answered each view |
+| **Reports** | Everyone (scoped to their role) | Overview: spend vs baseline by day, savings by cause by day, spend by model, and (not for people who see only their own requests) the top teams and top users; breakdowns by team, person, model, backend, day, or tag; Requests (not for finance): the ledger a page at a time, filtered and sorted on the gateway, with a detail drawer and CSV ([below](#the-requests-view-reports--requests)); Levels: how `auto` gives a request its level (the rules in effect and Claude Code's side jobs) and, for each level, the models the person's team may use, cheapest first, and (admins, team leads) whether each level is too high or too low for the work, from exploration (below); Batches: each batch's status, providers, estimated and actual cost and savings (admins can cancel any, people their own); Work (not for people who see only their own requests): tasks by work type, their cost, levels, effort, what the agents did, and how often the classifier agrees with a model's labels ([below](#work-types)); CSV; Bills (finance and admins): the ledger against each provider's own cost data; Learned router (admins, team leads): where it and the rules disagree, what each would cost, and the outcomes, with its model versions and training (admins), and judged labels: how many, what they cost, how far they agree with the outcome signals, and each team's month against its cap; which store answered each view |
 | **GPUs** | Admins, finance, team leads | Each deployment: where it runs (each replica's cloud, resources, price, uptime, load, lease and status; a running deployment takes the full width), sessions per replica (and, for admins and team leads, which ones), uptime, burn rate, run and month cost, demand coverage; stop / pin / stop-all (admins); activity log; what-if for models you don't host yet |
 | **Controls** | Admins, finance | Org (APIs · GPUs, and what running batches reserved), GPU, and team spend against budgets, the totals admission counts: a meter with what's spent, the projection to month end and a tick at the budget; the fleet's burn rate against its limit; safeguards and budgets (editable by admins; an edited budget is marked with what it was until saved) |
 | **Backends** | Admins, team leads | Health, requests, errors, latency, time to first token, measured speed |
@@ -863,13 +863,107 @@ the rollup 2.3 GB. Seconds, median of three:
 Up to a month, three times the rows cost ClickHouse little: the day-and-team order finds them. Over a year it reads three
 times as much from disk, and the time grows with it.
 
+## Work types
+
+What each task asks for: writing a feature, fixing a bug, writing tests, reviewing code, and so on (decision 78). A task
+is a person's prompt and every request an agent sends to carry it out. It's labeled once, when it starts, and every
+request of it carries the label as ledger tags, so anything that groups by a tag (Breakdown → Work, `group_by=tag:work`,
+the CSV and the ledger export) splits by it:
+
+| Tag | What it is |
+|---|---|
+| `task` | The task's id: 12 hex characters, new at each task start |
+| `work` | Its work type: one of `classification.types`, or `other` when none matched |
+| `work_by` | What set it: `rules`, or the embedding model's name |
+| `work_did` | What the agent has done so far in the task, from its tool calls: `edit_code`, `edit_tests`, `edit_docs`, `edit_config` (an edit, by the kind of file), `ran_tests`, `ran_build`, `ran_git`, `ran_ops` (docker, kubectl, terraform, cloud CLIs), `ran_sql`, `web` (a fetch or search) |
+
+Clients can't set these (they're the gateway's, like `compression`). Nothing of the prompt is kept: only the labels.
+
+**The types.** Twelve ship (`config.py`, `work_types.py`): review, tests, docs, ops, refactor, bugfix, design, data,
+explain, feature, writing, question. Each has a description, wording rules (regular expressions), the Claude Code subagent
+types and slash commands that are it, and example prompts. Edit them under Config → Reporting → Work types, or in YAML:
+
+```yaml
+classification:
+  embedding_model: potion-base-32m     # the default: Model2Vec on `meritorder embedder`
+  min_score: 0.2                       # a best match under this leaves the task to the rules
+  effort: {medium_requests: 5, hard_requests: 25}
+  types:                               # replaces the shipped list; the first type whose wording matches wins
+    - name: migration
+      description: "Database migrations and schema changes"
+      words: ['\bmigration\b', '\balembic\b']
+      examples: ["add a migration for the new column", "the alembic upgrade fails"]
+    # ...
+teams:
+  platform:
+    classification:
+      mode: embeddings                 # rules (the default), embeddings, or off
+      labels: {enabled: true, sample_rate: 0.02, max_usd_month: 10}
+```
+
+**Each team's classifier** (Config → Teams → Work types):
+
+- **Rules**, the default: the Claude Code subagent type (`x-claude-code-agent-type`: a `code-reviewer` subagent's task is
+  a review), then a slash command in the prompt (`/review`, `/init`), then the first type whose wording matches. In the
+  request path; a few regular expressions on the prompt's first and last 1,000 characters.
+- **Embeddings**: the prompt's embedding compared with each type's description and examples, each type scoring the mean
+  of its three closest. The embedding starts when the task does and runs while the model answers; the first answer waits
+  for it at most `wait_ms` (300), then the task keeps the rules' label. A subagent type or a slash command still decides
+  first, and a best score under `min_score` keeps the rules' label. The model is any embedding model the gateway routes:
+  by default potion-base-32m on [the local embedder](#the-local-embedder), free; through OpenAI's text-embedding-3-small
+  a task costs about $0.00001 (500 tokens), recorded on the ledger as `work-classifier:<team>`.
+- **Off**: no work tags.
+
+On 29 prompts written for the test, the embedding classifier on potion-base-32M named 79% right with no training,
+potion-base-8M 72%, and the rules 55% (they left 11 as `other`). That set is small: the labels below are how to find your
+own figure.
+
+**Labels from a model** (off by default; a monthly cap is required): a cheap model (`auto` at level 3, or one you name)
+reads a sample of the team's task starts (2%) in the background and names the work type and level. Each label is a short
+request (about 1,000 tokens in, 20 out) through the gateway, as `work-labels:<team>`, spending against the team's budget
+and the cap; its ledger rows carry `judged_label: work_label`. **The sampled prompts go to that model**; only its answer is
+kept, in `work_labels` (team, task, what each classifier said, the label, both levels, cost). They give Reports → Work its
+agreement figures, and teach the embedding classifier: each type keeps the sum of its labeled prompts' embeddings
+(`work_centroids`, per embedding model), and its score blends in their average, by n ÷ (n + 20), as labels add up.
+
+**Reports → Work** (`GET /v1/reports/work?start=&end=`; finance and admins see every team or `team=`, team leads theirs):
+
+| Column | What it is |
+|---|---|
+| Tasks, Spent, Per task, Requests per task | Counted by the `task` tag: every request of each task, summed |
+| Effort | Easy, medium or hard by the task's requests: medium from `effort.medium_requests` (5), hard from `hard_requests` (25) |
+| Levels | The levels the rules gave the type's tasks (`auto` requests only: a named model's requests have none) |
+| What the agents did | The share of the type's tasks with each `work_did` flag, at the task's last request |
+| Classified by | The share labeled by the rules and by each embedding model |
+
+Beside it, **How well it classifies**: for each classifier, how many labeled tasks it agrees on; the pairs most often
+mistaken; and whether the rules' level matched the label's.
+
+### The local embedder
+
+`meritorder embedder` serves Model2Vec's static embedding models behind OpenAI's embeddings API (`/v1/embeddings`,
+`/v1/models`, `/healthz`), on CPU: a model is a table of token embeddings, and a text's embedding is the mean of its
+tokens' rows, so a long prompt takes under a millisecond (0.6 ms for 8,000 characters on a laptop). It's the work
+classifier's default model and the `local-embedder` backend in `config/models-embeddings.yaml`, so any application can use
+`potion-base-32m` (512 dimensions, 129 MB) or `potion-base-8m` (256, 30 MB) through `/v1/embeddings` at no cost, and
+nothing it's sent leaves your machines. They're MIT-licensed, and weaker than transformer embedding models: fine for
+classifying and clustering, not the first choice for retrieval.
+
+- Docker Compose: `docker compose --profile embedder up -d`, with `MERITORDER_EMBEDDER=true` and `MERITORDER_EMBEDDER_KEY`
+  (any long random string) in `.env`: the embedder checks the key and the gateways send it.
+- Helm: `embedder.enabled: true`, and `MERITORDER_EMBEDDER_KEY` in the env Secret.
+- Other models: `MERITORDER_EMBEDDER_MODELS=minishlab/potion-base-32M,minishlab/potion-base-8M` (each served under its
+  name, lowercased, without the owner), and a route for each in the config. The default image has the `embedder` extra
+  (model2vec, numpy, tokenizers; no torch).
+
 ## What's built and what isn't yet
 
 | Piece | Status |
 |---|---|
 | Ledger, hourly rollups (`meritorder worker`, `--backfill`) | Built |
 | Savings by cause, baseline per team, negotiated prices (`price:` per route) | Built |
-| Reports API under `/v1/reports/` (`summary`, `summary.csv`, `me`, `requests`, `requests.csv`, `levels`, `batches`, `bills`, `bills.csv`, `export.jsonl`, `gpu`, `gpu/whatif`, `gpu/breakeven`, `gpu/candidates`, `router`) with role scoping | Built |
+| Reports API under `/v1/reports/` (`summary`, `summary.csv`, `me`, `requests`, `requests.csv`, `levels`, `batches`, `bills`, `bills.csv`, `export.jsonl`, `gpu`, `gpu/whatif`, `gpu/breakeven`, `gpu/candidates`, `router`, `work`) with role scoping | Built |
+| Work types: tasks labeled by rules or embeddings, ledger tags `task`, `work`, `work_by`, `work_did`, Reports → Work, `/v1/reports/work`, labels from a model for a sample, `meritorder embedder` ([below](#work-types)) | Built; the embedder run locally on Model2Vec's models, the rest tested against mocks; not yet run on real traffic |
 | The learned router's shadow report: Reports → Learned router, `/v1/reports/router`, `meritorder router report` ([03](03-routing.md#the-shadow-report)) | Built; not yet run on real traffic |
 | Judged labels: their cost (ledger tag `judged_label`), verdicts and agreement in the router report ([03](03-routing.md#judged-labels)) | Built; tested only against mocks |
 | Console at `/ui/` (Mantine): Dispatch (live), Reports, GPUs (with controls and what-if), Controls, Backends, Models (with Evals and GPU break-even), Teams, People, Keys, Config, My usage | Built |
