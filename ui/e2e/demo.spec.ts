@@ -156,3 +156,21 @@ test("OCR models are priced per page, and their pages show in Reports", async ({
   await expect(page.getByRole("columnheader", { name: "Pages" })).toBeVisible();
   await expect(page.getByRole("row", { name: /^mistral-ocr-4-0\b/ })).toBeVisible();
 });
+
+test("Reports → Work shows tasks by work type and how well they're classified", async ({ page }) => {
+  await page.goto("./#reports/work");
+  await expect(page.getByRole("columnheader", { name: "What the agents did" })).toBeVisible();
+  await expect(page.getByRole("row", { name: /^tests\b.*edited tests/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /^potion-base-32m\s+[\d,]+\s+\d+%/ })).toBeVisible();
+  await page.getByRole("tab", { name: "Breakdown" }).click();  // the same page: a new hash alone doesn't switch tabs
+  await page.locator("label").filter({ hasText: /^Work$/ }).click();
+  await expect(page.getByRole("row", { name: /^review\b/ })).toBeVisible();
+});
+
+test("Work types are set per team and for the organization", async ({ page }) => {
+  await page.goto("./#config");
+  await page.getByRole("tab", { name: "Reporting" }).click();
+  await expect(page.getByText("Types (the shipped ones)")).toBeVisible();
+  await page.getByRole("button", { name: "Customize" }).click();
+  await expect(page.getByText(/Types \(12, in order/)).toBeVisible();
+});

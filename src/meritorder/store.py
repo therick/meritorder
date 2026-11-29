@@ -679,6 +679,70 @@ class MemoryStore(MemoryBatches, MemoryStored):
                 out[k][1] += r["actual_cost"] or 0.0
         return [{"day": d, "floor": f, "arm": a, "requests": int(n), "cost": c} for (d, f, a), (n, c) in sorted(out.items())]
 
+    # Work types (work.py, decision 78): tasks by work type, the labeling model's labels, and its labels' embeddings.
+
+    async def work_tasks(self, start: datetime, end: datetime, medium: int, hard: int, team: str | None = None) -> list[dict]:
+        """Tasks (the ledger's ``task`` tag) by work type, what set it, level, effort (easy, medium or hard by their
+        requests) and what the agent did: the count and their sums."""
+        note_answer("memory")
+        tasks: dict[str, dict] = {}
+        for r in sorted(self.ledger, key=lambda r: r["ts"]):
+            tags = r.get("tags") or {}
+            if not (start <= r["ts"] < end) or "task" not in tags or (team is not None and r.get("team") != team):
+                continue
+            t = tasks.setdefault(tags["task"], {"work": tags.get("work") or "other", "by": tags.get("work_by"), "level": 0, "requests": 0,
+                                                "cost": 0.0, "input_tokens": 0, "output_tokens": 0, "did": ""})
+            t["requests"] += 1
+            t["cost"] += r.get("actual_cost") or 0.0
+            t["input_tokens"] += (r.get("input_tokens") or 0) + (r.get("cache_read_tokens") or 0) + (r.get("cache_write_tokens") or 0)
+            t["output_tokens"] += r.get("output_tokens") or 0
+            t["work"], t["by"] = tags.get("work") or t["work"], tags.get("work_by") or t["by"]  # the last row's: an embedding's label lands on the first answer
+            t["did"] = tags.get("work_did") or t["did"]
+            if r.get("floor") and ":" in r["floor"]:
+                t["level"] = max(t["level"], int(r["floor"].rsplit(":", 1)[1]))
+        groups: dict[tuple, dict] = {}
+        for t in tasks.values():
+            effort = "hard" if t["requests"] >= hard else "medium" if t["requests"] >= medium else "easy"
+            g = groups.setdefault((t["work"], t["by"], t["level"] or None, effort, t["did"]),
+                                  {"work": t["work"], "by": t["by"], "level": t["level"] or None, "effort": effort, "did": t["did"],
+                                   "tasks": 0, "requests": 0, "cost": 0.0, "input_tokens": 0, "output_tokens": 0})
+            g["tasks"] += 1
+            for k in ("requests", "cost", "input_tokens", "output_tokens"):
+                g[k] += t[k]
+        return list(groups.values())
+
+    async def record_work_label(self, row: dict) -> None:
+        self.__dict__.setdefault("_work_labels", []).append(dict(row))
+
+    async def work_labels(self, start: datetime, end: datetime, team: str | None = None) -> list[dict]:
+        """The labeling model's labels, counted by what each classifier said and what it said (``n``), with their cost."""
+        note_answer("memory")
+        out: dict[tuple, dict] = {}
+        for r in self.__dict__.get("_work_labels", []):
+            if start <= r["ts"] < end and (team is None or r["team"] == team):
+                k = (r.get("predicted"), r.get("predicted_by"), r.get("rules"), r["label"], r.get("rules_level"), r.get("label_level"))
+                g = out.setdefault(k, dict(zip(("predicted", "predicted_by", "rules", "label", "rules_level", "label_level"), k), n=0, cost=0.0))
+                g["n"] += 1
+                g["cost"] += r.get("cost") or 0.0
+        return list(out.values())
+
+    async def add_work_centroid(self, model: str, work: str, vec: list[float]) -> None:
+        sums = self.__dict__.setdefault("_work_centroids", {})
+        total, n = sums.get((model, work), (None, 0))
+        if total is not None and len(total) != len(vec):
+            total, n = None, 0  # another dimension: the model's vectors changed
+        sums[(model, work)] = ([a + b for a, b in zip(total, vec)] if total else list(vec), n + 1)
+
+    async def work_centroids(self, model: str) -> dict[str, tuple[list[float], int]]:
+        return {w: (list(t), n) for (m, w), (t, n) in self.__dict__.get("_work_centroids", {}).items() if m == model}
+
+    async def clear_work_centroids(self, model: str | None = None) -> int:
+        sums = self.__dict__.setdefault("_work_centroids", {})
+        gone = [k for k in sums if model is None or k[0] == model]
+        for k in gone:
+            del sums[k]
+        return len(gone)
+
     # GPU time (cost of running replicas, accrued by the capacity controller) and the GPU activity log.
 
     async def add_gpu_usage(self, backend: str, ts: datetime, seconds: float, cost: float) -> None:
@@ -1420,10 +1484,37 @@ SCHEMA_V25 = """
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS pages integer NOT NULL DEFAULT 0;
 ALTER TABLE usage_hourly ADD COLUMN IF NOT EXISTS pages bigint NOT NULL DEFAULT 0;
 """
+# Work types (decision 78): the labeling model's labels of sampled task starts (never their prompts), and per embedding
+# model and work type, the sum of the labeled prompts' embeddings and how many there were. Tasks themselves are the
+# ledger's tags (task, work, work_by, work_did), read by time (the ledger's primary key).
+SCHEMA_V26 = """
+CREATE TABLE IF NOT EXISTS work_labels (
+    id bigserial PRIMARY KEY,
+    ts timestamptz NOT NULL,
+    team text NOT NULL,
+    task text NOT NULL,
+    predicted text,
+    predicted_by text,
+    rules text,
+    label text NOT NULL,
+    rules_level smallint,
+    label_level smallint,
+    model text,
+    cost double precision NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS work_labels_ts ON work_labels (ts);
+CREATE TABLE IF NOT EXISTS work_centroids (
+    model text NOT NULL,
+    work text NOT NULL,
+    n bigint NOT NULL,
+    total double precision[] NOT NULL,
+    PRIMARY KEY (model, work)
+);
+"""
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
-              (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25)]
+              (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)
@@ -1848,6 +1939,73 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             rows = await c.fetch(sql, *args)
         return [{"day": r["day"], "floor": r["floor"], "arm": r["arm"], "requests": int(r["requests"]), "cost": float(r["cost"])} for r in rows]
+
+    async def work_tasks(self, start: datetime, end: datetime, medium: int, hard: int, team: str | None = None) -> list[dict]:
+        """See MemoryStore.work_tasks. From Postgres, by time (the ledger's index), grouping each task's rows first."""
+        note_answer("postgres")
+        where, args = ["ts >= $1", "ts < $2", "tags ? 'task'"], [start, end, medium, hard]
+        if team is not None:
+            args.append(team)
+            where.append(f"team = ${len(args)}")
+        sql = f"""
+            WITH t AS (
+                SELECT tags->>'task' AS task,
+                       (array_agg(coalesce(tags->>'work', 'other') ORDER BY ts DESC))[1] AS work,
+                       (array_agg(tags->>'work_by' ORDER BY ts DESC))[1] AS by,
+                       (array_agg(coalesce(tags->>'work_did', '') ORDER BY ts DESC))[1] AS did,
+                       max(CASE WHEN floor ~ ':[1-5]$' THEN right(floor, 1)::int END) AS level,
+                       count(*) AS requests, coalesce(sum(actual_cost), 0) AS cost,
+                       coalesce(sum(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS input_tokens,
+                       coalesce(sum(output_tokens), 0) AS output_tokens
+                FROM requests WHERE {' AND '.join(where)} GROUP BY 1)
+            SELECT work, by, level, CASE WHEN requests >= $4 THEN 'hard' WHEN requests >= $3 THEN 'medium' ELSE 'easy' END AS effort,
+                   did, count(*) AS tasks, sum(requests) AS requests, sum(cost) AS cost, sum(input_tokens) AS input_tokens,
+                   sum(output_tokens) AS output_tokens
+            FROM t GROUP BY 1, 2, 3, 4, 5"""
+        async with self.pool.acquire() as c:
+            rows = await c.fetch(sql, *args)
+        return [{"work": r["work"], "by": r["by"], "level": r["level"], "effort": r["effort"], "did": r["did"], "tasks": int(r["tasks"]),
+                 "requests": int(r["requests"]), "cost": float(r["cost"]), "input_tokens": int(r["input_tokens"]),
+                 "output_tokens": int(r["output_tokens"])} for r in rows]
+
+    async def record_work_label(self, row: dict) -> None:
+        async with self.pool.acquire() as c:
+            await c.execute("INSERT INTO work_labels (ts, team, task, predicted, predicted_by, rules, label, rules_level, label_level, model, cost) "
+                            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                            row["ts"], row["team"], row["task"], row.get("predicted"), row.get("predicted_by"), row.get("rules"), row["label"],
+                            row.get("rules_level"), row.get("label_level"), row.get("model"), float(row.get("cost") or 0))
+
+    async def work_labels(self, start: datetime, end: datetime, team: str | None = None) -> list[dict]:
+        note_answer("postgres")
+        where, args = ["ts >= $1", "ts < $2"], [start, end]
+        if team is not None:
+            args.append(team)
+            where.append("team = $3")
+        sql = ("SELECT predicted, predicted_by, rules, label, rules_level, label_level, count(*) AS n, coalesce(sum(cost), 0) AS cost "
+               f"FROM work_labels WHERE {' AND '.join(where)} GROUP BY 1, 2, 3, 4, 5, 6")
+        async with self.pool.acquire() as c:
+            rows = await c.fetch(sql, *args)
+        return [{**dict(r), "n": int(r["n"]), "cost": float(r["cost"])} for r in rows]
+
+    async def add_work_centroid(self, model: str, work: str, vec: list[float]) -> None:
+        # Another dimension (the model's vectors changed) starts the sum again.
+        async with self.pool.acquire() as c:
+            await c.execute(
+                "INSERT INTO work_centroids (model, work, n, total) VALUES ($1, $2, 1, $3) ON CONFLICT (model, work) DO UPDATE SET "
+                "n = CASE WHEN cardinality(work_centroids.total) = cardinality(EXCLUDED.total) THEN work_centroids.n + 1 ELSE 1 END, "
+                "total = CASE WHEN cardinality(work_centroids.total) = cardinality(EXCLUDED.total) "
+                "THEN (SELECT array_agg(a + b ORDER BY i) FROM unnest(work_centroids.total, EXCLUDED.total) WITH ORDINALITY AS x(a, b, i)) "
+                "ELSE EXCLUDED.total END", model, work, [float(x) for x in vec])
+
+    async def work_centroids(self, model: str) -> dict[str, tuple[list[float], int]]:
+        async with self.pool.acquire() as c:
+            rows = await c.fetch("SELECT work, n, total FROM work_centroids WHERE model = $1", model)
+        return {r["work"]: (list(r["total"]), int(r["n"])) for r in rows}
+
+    async def clear_work_centroids(self, model: str | None = None) -> int:
+        async with self.pool.acquire() as c:
+            done = await (c.execute("DELETE FROM work_centroids WHERE model = $1", model) if model else c.execute("DELETE FROM work_centroids"))
+        return int(done.split()[-1])
 
     async def add_gpu_usage(self, backend: str, ts: datetime, seconds: float, cost: float) -> None:
         async with self.pool.acquire() as c:

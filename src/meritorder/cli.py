@@ -228,6 +228,12 @@ def cmd_compressor(args) -> None:
     serve(args.host, args.port, args.model, args.device, args.revision, args.batch_size, args.log_level, args.threads)
 
 
+def cmd_embedder(args) -> None:
+    from .embedder_service import serve
+
+    serve(args.host, args.port, [m.strip() for m in args.models.split(",") if m.strip()], args.revision, args.log_level)
+
+
 def cmd_accounts(args) -> None:
     """Console accounts (decision 69): the first admin of a new install, and links for people who can't use the console's
     own Invite button. Runs against the database, like `keys create` (e.g. `docker compose exec gateway meritorder ...`)."""
@@ -1156,6 +1162,16 @@ def main(argv: list[str] | None = None) -> None:
                     help="CPU threads for the model (default: MERITORDER_COMPRESSOR_THREADS, else the container's CPU limit, "
                          "else torch's own choice)")
     cp.set_defaults(func=cmd_compressor)
+
+    em = sub.add_parser("embedder", help="run static embedding models (Model2Vec) behind OpenAI's embeddings API, on CPU "
+                                         "(needs the embedder extra)")
+    em.add_argument("--host", default="127.0.0.1")
+    em.add_argument("--port", type=int, default=8091)
+    em.add_argument("--models", default=os.environ.get("MERITORDER_EMBEDDER_MODELS", "minishlab/potion-base-32M"),
+                    help="Hugging Face repositories or local folders, comma-separated (default: MERITORDER_EMBEDDER_MODELS or "
+                         "minishlab/potion-base-32M); each is served under its name, lowercased, without the owner")
+    em.add_argument("--revision", default=os.environ.get("MERITORDER_EMBEDDER_REVISION"), help="pin the model to this commit (one model only)")
+    em.set_defaults(func=cmd_embedder)
 
     k = sub.add_parser("keys", help="manage API keys")
     ksub = k.add_subparsers(dest="keys_cmd", required=True)

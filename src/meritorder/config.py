@@ -848,9 +848,136 @@ class AgentToolsConfig(BaseModel):
         return _allowed(name.lower(), [p.lower() for p in self.skills])
 
 
+class WorkType(BaseModel):
+    """A kind of work a task can ask for (work.py, decision 78): its name in reports, what it means, and how each
+    classifier knows it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
+    description: str = Field(min_length=1, max_length=300)
+    # The rules: regular expressions (case-insensitive) on the person's prompt; the first type with a match wins.
+    words: list[str] = []
+    # Claude Code subagent types (the x-claude-code-agent-type header) that are this work: globs, case-insensitive.
+    agent_types: list[str] = []
+    # Slash commands that are this work, without the slash ("review" for /review).
+    commands: list[str] = []
+    # Prompts of this kind, for the embedding classifier (with the description).
+    examples: list[str] = []
+
+    @field_validator("words")
+    @classmethod
+    def _patterns(cls, v: list[str]) -> list[str]:
+        for p in v:
+            try:
+                re.compile(p)
+            except re.error as e:
+                raise ValueError(f"not a regular expression: {p!r} ({e})") from None
+        return v
+
+
+def _default_work_types() -> list[WorkType]:
+    from .work_types import DEFAULT_WORK_TYPES
+
+    return [WorkType(**t) for t in DEFAULT_WORK_TYPES]
+
+
+class TaskEffort(BaseModel):
+    """How much work a task turned out to be, from its requests (an agent's turns): easy below ``medium_requests``, hard
+    from ``hard_requests``, medium between."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    medium_requests: int = Field(default=5, ge=2)
+    hard_requests: int = Field(default=25, ge=3)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "TaskEffort":
+        if self.hard_requests <= self.medium_requests:
+            raise ValueError("effort.hard_requests must be more than effort.medium_requests")
+        return self
+
+
+class ClassificationConfig(BaseModel):
+    """What kind of work each task asks for, for reports (work.py, decision 78). Each team picks its classifier
+    (``teams[].classification.mode``); these are the types and the embedding classifier's settings for all of them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    types: list[WorkType] = Field(default_factory=_default_work_types)
+    # The embedding classifier's model: any `kind: embedding` model the gateway routes. The default is Model2Vec's
+    # potion-base-32M on `meritorder embedder` (local, CPU, free); text-embedding-3-small through OpenAI works too.
+    embedding_model: str = "potion-base-32m"
+    # A prompt is compared with each type's examples; a best score below this leaves the task to the rules.
+    min_score: float = Field(default=0.2, ge=-1, le=1)
+    # Characters of the person's prompt read (the first and the last half of it when it's longer).
+    read_chars: int = Field(default=2000, ge=100, le=20000)
+    # How long the first answer of a task waits for its embedding before the task keeps the rules' label (ms). The
+    # embedding starts with the task and runs while the model answers, so it's usually done before this matters.
+    wait_ms: int = Field(default=300, ge=0, le=5000)
+    effort: TaskEffort = TaskEffort()
+
+    @field_validator("types")
+    @classmethod
+    def _unique(cls, v: list[WorkType]) -> list[WorkType]:
+        names = [t.name for t in v]
+        if dup := sorted({n for n in names if names.count(n) > 1}):
+            raise ValueError(f"work types named more than once: {', '.join(dup)}")
+        if "other" in names:
+            raise ValueError("'other' is what a task no type matched is called: give the type another name")
+        return v
+
+
+class WorkLabelsConfig(BaseModel):
+    """Labels from a model for a sample of a team's task starts (work.py, decision 78): a cheap model reads the prompt
+    and names its work type and level. They measure how often each classifier agrees, and teach the embedding classifier
+    (each type's average of the sampled prompts' embeddings). Off by default. **Sampled prompts are sent to the labeling
+    model**; only its answer is kept. Its requests go through the gateway, spending against the team's budget and this cap."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    sample_rate: float = Field(default=0.02, gt=0, le=1)
+    # The labeling model: a model's name, or "auto" for what `auto` picks at ``level`` for general work.
+    model: str = "auto"
+    level: int = Field(default=3, ge=1, le=5)
+    # The most labeling may spend a month, in USD. Required to turn this on: there's no default.
+    max_usd_month: float | None = Field(default=None, gt=0)
+    skip_classes: list[str] = ["auxiliary", "compaction"]  # Claude Code request classes never sampled
+
+    @field_validator("max_usd_month", mode="before")
+    @classmethod
+    def _unset_when_blank(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("skip_classes")
+    @classmethod
+    def _classes(cls, v: list[str]) -> list[str]:
+        return [c.lower() for c in v]
+
+    @model_validator(mode="after")
+    def _needs_a_cap(self) -> "WorkLabelsConfig":
+        if self.enabled and self.max_usd_month is None:
+            raise ValueError("work labels need a monthly spending cap to be turned on (max_usd_month, in USD); there's no default")
+        return self
+
+
+class TeamClassification(BaseModel):
+    """A team's work classifier (work.py, decision 78). ``rules``: wording, slash commands and subagent types, in the
+    request path at no cost; ``embeddings``: the prompt's embedding compared with each type's examples, falling back to the
+    rules; ``off``: no work tags."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["off", "rules", "embeddings"] = "rules"
+    embedding_model: str | None = None  # unset: classification.embedding_model
+    labels: WorkLabelsConfig = WorkLabelsConfig()
+
+
 class TeamConfig(BaseModel):
     name: str = ""
     mcp: TeamMcp = TeamMcp()
+    classification: TeamClassification = TeamClassification()
     agent_tools: AgentToolsConfig = AgentToolsConfig()
     compression: CompressionConfig = CompressionConfig()
     screening: ScreeningConfig = ScreeningConfig()
@@ -1710,6 +1837,7 @@ class Config(BaseModel):
     # The keys for what teams in the Responses API's stored mode keep (teams' stored_responses turns it on).
     response_store: ResponseStoreConfig = ResponseStoreConfig()
     mcp: McpConfig = McpConfig()  # the MCP gateway: tool servers agents reach through Merit Order
+    classification: ClassificationConfig = ClassificationConfig()  # work types for reports (decision 78)
     console: ConsoleConfig = ConsoleConfig()  # the source link the console and GET /about show
     # Only for models whose output limit isn't known (max_output_tokens unset and not in prices.json): what to
     # send to Anthropic-format backends, which require a limit, when the client doesn't set one.

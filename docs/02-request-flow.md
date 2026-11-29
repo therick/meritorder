@@ -244,6 +244,9 @@ counts for the models the team can use.
 OCR (`/v1/ocr`, Mistral's OCR API or a multipart upload) is routed like embeddings and priced per page:
 [03, Routing](03-routing.md#ocr).
 
+Embedding models include two that run on your own CPUs for free: Model2Vec's `potion-base-32m` and `potion-base-8m` on
+`meritorder embedder` (the `local-embedder` backend; [08, Reporting](08-reporting.md#the-local-embedder)).
+
 ## Batches: work that can wait
 
 Every provider here charges less for requests that can wait up to 24 hours (about half): summarizing a backlog, labelling a

@@ -11,11 +11,12 @@ COPY --from=ghcr.io/astral-sh/uv:0.10.9 /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 # Extras: OpenTelemetry, plus Google and Azure identity so Vertex and Azure OpenAI/Foundry work keyless
-# (Workload Identity / managed identity), and the KV-event subscriber the GPU controller uses (pyzmq, msgpack).
+# (Workload Identity / managed identity), the KV-event subscriber the GPU controller uses (pyzmq, msgpack), and
+# `meritorder embedder`'s Model2Vec (numpy and tokenizers, no torch; about 60 MB).
 # Trim with e.g. --build-arg EXTRAS="--extra otel". The compressor image (`-compressor` tag) is
 # --build-arg EXTRAS="--extra otel --extra compressor" --build-arg SKYPILOT="": llmlingua, torch and transformers, which
 # stay out of every other image.
-ARG EXTRAS="--extra otel --extra gcp --extra azure --extra kv-events"
+ARG EXTRAS="--extra otel --extra gcp --extra azure --extra kv-events --extra embedder"
 # LICENSE and NOTICE go into the installed package's metadata (.dist-info/licenses), so every image carries them.
 COPY pyproject.toml uv.lock README.md LICENSE NOTICE ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project ${EXTRAS}

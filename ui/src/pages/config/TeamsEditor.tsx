@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { AgentToolSeen, CompressorStatus, Doc, StoredKey, StoredSize } from "../../api";
 import { bytes, num, storedLine, usd } from "../../api";
 import { EnvName, MODEL_CHOICES, Num, SectionTitle, Txt, isEnvRef, lbl, setIn } from "./fields";
-import { AGENT as AH, ROUTING as RH, SECTION, TEAM as H } from "./help";
+import { AGENT as AH, ROUTING as RH, SECTION, TEAM as H, WORK as WH } from "./help";
 
 /** What each team keeps in the Responses API's stored mode (GET /v1/console/teams): sizes, never content. */
 export type StoredStatus = { teams: Record<string, StoredSize>; key: StoredKey | null };
@@ -65,6 +65,42 @@ function ToolsSection({ team, set, mcpServers, seen }: { team: Doc; set: (path: 
             <Text size="xs" c="dimmed">Shadow: requests are tagged with what would be left out (Reports → Requests), and nothing changes until Enforce.</Text>
           )}
           {seen.length > 0 && <Text size="xs" c="dimmed">Seen from this team's agents: {of("mcp").length} MCP servers, {of("tool").length} tools, {of("skill").length} skills (Tools page).</Text>}
+        </>
+      )}
+    </Stack>
+  );
+}
+
+/** Which classifier labels the team's tasks with a work type, and the labeling model's sample (decision 78). */
+function WorkSection({ team, set }: { team: Doc; set: (path: (string | number)[], v: unknown) => void }) {
+  const c = team.classification ?? {};
+  const mode = c.mode ?? "rules";
+  const l = c.labels ?? {};
+  return (
+    <Stack gap="sm">
+      <SectionTitle title="Work types (Reports → Work)" intro={WH.section} />
+      <SimpleGrid cols={2}>
+        <Select {...lbl("Classifier", WH.mode)} allowDeselect={false} value={mode}
+          data={[{ value: "rules", label: "Rules: wording, commands, subagents" }, { value: "embeddings", label: "Embeddings, then the rules" },
+            { value: "off", label: "Off: no work tags" }]}
+          onChange={(v) => set(["classification", "mode"], v === "rules" ? undefined : v)} />
+        {mode === "embeddings" && <Txt label="Embedding model" value={c.embedding_model} onChange={(v) => set(["classification", "embedding_model"], v || undefined)}
+          placeholder="organization default" mono help={WH.embedding_model} />}
+      </SimpleGrid>
+      {mode !== "off" && (
+        <>
+          <Switch {...lbl("Labels from a model, for a sample", WH.labels)} description="Measures how often the classifier is right, and teaches the embeddings. Sampled prompts go to the labeling model."
+            checked={!!l.enabled} onChange={(e) => set(["classification", "labels", "enabled"], e.currentTarget.checked || undefined)} />
+          {l.enabled && (
+            <SimpleGrid cols={2}>
+              <Num label="Monthly cap (USD)" value={l.max_usd_month} onChange={(v) => set(["classification", "labels", "max_usd_month"], v)} min={0.01} step={1}
+                placeholder="required" help={WH.max_usd_month} error={l.max_usd_month == null ? "Required to turn labels on" : undefined} />
+              <Num label="Share of task starts (0–1)" value={l.sample_rate} onChange={(v) => set(["classification", "labels", "sample_rate"], v)}
+                min={0.001} max={1} step={0.01} placeholder="0.02" help={WH.sample_rate} />
+              <Txt label="Labeling model" value={l.model} onChange={(v) => set(["classification", "labels", "model"], v || undefined)} placeholder="auto" mono help={WH.labels_model} />
+              <Num label="Level for auto (1–5)" value={l.level} onChange={(v) => set(["classification", "labels", "level"], v)} min={1} max={5} placeholder="3" help={WH.labels_level} />
+            </SimpleGrid>
+          )}
         </>
       )}
     </Stack>
@@ -222,6 +258,8 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
             value={team.response_cache?.scope ?? "team"} onChange={(v) => set(["response_cache", "scope"], v === "team" ? undefined : v)} allowDeselect={false} />
         </SimpleGrid>
       )}
+      <Divider />
+      <WorkSection team={team} set={set} />
       <Divider />
       <SectionTitle title="Content the gateway holds" intro="Off unless you turn it on. Everything else here keeps no conversation content." />
       <StoredResponses team={team} set={set} size={stored?.teams[name]} storedKey={stored?.key} />

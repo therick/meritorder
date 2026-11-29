@@ -24,6 +24,7 @@ import httpx
 from . import spend
 from .config import Config
 from .judged import internal_user, is_internal
+from .work import is_internal as is_work_client
 from .state import claim
 from .store import SAVINGS_CAUSES, month_start
 
@@ -146,7 +147,8 @@ async def check_budgets(cfg: Config, store, state, now: datetime | None = None) 
                     sent.append(msg)
         if team.user_budget_usd_month:
             for r in await store.summary(start, now + timedelta(days=1), "user", team=team.name):
-                if r["key"] not in own and not is_internal(r["key"]):  # judged labels have their own cap, below
+                # judged labels have their own cap, below; work labels and the classifier's embeddings theirs (work.py)
+                if r["key"] not in own and not is_internal(r["key"]) and not is_work_client(r["key"]):
                     await person(r["key"], team.name, await counted("user", r["key"]), team.user_budget_usd_month)
     # Judged labels' monthly caps: teams that turned them on, and teams without settings of their own that use the default
     # team's (each has a cap of its own). Their internal client's spend is the cap's.
@@ -191,8 +193,8 @@ async def check_spikes(store, state, now: datetime | None = None) -> list[str]:
     week = {r["key"]: r["actual_cost"] for r in await store.summary(now - timedelta(days=7, hours=1), now - timedelta(hours=1), "user")}
     sent: list[str] = []
     for user, spent in last_hour.items():
-        if is_internal(user):
-            continue  # judged labels' replays: bounded by their own cap, and no agent of anyone's
+        if is_internal(user) or is_work_client(user):
+            continue  # judged labels' replays, work labels: bounded by their own caps, and no agent of anyone's
         usual = week.get(user, 0.0) / (7 * 24)
         if spent >= SPIKE_MIN_USD and spent >= SPIKE_FACTOR * max(usual, SPIKE_MIN_USD / SPIKE_FACTOR):
             if await _once(state, f"alert:spike:{user}:{now:%Y%m%d%H}", 2 * 3600):

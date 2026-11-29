@@ -38,13 +38,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with: {version: "0.10.9"}
-      - run: uv sync --frozen
+      - run: uv sync --frozen --extra embedder  # Model2Vec (no torch): the embedder's tests load a real model
       - name: Tests (memory and real Redis/Postgres) with a coverage floor
         run: uv run pytest -q --cov --cov-report=term-missing:skip-covered --cov-fail-under=95
       - name: Routing regression (offline simulator against the stored baseline; docs/11-evals.md)
         run: uv run python scripts/routing_sim.py check
       - name: Audit Python dependencies
-        run: uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt && uvx pip-audit==2.10.1 -r requirements.txt --strict
+        run: uv export --frozen --no-dev --no-hashes --no-emit-project --extra embedder -o requirements.txt && uvx pip-audit==2.10.1 -r requirements.txt --strict
 
   # The same tests on the oldest Python that requires-python allows, so ">=3.12" stays true. Not a required check.
   python-min:
@@ -131,6 +131,11 @@ jobs:
           helm template mo charts/meritorder --set compressor.enabled=true --set compressor.cache.existingClaim=hf \
             --set-string compressor.nodeSelector.accelerator=nvidia --set secretEnv.HF_TOKEN=x > rendered-compressor.yaml
           grep -q 'value: "http://mo-meritorder-compressor:8090"' rendered-compressor.yaml
+      - name: Render with the embedder (local embedding models)
+        run: |
+          helm template mo charts/meritorder --set embedder.enabled=true > rendered-embedder.yaml
+          grep -q 'value: "http://mo-meritorder-embedder:8091/v1"' rendered-embedder.yaml
+          grep -q 'args: \["meritorder", "embedder"' rendered-embedder.yaml
       - name: Render with NetworkPolicies (the gateway's port from the ingress controller's namespace)
         run: |
           helm template mo charts/meritorder --set networkPolicy.enabled=true \
@@ -139,7 +144,7 @@ jobs:
           ! helm template mo charts/meritorder | grep -q 'kind: NetworkPolicy'  # off by default
       - name: Validate rendered manifests (CRDs against the community schema catalog)
         run: |
-          docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -ignore-missing-schemas -summary /w/rendered.yaml /w/rendered-gpu.yaml /w/rendered-sky.yaml /w/rendered-compressor.yaml /w/rendered-netpol.yaml
+          docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -ignore-missing-schemas -summary /w/rendered.yaml /w/rendered-gpu.yaml /w/rendered-sky.yaml /w/rendered-compressor.yaml /w/rendered-embedder.yaml /w/rendered-netpol.yaml
           docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -summary -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             /w/rendered-eso.yaml

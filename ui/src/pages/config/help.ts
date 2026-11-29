@@ -304,3 +304,21 @@ export const AGENT = {
   agent_tools: "The agent's other tools by name: globs with `!exclusions`, any case, e.g. `*`, `!WebFetch`, `!web_search`. Claude Code's are Bash, Read, Edit, WebFetch...; Codex's shell, apply_patch, web_search...; pi's read, bash, edit, write.",
   skills: "Skills by name: globs with `!exclusions`. Skills left out are removed from the list the agent gives the model (Claude Code's skill reminder, Codex's skills instructions, pi's available_skills); with none allowed, the tool that runs them goes too. A skill a person names themselves (/skill, $skill) still reaches the model, and an agent can still read a skill's file from disk.",
 } as const;
+
+export const WORK = {
+  section: "What each task asks for (a bug fix, tests, a review...), for Reports → Work. A task is a person's prompt and every request an agent sends to carry it out; it's labeled once, when it starts, and every request of it carries the label as ledger tags (`task`, `work`, `work_by`, `work_did`). Never content: only the labels are kept.",
+  mode: "Rules: the Claude Code subagent type, a slash command, or the prompt's wording, in that order, at no cost. Embeddings: the prompt's embedding compared with each type's examples, falling back to the rules; with the local embedder (`meritorder embedder`) it's free and nothing leaves your machines, with a provider's embedding model it costs about $1 per 100,000 tasks. Off: no work tags.",
+  embedding_model: "Any embedding model the gateway routes. Blank: the organization's (Reporting tab), by default potion-base-32m on the local embedder.",
+  labels: "A cheap model reads a sample of this team's task starts and names their work type and level, in the background. The labels show how often each classifier is right (Reports → Work) and teach the embedding classifier. The sampled prompts go to that model; only its answer is kept. Its requests spend against the team's budget and the cap below.",
+  sample_rate: "The share of the team's task starts sampled. Default 0.02.",
+  labels_model: "The labeling model, or `auto` for what auto picks at the level below for general work. Default auto.",
+  labels_level: "The level auto routes the labeling at (1–5). Default 3: an ordinary model is enough to name a work type.",
+  max_usd_month: "The most labeling may spend a month, in USD. Required to turn labels on. Each label is a short request (about 1,000 tokens in, 20 out): with a cheap model, a few hundred labels cost cents.",
+  types: "Each type's name in reports, what it means (the labeling model reads it), its wording rules (regular expressions, case-insensitive; the first type that matches wins, so put narrower kinds first), the Claude Code subagent types and slash commands that are it, and example prompts for the embedding classifier.",
+  org_model: "The embedding classifier's model for teams that don't name one. Default potion-base-32m (the local embedder).",
+  min_score: "A best match under this similarity (−1 to 1) leaves the task to the rules. Default 0.2: on potion-base-32M, a greeting or `ok continue` scores under it, most real prompts over it.",
+  wait_ms: "How long a task's first answer waits for its embedding before the task keeps the rules' label. The embedding runs while the model answers, so this rarely matters. Default 300.",
+  read_chars: "Characters of the prompt read (its first and last halves when longer). Default 2,000.",
+  medium_requests: "A task with at least this many requests counts as medium effort. Default 5.",
+  hard_requests: "A task with at least this many requests counts as hard. Default 25.",
+} as const;

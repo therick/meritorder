@@ -1,6 +1,7 @@
 # Merit Order: `docker compose up -d` runs the gateway, worker, Postgres, and Redis.
 # Optional profiles:  --profile gpu (capacity controller)   --profile tls (Caddy HTTPS)
 #                     --profile compressor (LLMLingua-2 for model-based compression; set MERITORDER_COMPRESSOR_URL too)
+#                     --profile embedder (local embedding models on CPU; set MERITORDER_EMBEDDER=true and MERITORDER_EMBEDDER_KEY too)
 #                     --profile clickhouse (a ClickHouse copy of the ledger; set MERITORDER_CLICKHOUSE_URL=http://clickhouse:8123 in .env)
 
 x-meritorder: &meritorder
@@ -155,6 +156,25 @@ services:
     #   resources:
     #     reservations:
     #       devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+
+  # Static embedding models (Model2Vec) on CPU, behind OpenAI's embeddings API: the work classifier's default model and
+  # a free embedding model for anything else (config/models-embeddings.yaml, local-embedder). The default image has it.
+  # The model (129 MB for potion-base-32M) downloads on first start into the hf-cache volume. Set MERITORDER_EMBEDDER=true
+  # and MERITORDER_EMBEDDER_KEY (a long random string) in .env: this service and the gateways both read it.
+  embedder:
+    <<: *meritorder
+    profiles: ["embedder"]
+    command: ["meritorder", "embedder", "--host", "0.0.0.0", "--port", "8091"]
+    environment:
+      MERITORDER_EMBEDDER_MODELS: ${MERITORDER_EMBEDDER_MODELS:-minishlab/potion-base-32M}
+    volumes:
+      - hf-cache:/home/meritorder/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8091/healthz').status==200 else 1)"]
+      interval: 15s
+      timeout: 3s
+      start_period: 180s   # the first start downloads the model
+    restart: unless-stopped
 
   # The ledger's copy for very large deployments (docs/08-reporting.md, "Storage and scale"). Postgres stays the record:
   # the worker copies new rows here, and long-range reports read them. Turn it on with MERITORDER_CLICKHOUSE_URL in .env.

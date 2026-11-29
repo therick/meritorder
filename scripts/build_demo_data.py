@@ -52,6 +52,8 @@ DEMO_ENV = {
     "MERITORDER_SKYPILOT_SMALL": "true", "MERITORDER_KUBERNETES": "true", "MERITORDER_FEATURE_KEY": "demo-feature-key",
     "MERITORDER_ORG_BUDGET_USD": "", "MERITORDER_GPU_BUDGET_USD": "", "MERITORDER_MAX_REQUEST_USD": "25",
     "E2E_DEMO_ADMIN_KEY": ADMIN_KEY, "MERITORDER_RESPONSES_KEY": "demo-responses-key-not-a-secret",
+    # The local embedder (Model2Vec), for platform's work classifier: nothing runs, the demo's rows say what it would have.
+    "MERITORDER_EMBEDDER": "true", "MERITORDER_EMBEDDER_KEY": "demo-not-a-key",
 }
 
 # The organization: four teams, invented people, what kind of work each sends.
@@ -74,7 +76,8 @@ TEAMS = {
     "platform": {"budget_usd_month": 6000, "user_budget_usd_month": 1200, "max_session_usd": 40,
                  "exploration": {"enabled": True, "share": 0.3}, "compression": {"enabled": True},
                  "judged_labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 150,
-                                   "judges": ["gpt-sol", "claude-sonnet"]}},
+                                   "judges": ["gpt-sol", "claude-sonnet"]},
+                 "classification": {"mode": "embeddings", "labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 20}}},
     "mobile": {"budget_usd_month": 2500, "user_budget_usd_month": 800, "exploration": {"enabled": True, "share": 0.3},
                "stored_responses": {"enabled": True, "retention_days": 30}},
     "data-science": {"budget_usd_month": 1800, "user_budget_usd_month": 600, "baseline_model": "claude-opus",
@@ -99,6 +102,11 @@ WORK = [
     ("ticket-reply", {"support-bots": 0.6}, "draft a short reply to this customer ticket about {thing}", 7.6, 5.4, 1, 0),
     ("ticket-triage", {"support-bots": 0.4}, "classify this ticket: billing, bug, or how-to", 7.2, 3.0, 1, 0),
 ]
+# What an agent did in each kind of task (work.py's work_did), when it used tools.
+DID = {"agent-fix": ["edit_code", "edit_tests", "ran_tests"], "agent-feature": ["edit_code", "edit_tests", "ran_tests", "ran_build"],
+       "agent-rename": ["edit_code", "ran_build"], "notebook": ["edit_code"]}
+# What platform's embedding classifier says where the rules say "other" or got it wrong (work.py), by kind of work.
+EMBEDDED = {"agent-feature": "feature", "question": "explain", "analysis": "data"}
 THINGS = ["invoice", "refund", "session", "checkout", "user", "order", "payment", "report", "token", "cart", "shipment", "plan"]
 FILES = ["billing/api.py", "auth/session.ts", "search/index.go", "cart/models.py", "app/Views/Order.swift", "ledger/rollup.rs"]
 PER_DAY = {"platform": 1500, "mobile": 700, "data-science": 350, "support-bots": 1100}
@@ -322,7 +330,11 @@ class Demo:
         from meritorder.pricing import Usage, attribute, chargeback, compression_savings
         from meritorder.proxy import api_price, route_reason
 
+        from meritorder import work as worktypes
+
         plan = self.requests_plan()
+        tasks: dict[tuple, tuple[str, datetime, int]] = {}  # (user, work) -> the task going on, when its last request was, and how many
+        self.labels: list[dict] = []
         await self.gw.load_learned(None)  # the feature key (MERITORDER_FEATURE_KEY), as a gateway loads it at start
         cut = self.now - timedelta(days=8)  # the learned router is trained here, then watches in shadow mode
         trained = False
@@ -379,11 +391,35 @@ class Demo:
                 compression = compression_savings(served_price, 0, removed)
                 costs.baseline += compression
             cached_reply = team.response_cache.enabled and rng.random() < 0.12 and not failed
+            # Its task (work.py): an agent's requests within a few minutes of the last one carry on the same task.
+            key = (p["user"], name)
+            last = tasks.get(key)
+            agent = p["work"][6] >= 8
+            if last and agent and p["ts"] - last[1] < timedelta(minutes=45) and rng.random() < 0.92:
+                task, n = last[0], last[2] + 1
+            else:
+                task, n = rng.getrandbits(48).to_bytes(6, "big").hex(), 1
+            tasks[key] = (task, p["ts"], n)
+            kind, _ = worktypes.by_rules(self.cfg.classification.types, body["messages"][0]["content"], {})
+            by = "rules"
+            if team.classification.mode == "embeddings":
+                kind, by = EMBEDDED.get(name, kind), "potion-base-32m"
+            did = [d for d in DID.get(name, []) if n > 1 or d.startswith("edit")][: 1 + min(n, 4)]
+            work_tags = {"task": task, "work": kind, "work_by": by, **({"work_did": ",".join(did)} if did and n > 1 else {})}
+            if n == 1 and team.classification.labels.enabled and rng.random() < team.classification.labels.sample_rate:
+                right = rng.random() < 0.86
+                label = kind if right else rng.choice([t.name for t in self.cfg.classification.types if t.name != kind])
+                level = d.floor.level if d.floor else None
+                self.labels.append({"ts": p["ts"], "team": p["team"], "task": task, "predicted": kind, "predicted_by": by,
+                                    "rules": worktypes.by_rules(self.cfg.classification.types, body["messages"][0]["content"], {})[0],
+                                    "label": label, "rules_level": level,
+                                    "label_level": None if level is None else max(1, min(5, level + rng.choice([0, 0, 0, -1, 1]))),
+                                    "model": "deepseek-v4.1-flash", "cost": round(rng.uniform(0.0002, 0.0006), 6)})
             row = {
                 "id": self.uuid(), "ts": p["ts"], "user_id": p["user"], "team": p["team"], "key_id": "demo",
                 "session_id": f"s-{rng.randrange(1, 5000)}", "client_format": "anthropic" if p["work"][6] else rng.choice(["openai", "anthropic"]),
                 "tags": {"project": rng.choice(PROJECTS[p["team"]]), **({"explore": d.explore["arm"]} if d.explore and d.explore["arm"] != "served" else {}),
-                         **({"compression": "rules"} if compression else {})},
+                         **({"compression": "rules"} if compression else {}), **work_tags},
                 "requested_model": requested, "floor": str(d.floor) if d.floor else None, "route_reason": route_reason(d),
                 "served_model": model.name, "upstream_model": cand.route.model, "backend": "response-cache" if cached_reply else backend.name,
                 "backend_kind": "cache" if cached_reply else backend.kind, "status": status,
@@ -406,6 +442,8 @@ class Demo:
             self.recent.append(row)
             if d.learned is not None and requested == "auto":
                 await self.features(row, d, model, true_level, rng)
+        for lab in self.labels:
+            await self.store.record_work_label(lab)
         await self.set_gpus(set())
         await self.store.rollup(full=True)
 
@@ -888,7 +926,7 @@ class Demo:
                      "/v1/admin/evals", "/v1/admin/evals/suites", "/v1/admin/evals/runs", "/v1/admin/config", "/v1/admin/reporting",
                      "/v1/console/overview", "/v1/console/backends", "/v1/console/teams", "/v1/console/attention",
                      "/v1/admin/compressor", "/v1/admin/config/source", "/v1/admin/config/versions", "/v1/admin/users",
-                     "/v1/admin/controls", "/about"):
+                     "/v1/admin/controls", "/v1/console/work-types", "/about"):
             get(path)
         get("/v1/reports/requests", limit=200)
         get("/v1/console/feed", limit=40)
@@ -900,11 +938,12 @@ class Demo:
         for days in (1, 7, 30):
             get("/v1/reports/router", days=days)
         for start, end in preset_ranges(self.now).values():
-            for group in ("day", "model", "team", "user", "backend", "tag:project"):
+            for group in ("day", "model", "team", "user", "backend", "tag:project", "tag:work"):
                 get("/v1/reports/summary", start=start, end=end, group_by=group)
             for by in ("day", "month"):
                 get("/v1/reports/bills", start=start, end=end, by=by)
             get("/v1/reports/batches", start=start, end=end)
+            get("/v1/reports/work", start=start, end=end)
         for weights in ("published", "fp8", "4bit"):
             for spot in (True, False) if weights == "published" else (True,):
                 get("/v1/reports/gpu/breakeven", days=7, utilization=0.7, efficiency=0.1, spot=spot, weights=weights)

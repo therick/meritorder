@@ -4,7 +4,34 @@
 # comparable, so a request for a model only goes to backends serving that exact
 # model. Merit Order picks the cheapest healthy one and falls back on failure.
 
+backends:
+  # `meritorder embedder`: Model2Vec's static embedding models on CPU, free (Compose: --profile embedder; Helm:
+  # embedder.enabled). The work classifier's default model (classification.embedding_model, decision 78), and one any
+  # application can use. Set MERITORDER_EMBEDDER=true and MERITORDER_EMBEDDER_KEY (any long random string) in .env: the
+  # embedder and the gateways both read it. Nothing it's sent leaves the machine.
+  local-embedder:
+    enabled: ${MERITORDER_EMBEDDER:-false}
+    format: openai
+    base_url: ${MERITORDER_EMBEDDER_URL:-http://embedder:8091/v1}
+    auth: {type: api_key, value_env: MERITORDER_EMBEDDER_KEY}
+    provider: meritorder-embedder
+    zero_retention: true
+    trains_on_data: false
+    price_source: none
+
 models:
+  potion-base-32m:               # Model2Vec, 512 dimensions, 129 MB: the work classifier's default
+    kind: embedding
+    aliases: ["minishlab/potion-base-32M"]
+    hf_id: minishlab/potion-base-32M
+    routes:
+      - {backend: local-embedder, model: potion-base-32m, price: {input: 0, output: 0}}
+  potion-base-8m:                # Model2Vec, 256 dimensions, 30 MB (set MERITORDER_EMBEDDER_MODELS to serve it)
+    kind: embedding
+    aliases: ["minishlab/potion-base-8M"]
+    hf_id: minishlab/potion-base-8M
+    routes:
+      - {backend: local-embedder, model: potion-base-8m, price: {input: 0, output: 0}}
   text-embedding-3-small:
     kind: embedding
     aliases: ["openai/text-embedding-3-small"]

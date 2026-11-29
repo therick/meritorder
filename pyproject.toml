@@ -42,6 +42,9 @@ kv-events = ["pyzmq>=26", "msgpack>=1.1"]
 # `meritorder compressor`: LLMLingua-2 for model-based compression of tool results. Brings torch and transformers
 # (torch from PyPI runs on CPU, and on NVIDIA GPUs on Linux), so it's in its own image, never the default one.
 compressor = ["llmlingua==0.2.2"]
+embedder = [
+    "model2vec==0.10.0",
+]
 
 [project.scripts]
 meritorder = "meritorder.cli:main"

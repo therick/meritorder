@@ -132,6 +132,13 @@ async def ledger(gateway) -> list[dict]:
     return (await gateway.store.recent(100_000))[::-1]
 
 
+def client_tags(row: dict) -> dict:
+    """A row's tags without the work type's (work.py), which every request of a team on the rules carries."""
+    from meritorder.work import TAGS
+
+    return {k: v for k, v in (row.get("tags") or {}).items() if k not in TAGS}
+
+
 async def last_row(gateway) -> dict:
     """The newest ledger row, on either store."""
     await gateway.drain()

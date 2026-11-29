@@ -791,6 +791,11 @@ export class Api {
     return this.send<JudgedEstimate>("POST", "/v1/admin/judged-labels/estimate", { team, settings, days });
   }
 
+  /** What the tasks asked for (decision 78): per work type, tasks, cost, levels, effort, and the classifiers' agreement. */
+  work(range: Range) {
+    return this.get<WorkReport>(`/v1/reports/work?${new URLSearchParams({ start: range.start, end: range.end })}`);
+  }
+
   bills(range: Range, by: "day" | "month") {
     return this.get<Bills>(`/v1/reports/bills?${new URLSearchParams({ start: range.start, end: range.end, by })}`);
   }
@@ -881,6 +886,7 @@ export class Api {
   feed(limit = 60) { return this.get<{ events: FeedEvent[] }>(`/v1/console/feed?limit=${limit}`); }
   backends() { return this.get<{ minutes: number; backends: BackendStatus[] }>("/v1/console/backends"); }
   teams() { return this.get<{ teams: TeamStatus[]; stored_key: StoredKey }>("/v1/console/teams"); }
+  workTypes() { return this.get<{ current: WorkTypeDef[]; defaults: WorkTypeDef[] }>("/v1/console/work-types"); }
   compressor() { return this.get<CompressorStatus>("/v1/admin/compressor"); }
   attention() { return this.get<{ items: AttentionItem[] }>("/v1/console/attention"); }
   configSource() { return this.get<ConfigSource>("/v1/admin/config/source"); }
@@ -1044,3 +1050,46 @@ export const ago = (unixSeconds: number | null | undefined, now = Date.now() / 1
   if (s < 172800) return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`;
   return `${Math.floor(s / 86400)}d ${Math.round((s % 86400) / 3600)}h`;
 };
+
+/** GET /v1/reports/work (decision 78). */
+export interface WorkTypeRow {
+  work: string;
+  tasks: number;
+  requests: number;
+  cost: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_per_task: number;
+  requests_per_task: number;
+  levels: Record<string, number>;
+  effort: Record<string, number>;
+  by: Record<string, number>;
+  did: Record<string, number>;
+}
+
+export interface WorkReport {
+  start: string;
+  end: string;
+  team: string | null;
+  types: WorkTypeRow[];
+  effort: { medium_requests: number; hard_requests: number };
+  labels: {
+    agreement: { by: string; labeled: number; agree: number; share: number | null }[];
+    confusion: { predicted: string; label: string; tasks: number }[];
+    levels: { labeled: number; same: number; rules_higher: number; rules_lower: number };
+    cost: number;
+  };
+  work_types: { name: string; description: string }[];
+  modes: Record<string, number>;
+  answered_by?: string;
+}
+
+/** A work type as config holds it (classification.types). */
+export interface WorkTypeDef {
+  name: string;
+  description: string;
+  words: string[];
+  agent_types: string[];
+  commands: string[];
+  examples: string[];
+}

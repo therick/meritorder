@@ -145,6 +145,17 @@ env:
     value: {{ .Values.compressor.model | quote }}
   {{- end }}
   {{- end }}
+  {{- if .Values.embedder.enabled }}
+  {{- /* The local embedding models' service (embedder.yaml): the shipped config's local-embedder backend. */}}
+  {{- if not (hasKey .Values.env "MERITORDER_EMBEDDER") }}
+  - name: MERITORDER_EMBEDDER
+    value: "true"
+  {{- end }}
+  {{- if not (hasKey .Values.env "MERITORDER_EMBEDDER_URL") }}
+  - name: MERITORDER_EMBEDDER_URL
+    value: {{ printf "http://%s-embedder:%v/v1" (include "meritorder.fullname" .) .Values.embedder.port | quote }}
+  {{- end }}
+  {{- end }}
   {{- with .Values.reporting.clickhouse }}
   {{- if .url }}
   # The ledger's copy in ClickHouse (config: reporting.clickhouse); the password comes from the env Secret.

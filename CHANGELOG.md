@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Work types for reports: each task (a prompt and every request an agent sends for it) is labeled once with what it asks
+  for (review, tests, bugfix, feature, ...), and its requests carry `task`, `work`, `work_by` and `work_did` (what the
+  agent did: edits by kind of file, test and build runs). Each team picks the rules (the default, free), embeddings
+  (any embedding model the gateway routes), or off; a cheap model can label a sample, under a monthly cap, to show
+  how often each is right and to teach the embeddings. Reports → Work and `GET /v1/reports/work`; the types are
+  editable under Configuration → Reporting (decision 78). Needs migration 26 (`meritorder migrate`).
+- `meritorder embedder`: Model2Vec's static embedding models on CPU behind OpenAI's embeddings API, free and local
+  (`potion-base-32m`, `potion-base-8m`; Compose `--profile embedder`, Helm `embedder.enabled`). The work classifier's
+  default model, and an embedding model anything can use through `/v1/embeddings`. The default image now carries the
+  `embedder` extra (numpy and tokenizers, no torch).
 - OCR: `POST /v1/ocr` reads a document or image into text, speaking Mistral's OCR API (blocks, tables, confidence scores
   and annotations when asked), plus a multipart upload, `text` in the reply, and `Accept: text/markdown`. OCR models are
   priced per page from LiteLLM's list and routed like embeddings; `meritorder ocr FILE` from the CLI. Ships Mistral OCR

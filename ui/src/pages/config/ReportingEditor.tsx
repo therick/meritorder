@@ -1,11 +1,11 @@
-import { Alert, Button, Group, Paper, Select, SimpleGrid, Stack, Switch, Table, Text, Title } from "@mantine/core";
-import type { Api, ClickHouseStatus, Doc } from "../../api";
+import { Accordion, ActionIcon, Alert, Button, Group, Paper, Select, SimpleGrid, Stack, Switch, Table, TagsInput, Text, TextInput, Title } from "@mantine/core";
+import type { Api, ClickHouseStatus, Doc, WorkTypeDef } from "../../api";
 import { num } from "../../api";
 import { Loading, StatusBadge } from "../../components/common";
 import { Icon } from "../../components/icons";
 import { useData } from "../../hooks";
 import { EnvName, Num, Txt, lbl, rich, setIn } from "./fields";
-import { REPORTING as H } from "./help";
+import { REPORTING as H, WORK as WH } from "./help";
 
 const READS = [
   { value: "large", label: "Large reports: over 7 days, and tag breakdowns" },
@@ -83,6 +83,93 @@ function Status({ api }: { api: Api }) {
   );
 }
 
+/** One work type's fields. */
+function TypeFields({ t, set }: { t: WorkTypeDef; set: (k: keyof WorkTypeDef, v: unknown) => void }) {
+  return (
+    <Stack gap="xs">
+      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+        <TextInput label="Name" value={t.name} onChange={(e) => set("name", e.currentTarget.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""))}
+          description="lowercase; shown in reports" error={!t.name ? "Required" : t.name === "other" ? "'other' is for tasks no type matched" : undefined} />
+        <TextInput label="What it means" value={t.description} onChange={(e) => set("description", e.currentTarget.value)} description="the labeling model reads this" />
+      </SimpleGrid>
+      <TagsInput label="Wording rules (regular expressions)" value={t.words} onChange={(v) => set("words", v)} clearable
+        description="case-insensitive, on the person's prompt" styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }} />
+      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+        <TagsInput label="Claude Code subagent types" value={t.agent_types} onChange={(v) => set("agent_types", v)} clearable description='globs, e.g. "*review*"' />
+        <TagsInput label="Slash commands" value={t.commands} onChange={(v) => set("commands", v)} clearable description='without the slash, e.g. "review"' />
+      </SimpleGrid>
+      <TagsInput label="Example prompts" value={t.examples} onChange={(v) => set("examples", v)} clearable description="for the embedding classifier; a handful is enough" />
+    </Stack>
+  );
+}
+
+/** The top-level `classification` section: the work types and the embedding classifier's settings (decision 78). */
+function WorkTypes({ draft, setDraft, api }: { draft: Doc; setDraft: (d: Doc) => void; api: Api }) {
+  const shipped = useData(() => api.workTypes(), [api]);
+  const c: Doc = draft.classification ?? {};
+  const set = (path: (string | number)[], v: unknown) => setDraft(setIn(draft, ["classification", ...path], v));
+  const types: WorkTypeDef[] | undefined = c.types;
+  const setType = (i: number, k: keyof WorkTypeDef, v: unknown) => set(["types"], types!.map((t, j) => (j === i ? { ...t, [k]: v } : t)));
+  const move = (i: number, by: number) => {
+    const next = [...types!];
+    const [t] = next.splice(i, 1);
+    next.splice(Math.max(0, Math.min(next.length, i + by)), 0, t);
+    set(["types"], next);
+  };
+  const names = (types ?? []).map((t) => t.name);
+  const dup = names.filter((n, i) => n && names.indexOf(n) !== i);
+  return (
+    <Paper>
+      <Title order={4} fz="sm" mb={4}>Work types</Title>
+      <Text size="xs" c="dimmed" mb="sm">{rich(WH.section)} Each team picks its classifier (Teams tab).</Text>
+      <SimpleGrid cols={{ base: 1, sm: 3 }} mb="md">
+        <Txt label="Embedding model" value={c.embedding_model} onChange={(v) => set(["embedding_model"], v || undefined)} placeholder="potion-base-32m" mono help={WH.org_model} />
+        <Num label="Lowest score that counts (−1 to 1)" value={c.min_score} onChange={(v) => set(["min_score"], v)} min={-1} max={1} step={0.05} placeholder="0.2" help={WH.min_score} />
+        <Num label="Wait for the embedding (ms)" value={c.wait_ms} onChange={(v) => set(["wait_ms"], v)} min={0} max={5000} step={50} placeholder="300" help={WH.wait_ms} />
+        <Num label="Prompt characters read" value={c.read_chars} onChange={(v) => set(["read_chars"], v)} min={100} max={20000} step={500} placeholder="2,000" help={WH.read_chars} />
+        <Num label="Medium effort from (requests)" value={c.effort?.medium_requests} onChange={(v) => set(["effort", "medium_requests"], v)} min={2} placeholder="5" help={WH.medium_requests} />
+        <Num label="Hard from (requests)" value={c.effort?.hard_requests} onChange={(v) => set(["effort", "hard_requests"], v)} min={3} placeholder="25" help={WH.hard_requests} />
+      </SimpleGrid>
+      <Group justify="space-between" mb="xs">
+        <Text size="sm" fw={600}>Types {types ? `(${types.length}, in order: the first whose wording matches wins)` : "(the shipped ones)"}</Text>
+        {types
+          ? <Group gap="xs">
+              <Button size="xs" variant="default" onClick={() => set(["types"], [...types, { name: "", description: "", words: [], agent_types: [], commands: [], examples: [] }])}>Add a type</Button>
+              <Button size="xs" variant="subtle" onClick={() => set(["types"], undefined)}>Back to the shipped types</Button>
+            </Group>
+          : <Button size="xs" variant="default" disabled={!shipped.data} onClick={() => shipped.data && set(["types"], shipped.data.defaults)}>Customize</Button>}
+      </Group>
+      <Loading loading={shipped.loading && !shipped.data} error={shipped.error} />
+      {dup.length > 0 && <Alert color="red" mb="xs" icon={<Icon name="bad" size={16} />}>More than one type is named {[...new Set(dup)].join(", ")}.</Alert>}
+      {!types && shipped.data && (
+        <Table>
+          <Table.Tbody>
+            {shipped.data.defaults.map((t) => (
+              <Table.Tr key={t.name}><Table.Td fw={600} w={110}>{t.name}</Table.Td><Table.Td><Text size="xs" c="dimmed">{t.description}</Text></Table.Td>
+                <Table.Td><Text size="xs" c="dimmed">{t.words.length} rules, {t.examples.length} examples</Text></Table.Td></Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      )}
+      {types && (
+        <Accordion variant="separated" multiple>
+          {types.map((t, i) => (
+            <Accordion.Item key={i} value={String(i)}>
+              <Group gap={4} wrap="nowrap">
+                <Accordion.Control><Text size="sm" fw={600} span>{t.name || "(unnamed)"}</Text> <Text size="xs" c="dimmed" span>{t.description}</Text></Accordion.Control>
+                <ActionIcon variant="subtle" aria-label={`Move ${t.name} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</ActionIcon>
+                <ActionIcon variant="subtle" aria-label={`Move ${t.name} down`} disabled={i === types.length - 1} onClick={() => move(i, 1)}>↓</ActionIcon>
+                <ActionIcon variant="subtle" color="red" aria-label={`Remove ${t.name}`} onClick={() => set(["types"], types.filter((_, j) => j !== i))}>×</ActionIcon>
+              </Group>
+              <Accordion.Panel><TypeFields t={t} set={(k, v) => setType(i, k, v)} /></Accordion.Panel>
+            </Accordion.Item>
+          ))}
+        </Accordion>
+      )}
+    </Paper>
+  );
+}
+
 export function ReportingEditor({ draft, setDraft, api }: { draft: Doc; setDraft: (d: Doc) => void; api: Api }) {
   const ch: Doc | undefined = draft.reporting?.clickhouse ?? undefined;
   const set = (path: (string | number)[], v: unknown) => setDraft(setIn(draft, ["reporting", "clickhouse", ...path], v));
@@ -120,6 +207,7 @@ export function ReportingEditor({ draft, setDraft, api }: { draft: Doc; setDraft
           </Stack>
         )}
       </Paper>
+      <WorkTypes draft={draft} setDraft={setDraft} api={api} />
     </Stack>
   );
 }
