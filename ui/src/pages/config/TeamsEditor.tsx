@@ -85,6 +85,10 @@ function ScreeningSection({ team, set }: { team: Doc; set: (path: (string | numb
           data={[{ value: "off", label: "Off: send them as they are" }, { value: "redact", label: "Redact: replace each with a marker" },
             { value: "block", label: "Block new ones, redact the rest" }]}
           onChange={(v) => set(["screening", "secrets"], v === "off" ? undefined : v)} />
+        <Select {...lbl("Risky tool calls in answers", SH.tool_calls)} allowDeselect={false} value={sc.tool_calls ?? "off"}
+          data={[{ value: "off", label: "Off: let them through" }, { value: "after_untrusted", label: "Hold back after untrusted content" },
+            { value: "always", label: "Always hold back" }]}
+          onChange={(v) => set(["screening", "tool_calls"], v === "off" ? undefined : v)} />
       </SimpleGrid>
       {sc.secrets === "block" && <Text size="xs" c="dimmed">A person whose prompt or tool result carries a key gets an error and has to take it out
         (or rewind past it) before the conversation can go on. Redact never stops anyone.</Text>}

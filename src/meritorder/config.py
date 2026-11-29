@@ -805,6 +805,9 @@ class ScreeningConfig(BaseModel):
     # a marker that's the same every turn, so the prompt cache keeps hitting; block: a request whose new messages carry
     # one is refused (one already in the history is redacted); off: sent as they are.
     secrets: Literal["off", "redact", "block"] = "off"
+    # Risky tool calls in a model's answer (response_guard.py, decision 80): replaced with a short notice before the
+    # client gets them. after_untrusted: once the session has read untrusted content; always: every one; off: never.
+    tool_calls: Literal["off", "after_untrusted", "always"] = "off"
 
 
 class TeamMcp(BaseModel):
