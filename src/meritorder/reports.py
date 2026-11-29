@@ -639,17 +639,20 @@ def build_router(gateway) -> APIRouter:
         if e <= s:
             raise HTTPException(400, "end must be after start")
 
+        counted = {"total": 0}
+
         async def kinds(tag: str, strip: str = "") -> dict[str, int]:
             out: dict[str, int] = {}
             for r in await gateway.store.summary(s, e, f"tag:{tag}", team=scope):
                 key = str(r["key"])
+                if tag == "screen":
+                    counted["total"] += int(r["requests"])  # every request, from the same rows (a tag breakdown reads the ledger)
                 if key == "(untagged)":
                     continue
                 for k in (key.removeprefix(strip).split("+") if key.startswith(strip) else [key]):
                     out[k] = out.get(k, 0) + int(r["requests"])
             return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
-        total = sum(int(r["requests"]) for r in await gateway.store.summary(s, e, "none", team=scope))
         audit = await gateway.store.audit_summary(s, e, scope)
         by_team: dict[str, dict] = {}
         for r in audit:
@@ -664,8 +667,9 @@ def build_router(gateway) -> APIRouter:
         settings = {t.name: {"screening": t.screening.mode, "secrets": t.screening.secrets, "tool_calls": t.screening.tool_calls,
                              "moderation": t.moderation.mode, "audit": t.audit.enabled}
                     for t in gateway.cfg.teams if scope is None or t.name == scope}
-        return {"start": s.isoformat(), "end": e.isoformat(), "team": scope, "requests": total,
-                "findings": await kinds("screen"), "untrusted": sum((await kinds("screen_untrusted")).values()),
+        findings = await kinds("screen")
+        return {"start": s.isoformat(), "end": e.isoformat(), "team": scope, "requests": counted["total"],
+                "findings": findings, "untrusted": sum((await kinds("screen_untrusted")).values()),
                 "redacted": await kinds("screen_redacted"), "blocked": await kinds("screen_blocked"),
                 "response": await kinds("screen_response"), "moderation": await kinds("moderation", "flagged:"),
                 "audit": sorted(by_team.values(), key=lambda t: t["team"]), "settings": settings, "answered_by": answered_by()}
