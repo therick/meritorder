@@ -94,6 +94,8 @@ class Metrics:
             "meritorder_secrets_redacted_total": "Secrets replaced with a marker before a request went to the provider, by kind and "
                                                  "team (screening.secrets redact or block; decision 79). The whole history is "
                                                  "scanned each turn, so a secret counts on every request that carries it.",
+            "meritorder_tool_calls_blocked_total": "Tool calls in models' answers replaced with a notice before the client got "
+                                                   "them, by kind and team (screening.tool_calls; decision 80).",
             "meritorder_secrets_blocked_total": "Requests refused because their new messages carried a secret, by team "
                                                 "(screening.secrets: block).",
             "meritorder_work_tasks_total": "Tasks started, by team, work type and what set it (rules: subagent, command, wording or "

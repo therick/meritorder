@@ -68,6 +68,7 @@ from .store import SAVINGS_FIELDS, month_start
 from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
 from . import agenttools, datapolicy, outcomes, redact, screening
+from .response_guard import Guard
 from . import work as worktypes
 from .success import SETTING as SUCCESS_SETTING
 from .success import VERSION_SETTING as SUCCESS_VERSION
@@ -185,7 +186,8 @@ def parse_tags(value: str) -> dict[str, str]:
 # API's compaction (responses_compact.py), and the exploration arm of a task start and the level it would have had
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
-                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "screen_redacted", *worktypes.TAGS)
+                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "screen_redacted", "screen_blocked", "screen_response",
+                 *worktypes.TAGS)
 
 
 # Claude Code's own labels (its LLM-gateway headers; the last two with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1, which `meritorder
@@ -1129,8 +1131,8 @@ class Gateway:
         if decision.floor is not None and "capped at" in decision.floor.reason and "budget_step_down" in decision.floor.reason:
             tags["budget_step_down"] = str(decision.floor.level)  # this task went to cheaper models to save the budget
         tags.update(tool_tags)
-        if team.screening.mode == "shadow":
-            tags.update(self.screen(session, body, team.name))
+        if team.screening.mode == "shadow" or team.screening.tool_calls != "off":
+            tags.update(self.screen(session, body, team.name))  # also what tool_calls: after_untrusted goes by
         work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
                                                   bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags))
         tags.update(work_tags)
@@ -1695,9 +1697,31 @@ class Gateway:
             return ctx.stored.rid, ctx.stored.extra
         return None, {**(ctx.echo or {}), "store": False}
 
+    def response_guard(self, ctx: Ctx) -> Guard | None:
+        """The answer's guard (response_guard.py), for a team that screens or blocks tool calls; None otherwise."""
+        s = ctx.team.screening
+        if s.tool_calls == "off" and s.mode == "off":
+            return None
+        return Guard(ctx.cand.backend.format, s.tool_calls, bool(ctx.session.untrusted))
+
+    def guarded(self, guard: Guard | None, ctx: Ctx) -> None:
+        """What the answer's guard found, onto the request's tags and the metrics, before its row is written."""
+        if guard is None:
+            return
+        found = guard.tags()
+        ctx.tags.update(found)
+        for kind in guard.blocked:
+            self.metrics.inc("meritorder_tool_calls_blocked_total", {"kind": kind, "team": ctx.team.name})
+        for kind, n in guard.secrets.items():
+            self.metrics.inc("meritorder_screening_findings_total", {"kind": f"secret_in_response:{kind}", "team": ctx.team.name}, n)
+
     async def json_response(self, resp: UpstreamResponse, ctx: Ctx) -> Response:
         data = resp.body or {}
         backend_fmt = ctx.cand.backend.format
+        guard = self.response_guard(ctx)
+        if guard is not None:
+            data = guard.answer(data)
+            self.guarded(guard, ctx)
         usage = usage_from_anthropic(data.get("usage")) if backend_fmt == "anthropic" else usage_from_openai(data.get("usage"))
         if ctx.client_fmt == backend_fmt:
             out = data
@@ -1783,6 +1807,21 @@ class Gateway:
         sample = ctx.sample
         if sample is not None:
             sample.events = []  # a sampled answer's events, assembled when it ends (judged.py); memory only
+        guard = self.response_guard(ctx)
+
+        state = {"status": 200, "error": None}
+
+        async def relay(ev: SSEEvent) -> list[SSEEvent]:
+            """One backend event as the client gets it: translated, and as the Responses API when that's the wire."""
+            if converter is None:
+                if ctx.client_fmt == "openai" and not ctx.include_usage and _usage_only(ev):
+                    return []
+                out: list[SSEEvent] = [ev]
+            else:
+                out = converter.feed(ev)
+            out = emit(out, state["status"], state["error"])
+            await keep()  # when that was the end of the response
+            return out
 
         async def gen():
             ttft: int | None = None
@@ -1795,19 +1834,17 @@ class Gateway:
                         # The provider failed after the stream started: the client gets its error as it came, and the
                         # ledger records a failure, not a 200.
                         status, error = found[0], f"{ctx.cand.backend.name}: {found[1]}"
+                        state.update(status=status, error=error)
                     if sample is not None and sample.events is not None and (d := ev.json()) is not None:
                         sample.events.append(d)
-                    if converter is None:
-                        if ctx.client_fmt == "openai" and not ctx.include_usage and _usage_only(ev):
-                            continue
-                        out: list[SSEEvent] = [ev]
-                    else:
-                        out = converter.feed(ev)
-                    out = emit(out, status, error)
-                    await keep()  # when that was the end of the response
-                    for o in out:
-                        if ttft is None:
-                            ttft = int((time.monotonic() - ctx.t0) * 1000)
+                    # The guard may hold a tool call until it's complete, and replace it (response_guard.py).
+                    for g in (guard.feed(ev) if guard is not None else [ev]):
+                        for o in await relay(g):
+                            if ttft is None:
+                                ttft = int((time.monotonic() - ctx.t0) * 1000)
+                            yield o.encode()
+                for g in (guard.finish() if guard is not None else []):
+                    for o in await relay(g):
                         yield o.encode()
                 # After an error in the stream there is no normal finish: each API's stream ends with its error.
                 tail = converter.finish_events() if converter is not None and status < 400 else []
@@ -1842,6 +1879,7 @@ class Gateway:
                         if status == 200:
                             whole = anthropic_message(events) if backend_fmt == "anthropic" else openai_completion(events)
                             sample.answer = reply_text(whole, backend_fmt)
+                    self.guarded(guard, ctx)
                     usage, estimated = self.broken_off_usage(ctx, tracker, status)
                     costs = self.costs(ctx, usage, status)
                     self.spawn(self.persist(ctx, usage, costs, status, error, ttft, estimated=estimated))

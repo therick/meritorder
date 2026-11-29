@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Risky tool calls in models' answers, per team (`screening.tool_calls`: `after_untrusted` or `always`): a call the
+  screening rules mark risky (`curl | sh`, uploads, credential reads, config writes, a key in its arguments) is replaced
+  with a short notice before the agent gets it, in streams too; the turn then ends so the person sees why. Secrets the
+  model writes are counted (`screen_response`). Tagged `screen_blocked` (decision 80).
 - Secrets in requests, per team (`screening.secrets`): `redact` replaces each key, token, private key or database
   password with a marker that's the same every turn (so prompt caches keep hitting) before the request is routed;
   `block` refuses a request whose new messages carry one. Prompts, tool results, tool calls, embedding inputs,

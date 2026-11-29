@@ -2353,3 +2353,25 @@ out; redaction stops no one. A detector model: the request path stays free of mo
 **Revisit if:** secrets show up in responses (the model writing a key it read before redaction was on); teams need their
 own patterns; or generic assigned values flag too much on real traffic (`meritorder_secrets_redacted_total{kind=
 "assigned_secret"}` says how often).
+
+## 80. Risky tool calls are held back in the answer, not refused in the next request
+
+**Why:** request screening (decision 71) sees an agent's tool calls only when the agent sends their results, after it ran
+them. Blocking there is too late: the download has been piped into the shell. The only place a gateway can stop a call
+is the answer that makes it.
+
+**How:** per team, `screening.tool_calls` reads each answer in the backend's format before it's translated for the client
+(so one reader serves Claude Code, Codex and pi on any backend). A tool call is held until its arguments are complete
+(Anthropic: its content block's stop; Chat Completions: the finish reason), then checked with the same rules screening
+uses; a risky one is replaced with a short text saying what was held back and why, and an answer left with no call ends
+as a normal turn, so the agent stops and the person reads it. `after_untrusted` holds calls only once the session has
+read untrusted content, the shape of a prompt injection, where false alarms cost least; `always` holds every risky call.
+Text is never held, and with the setting off nothing is: the guard only counts secrets the model writes.
+
+**Not chosen:** refusing the whole answer (the agent would retry, or lose the turn's text); asking the person to approve
+(the gateway has no channel to them; Claude Code's own permission prompts do that, and this is the layer for agents run
+with them off); a detector model on untrusted results (that's the next step, as an option, not in the request path by
+default).
+
+**Revisit if:** `meritorder_tool_calls_blocked_total` shows the rules holding back calls people meant (they'd run them by
+hand, or turn it off); or Codex's patches need reading (`apply_patch` writing configuration isn't caught).

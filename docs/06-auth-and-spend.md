@@ -273,10 +273,32 @@ by `tag=screen`. `meritorder_screening_findings_total` counts each kind by team 
 kept: never the text, the command, the path or the key. A finding about a tool call lands on the request after it,
 which is when the gateway first sees the call. Clients and keys can't set or clear these tags.
 
-**What it doesn't do yet.** Block risky tool calls (the model's answer has gone back to the agent by the time the gateway
-sees the call, so that needs reading answers as they stream); detect injections in prose (published detectors miss most
+**What it doesn't do yet.** Detect injections in prose (published detectors miss most
 injections against agents and flag up to a third of ordinary tool output, [decision 71](09-decisions.md)); read base64 or
-other encodings; scan responses for secrets. Secrets in requests are redacted or blocked ([below](#secrets)).
+other encodings. Secrets in requests are redacted or blocked ([below](#secrets)), and risky tool calls in answers held
+back ([below](#tool-calls-in-answers)).
+
+### Tool calls in answers
+
+Screening sees an agent's tool calls on its next request, after they've run. With `screening.tool_calls`, the gateway
+reads the model's answer before the agent gets it, and a call the rules above mark as risky (`pipe_to_shell`, `upload`,
+`dns_exfil`, `credential_read`, `config_write`, `secret_in_tool_call`) is replaced with a short text: "[Merit Order held
+back a call to the tool `Bash` (pipe_to_shell) after this conversation read untrusted content ...]". The agent never
+runs it; with no call left, the answer ends as a normal turn (`end_turn`, `stop`), so the person sees why
+([decision 80](09-decisions.md)).
+
+| Setting | Held back |
+|---|---|
+| `off` (the default) | Nothing |
+| `after_untrusted` | Risky calls once the session has read untrusted content (a web fetch or search, an untrusted MCP server, `meritorder ocr`): the shape of a prompt injection |
+| `always` | Every risky call |
+
+It works on both kinds of backend and every client format (the answer is read before it's translated): Claude Code's
+`Bash`, Codex's `shell` and `exec_command`, pi's tools. In a stream, only a tool call is held, until its arguments are
+complete; text streams as it comes. Held calls are tagged `screen_blocked` (their kinds) and counted in
+`meritorder_tool_calls_blocked_total`. Secrets in the model's own text and tool calls are counted too (tag
+`screen_response`, e.g. `secret_github`), and not changed. A Codex `apply_patch` that writes configuration isn't caught
+(the path is inside the patch), nor is a risky command the model hides from the rules.
 
 ### Secrets
 

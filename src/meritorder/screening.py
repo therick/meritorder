@@ -179,6 +179,24 @@ def _path(args: dict) -> str:
     return ""
 
 
+def _blob(args: dict) -> str:
+    return " ".join(str(v) for v in args.values() if isinstance(v, (str, int, float)))[:READ]
+
+
+def risky_call(name: str, args: dict) -> list[str]:
+    """What's risky about one tool call (lowercased name, arguments): secret_in_tool_call, the shell rules, config_write.
+    Used on the calls an agent's request shows (scan) and on the ones a model's answer makes (response_guard.py)."""
+    kinds = []
+    if _secrets(_blob(args)):
+        kinds.append("secret_in_tool_call")
+    if _shell(name):
+        cmd = _command(args)
+        kinds += [kind for kind, rx in SHELL_RULES if rx.search(cmd)]
+    if name in EDIT_TOOLS and CONFIG_PATHS.search(_path(args)):
+        kinds.append("config_write")
+    return kinds
+
+
 def _secrets(text: str) -> set[str]:
     return {name for name, rx in SECRETS if rx.search(text)}
 
@@ -223,19 +241,9 @@ def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tu
                 add("md_image_url")
                 risky += 1
         for name, args in _calls(m):
-            blob = " ".join(str(v) for v in args.values() if isinstance(v, (str, int, float)))[:READ]
-            _hidden(blob, found)
-            if _secrets(blob):
-                add("secret_in_tool_call")
-                risky += 1
-            if _shell(name):
-                cmd = _command(args)
-                for kind, rx in SHELL_RULES:
-                    if rx.search(cmd):
-                        add(kind)
-                        risky += 1
-            if name in EDIT_TOOLS and CONFIG_PATHS.search(_path(args)):
-                add("config_write")
+            _hidden(_blob(args), found)
+            for kind in risky_call(name, args):
+                add(kind)
                 risky += 1
         if role in ("user", "tool", "system", "developer"):
             for tool, result in _results(m, names):
