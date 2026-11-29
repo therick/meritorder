@@ -24,7 +24,13 @@ import httpx
 from . import spend
 from .config import Config
 from .judged import internal_user, is_internal
-from .work import is_internal as is_work_client
+from .audit import is_internal as is_audit_client
+from .work import is_internal as _is_work
+
+
+def is_work_client(user: str) -> bool:
+    """The gateway's own clients with caps of their own: work labels and embeddings, the security audit."""
+    return _is_work(user) or is_audit_client(user)
 from .state import claim
 from .store import SAVINGS_CAUSES, month_start
 

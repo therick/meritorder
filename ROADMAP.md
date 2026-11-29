@@ -116,7 +116,7 @@ and limits per tool.
 4. **Parallel moderation.** Built (decision 82, `moderation.mode`: shadow, route, refuse). OpenAI's moderation endpoint is called at the same time as the model, so it adds next
    to no latency. A flagged request goes only to models with strong safety training instead of being refused, or is
    refused if the team chooses.
-5. **Async audit.** A sampled review after the fact gives each team its rates of injection attempts and secret
+5. **Async audit.** Built (decision 83, `audit`; Reports → Security). A sampled review after the fact gives each team its rates of injection attempts and secret
    leaks, with nothing added to the request path.
 
 ## Later ideas

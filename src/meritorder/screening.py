@@ -262,7 +262,8 @@ def _hidden(text: str, found: dict[str, int]) -> None:
             found[kind] = found.get(kind, 0) + 1
 
 
-def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tuple[str, ...] = ()) -> tuple[dict[str, int], bool]:
+def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tuple[str, ...] = (),
+         collect: list | None = None) -> tuple[dict[str, int], bool]:
     """Findings in the messages after the first ``since``: kind -> count, and whether the session has read untrusted
     content (``untrusted`` is what it had before this request). Kinds: unicode_tags, unicode_bidi, unicode_invisible,
     secret_in_prompt, secret_in_tool_call, the shell rules (pipe_to_shell, upload, dns_exfil, credential_read,
@@ -306,6 +307,8 @@ def scan(body: dict, since: int, untrusted: bool = False, untrusted_prefixes: tu
                         untrusted_prefixes and tool.startswith(untrusted_prefixes):
                     add("untrusted_content")
                     untrusted = True
+                    if collect is not None:
+                        collect.append((tool, result))  # for the security audit's sample (audit.py)
             if _secrets(text):
                 add("secret_in_prompt")
         if text:

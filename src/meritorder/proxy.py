@@ -70,6 +70,7 @@ from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
 from . import agenttools, datapolicy, moderation, outcomes, redact, screening
 from .response_guard import Guard
+from .audit import Audit
 from . import work as worktypes
 from .success import SETTING as SUCCESS_SETTING
 from .success import VERSION_SETTING as SUCCESS_VERSION
@@ -370,6 +371,7 @@ class Gateway:
         # The learned router's model and feature key (learned.py): kept across reloads, reloaded when a new one is trained.
         self.learned = router.learned if router is not None else LearnedRouter()
         self.judged = JudgedLabels(self)  # judged labels for the learned router: samples, replays and judging (judged.py)
+        self.audit = Audit(self)  # a sample of untrusted content checked for injections afterwards (audit.py, decision 83)
         self.work = worktypes.WorkClassifier(self)  # what each task asks for, for reports (work.py, decision 78)
         self.compressor = self.build_compressor(cfg)
         self.follow_reporting(cfg)
@@ -1161,7 +1163,7 @@ class Gateway:
             tags["budget_step_down"] = str(decision.floor.level)  # this task went to cheaper models to save the budget
         tags.update(tool_tags)
         tags.update(mod_tags)
-        if team.screening.mode == "shadow" or team.screening.tool_calls != "off":
+        if team.screening.mode == "shadow" or team.screening.tool_calls != "off" or team.audit.enabled:
             tags.update(self.screen(session, body, team.name))  # also what tool_calls: after_untrusted goes by
         work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
                                                   bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags))
@@ -1436,10 +1438,13 @@ class Gateway:
         try:
             msgs = body.get("messages") or []
             since = session.msg_count if session.msg_count <= len(msgs) else 0  # a rewritten history is read again
-            found, session.untrusted = screening.scan(body, since, session.untrusted, self.untrusted_tool_prefixes())
+            results: list = []
+            found, session.untrusted = screening.scan(body, since, session.untrusted, self.untrusted_tool_prefixes(), results)
         except Exception as e:  # noqa: BLE001
             log.warning("request screening failed: %s", e)
             return {}
+        if results:
+            self.audit.sample(self.cfg.team(team), results, screening.tags(found, session.untrusted))
         for kind, n in found.items():
             self.metrics.inc("meritorder_screening_findings_total", {"kind": kind, "team": team}, n)
         self.metrics.observe("meritorder_screening_seconds", {}, time.perf_counter() - t0)

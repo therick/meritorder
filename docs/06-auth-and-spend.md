@@ -346,6 +346,25 @@ seen; `meritorder_secret_scan_seconds`.
 is the one to start with. Not covered: responses (a key the model writes goes back to the client as it is), and the
 MCP gateway, which has its own setting (`mcp.secrets`).
 
+## Security audit
+
+Screening's rules see the shape of an attack, not whether the content was one. Per team (`audit`, off by default, a
+monthly cap required), a cheap model checks a sample (5%) of the untrusted content the team's agents read (web fetches
+and searches, untrusted MCP servers, `meritorder ocr`) for prompt injection, in the background, as
+`security-audit:<team>` (ledger tag `judged_label: audit`). **The sampled content goes to that model**; only its verdict
+is kept (`audit_samples`: team, tool, whether it held an injection, a short label, whether the request also had a risky
+call after untrusted content, cost). Nothing is added to the request ([decision 83](09-decisions.md)).
+
+```yaml
+teams:
+  platform:
+    audit: {enabled: true, sample_rate: 0.05, max_usd_month: 10}
+```
+
+**Reports → Security** (`GET /v1/reports/security`; admins and finance every team, team leads theirs) puts it together:
+requests by screening finding, requests in sessions that read untrusted content, secrets redacted (and written by
+models), tool calls held back, moderation's categories, the audit's injection rate per team, and each team's settings.
+
 ## Moderation
 
 Per team, `moderation.mode` has OpenAI's moderation endpoint (`omni-moderation-latest`, free with an OpenAI key, through

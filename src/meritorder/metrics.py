@@ -96,6 +96,8 @@ class Metrics:
             "meritorder_secrets_redacted_total": "Secrets replaced with a marker before a request went to the provider, by kind and "
                                                  "team (screening.secrets redact or block; decision 79). The whole history is "
                                                  "scanned each turn, so a secret counts on every request that carries it.",
+            "meritorder_audit_samples_total": "Untrusted tool results sampled for the security audit, by outcome: injection, clean, "
+                                              "capped, refused, unusable, failed (teams[].audit; decision 83).",
             "meritorder_moderation_total": "Moderation checks of task starts by outcome (clear, flagged, failed, unavailable) and team "
                                            "(teams[].moderation; decision 82).",
             "meritorder_tool_calls_blocked_total": "Tool calls in models' answers replaced with a notice before the client got "

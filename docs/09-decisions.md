@@ -2408,3 +2408,23 @@ model in the request path); refusing on a failed check (an outage at OpenAI woul
 
 **Revisit if:** teams need another provider's moderation (Azure AI Content Safety, Bedrock Guardrails), or want the
 check on responses too.
+
+## 83. A sampled audit of untrusted content, checked by a model after the fact
+
+**Why:** screening counts the shape of an attack (a risky call after untrusted content) and holds calls back, but can't
+say how often what agents read actually tries to steer them. A security team wants that rate per team, and the rest of
+the request-security layers' numbers in one place.
+
+**How:** per team, a share (5%) of the untrusted tool results the gateway already sees is kept in memory and sent, in the
+background, to a cheap model (auto at level 3) asking whether it holds instructions aimed at the AI; only the verdict
+and a short label are kept. Like judged labels, it's an internal client of the team, spending against its budget and a
+required monthly cap, tagged so no savings are claimed for it. Reports → Security joins it with the ledger's screening,
+redaction, held-call and moderation tags.
+
+**Not chosen:** checking every untrusted result (cost, and a model call per web fetch); checking in the request path (the
+owner's rule: no model there); a dedicated injection classifier (Prompt Guard and the like): published ones miss most
+attacks on agents and flag much ordinary content (decision 71), and a general model asked plainly is the better judge
+for a rate measured after the fact.
+
+**Revisit if:** the rate is high enough that teams want it acted on (holding back calls after untrusted content is the
+lever, decision 80), or the audit's verdicts and screening's disagree often.
