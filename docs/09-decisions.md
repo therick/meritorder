@@ -2329,3 +2329,27 @@ choice for screening as well); the embedder is its own service, and a static mod
 
 **Revisit if:** the labels show a classifier agreeing less than about 70% for a type that matters; teams want types per
 team rather than one list; or tasks need relabeling after the fact (the ledger's tags are written once).
+
+## 79. Secrets in requests: redacted with a marker that's the same every turn, or new ones blocked
+
+**Why:** agents read `.env` files, print connection strings and paste tokens, and everything in the conversation goes to
+the provider, on every turn after. Shadow screening (decision 71) counted keys; teams asked for them not to leave.
+
+**How:** per team, `screening.secrets: redact` replaces each secret in what goes to the provider (system prompt,
+messages, tool results and calls, embedding inputs, `count_tokens`, batch lines) with `[REDACTED:<kind>:<8 hex>]` before
+anything else reads the request. The hex is the start of the secret's SHA-256, so the whole history is redacted the same
+way on every turn and every gateway: the bytes don't change turn to turn, so provider prompt caches keep hitting, and the
+model can tell two keys apart. `block` refuses a request whose new messages (after the model's last turn) carry one, and
+redacts the history. Patterns, not a model: provider prefixes, whole private key blocks, URL passwords (only the password
+replaced), JWTs, Azure keys and SAS signatures, and random-looking values assigned to a secret's name (12+ characters,
+3+ bits of entropy each, placeholders excluded). Each pattern runs only when its literal prefix is in the text, and a long
+text already scanned is remembered by its digest, so a 500 KB conversation costs about 1.5 ms a turn.
+
+**Not chosen:** reversible redaction (the gateway putting the real key back in the model's tool calls): it would make
+the gateway a store of secrets, and the model would then use keys it was never shown. Random markers: they'd change every
+turn and break the prompt cache. Blocking by default: a blocked secret stops the conversation until the person takes it
+out; redaction stops no one. A detector model: the request path stays free of models.
+
+**Revisit if:** secrets show up in responses (the model writing a key it read before redaction was on); teams need their
+own patterns; or generic assigned values flag too much on real traffic (`meritorder_secrets_redacted_total{kind=
+"assigned_secret"}` says how often).

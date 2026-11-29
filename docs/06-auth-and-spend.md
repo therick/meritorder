@@ -273,10 +273,47 @@ by `tag=screen`. `meritorder_screening_findings_total` counts each kind by team 
 kept: never the text, the command, the path or the key. A finding about a tool call lands on the request after it,
 which is when the gateway first sees the call. Clients and keys can't set or clear these tags.
 
-**What it doesn't do yet.** Block or redact anything; detect injections in prose (published detectors miss most
-injections against agents and flag up to a third of ordinary tool output, [decision 71](09-decisions.md));
-read base64 or other encodings; scan responses as they stream. Each is a later step, and blocking will start from what
-shadow mode shows on your traffic.
+**What it doesn't do yet.** Block risky tool calls (the model's answer has gone back to the agent by the time the gateway
+sees the call, so that needs reading answers as they stream); detect injections in prose (published detectors miss most
+injections against agents and flag up to a third of ordinary tool output, [decision 71](09-decisions.md)); read base64 or
+other encodings; scan responses for secrets. Secrets in requests are redacted or blocked ([below](#secrets)).
+
+### Secrets
+
+Keys and passwords end up in conversations: a `.env` an agent read, a connection string pasted into a prompt, a token in
+a command's output. Per team, `screening.secrets` decides what reaches the provider ([decision 79](09-decisions.md)):
+
+| Setting | What happens |
+|---|---|
+| `off` (the default) | Sent as they are; shadow screening still records `secret_in_prompt` and `secret_in_tool_call` |
+| `redact` | Each secret is replaced with a marker before the request is routed or sent: `[REDACTED:github:1a2b3c4d]` |
+| `block` | A request whose new messages (after the model's last turn) carry one is refused with a 400 that says what kind and where (`github in a tool result`), never the secret; one already in the history is redacted |
+
+What's looked for, in the system prompt, every message's text, tool results and tool calls (the whole history, every
+turn), embedding inputs, `count_tokens` and batch requests:
+
+- provider-prefixed keys: Anthropic, OpenAI, GitHub, AWS access key ids, Google, Slack, GitLab, Stripe live keys, Hugging
+  Face, npm, Merit Order keys, SendGrid;
+- private key blocks (the whole block);
+- the password in a database or queue URL (`postgres://app:…@db`: only the password is replaced);
+- JWTs; Azure storage account keys and SAS signatures;
+- a value assigned to a name like `password`, `secret`, `api_key` or `access_token` that looks random: at least 12
+  characters, 3 bits of entropy each, and not a placeholder (`changeme`, `${VAR}`, `os.environ[…]`, `xxxx`).
+
+The marker's hex is the start of the secret's SHA-256, so the same secret gets the same marker on every turn and every
+gateway: the conversation's bytes don't change turn to turn and the prompt cache keeps hitting, and the model can still
+tell two keys apart. A marker the model repeats is left as it is. Thinking blocks (their signature covers their text),
+images, documents and encrypted reasoning aren't changed.
+
+Requests carrying a secret are tagged `screen_redacted` (the kinds, joined with `+`); `meritorder_secrets_redacted_total`
+counts them by kind and team (a secret in the history counts on each request that carries it), and
+`meritorder_secrets_blocked_total` the refused requests. Scanning takes about 1.5 ms a turn for a 500 KB agent
+conversation (a text already scanned is remembered by its digest) and up to 15 ms the first time a session's history is
+seen; `meritorder_secret_scan_seconds`.
+
+`block` stops a conversation until the person takes the secret out or rewinds past it; `redact` never stops anyone and
+is the one to start with. Not covered: responses (a key the model writes goes back to the client as it is), and the
+MCP gateway, which has its own setting (`mcp.secrets`).
 
 ## MCP gateway
 

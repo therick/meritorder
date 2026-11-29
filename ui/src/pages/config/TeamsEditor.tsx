@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { AgentToolSeen, CompressorStatus, Doc, StoredKey, StoredSize } from "../../api";
 import { bytes, num, storedLine, usd } from "../../api";
 import { EnvName, MODEL_CHOICES, Num, SectionTitle, Txt, isEnvRef, lbl, setIn } from "./fields";
-import { AGENT as AH, ROUTING as RH, SECTION, TEAM as H, WORK as WH } from "./help";
+import { AGENT as AH, ROUTING as RH, SCREENING as SH, SECTION, TEAM as H, WORK as WH } from "./help";
 
 /** What each team keeps in the Responses API's stored mode (GET /v1/console/teams): sizes, never content. */
 export type StoredStatus = { teams: Record<string, StoredSize>; key: StoredKey | null };
@@ -67,6 +67,27 @@ function ToolsSection({ team, set, mcpServers, seen }: { team: Doc; set: (path: 
           {seen.length > 0 && <Text size="xs" c="dimmed">Seen from this team's agents: {of("mcp").length} MCP servers, {of("tool").length} tools, {of("skill").length} skills (Tools page).</Text>}
         </>
       )}
+    </Stack>
+  );
+}
+
+/** Request screening (decision 71) and what's done with secrets (decision 79). */
+function ScreeningSection({ team, set }: { team: Doc; set: (path: (string | number)[], v: unknown) => void }) {
+  const sc = team.screening ?? {};
+  return (
+    <Stack gap="sm">
+      <SectionTitle title="Request screening" intro={SH.section} />
+      <SimpleGrid cols={2}>
+        <Select {...lbl("Screening", SH.mode)} allowDeselect={false} value={sc.mode ?? "off"}
+          data={[{ value: "off", label: "Off" }, { value: "shadow", label: "Shadow: record what it finds, change nothing" }]}
+          onChange={(v) => set(["screening", "mode"], v === "off" ? undefined : v)} />
+        <Select {...lbl("Secrets in requests", SH.secrets)} allowDeselect={false} value={sc.secrets ?? "off"}
+          data={[{ value: "off", label: "Off: send them as they are" }, { value: "redact", label: "Redact: replace each with a marker" },
+            { value: "block", label: "Block new ones, redact the rest" }]}
+          onChange={(v) => set(["screening", "secrets"], v === "off" ? undefined : v)} />
+      </SimpleGrid>
+      {sc.secrets === "block" && <Text size="xs" c="dimmed">A person whose prompt or tool result carries a key gets an error and has to take it out
+        (or rewind past it) before the conversation can go on. Redact never stops anyone.</Text>}
     </Stack>
   );
 }
@@ -258,6 +279,8 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
             value={team.response_cache?.scope ?? "team"} onChange={(v) => set(["response_cache", "scope"], v === "team" ? undefined : v)} allowDeselect={false} />
         </SimpleGrid>
       )}
+      <Divider />
+      <ScreeningSection team={team} set={set} />
       <Divider />
       <WorkSection team={team} set={set} />
       <Divider />

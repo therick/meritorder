@@ -765,7 +765,7 @@ base URL (`<gateway>/v1`) and the key.
 | How requests get a level | Config → Routing → How requests get a level (everyone sees them under Reports → Levels) | `routing.levels` |
 | The learned router: off, shadow or route; how sure it must be; when its model is stale; retraining | Config → Routing → Learned router (its report: Reports → Learned router) | `routing.learned` |
 | Judged labels for the learned router: per team, sample rate, stronger model, judges, monthly cap | Config → Routing → Judged labels | team `judged_labels` |
-| Request screening (shadow): hidden Unicode, keys, risky tool calls | Config → YAML | team `screening.mode` |
+| Request screening (shadow): hidden Unicode, keys, risky tool calls; secrets redacted or blocked | Config → Teams → Request screening | team `screening.mode`, `screening.secrets` |
 | Work types for reports: the types, the embedding classifier's model and effort thresholds; each team's classifier (rules, embeddings, off) and labels from a model | Config → Reporting → Work types; Config → Teams → Work types | `classification`; team `classification` |
 | Cheaper models as a budget runs out, and a grace past it | Config → YAML | team `budget_step_down` |
 | Pointing Claude Code, Codex CLI or pi at the gateway | not in the console: a CLI command | `meritorder setup claude-code` / `setup codex` / `setup pi` |

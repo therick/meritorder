@@ -546,6 +546,14 @@ class Batches:
         await self.content()
         util = await self.gw.gpu_utilization() if self.settings.gpu.enabled else {}
         for ln in lines:
+            if team.screening.secrets != "off":  # as a live request would be (redact.py, decision 79)
+                from .. import redact
+
+                ln.body, found, new = redact.redact_body(ln.body)
+                if new and team.screening.secrets == "block":
+                    ln.error = (400, "invalid_request_error", f"this request carries a secret ({', '.join(sorted({k for c in new.values() for k in c}))}), "
+                                                              f"and team '{team.name}' refuses requests that do")
+                    continue
             self._route(ln, team, headers, clock, util)
             if ln.error is None:
                 self._shape(ln, bid)

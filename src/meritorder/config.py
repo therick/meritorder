@@ -801,6 +801,10 @@ class ScreeningConfig(BaseModel):
     "shadow" records what it finds (ledger tags, metrics) and changes nothing; "off" doesn't look."""
 
     mode: Literal["off", "shadow"] = "off"
+    # Secrets in what goes to the provider (redact.py, decision 79), whatever ``mode`` is. redact: each is replaced with
+    # a marker that's the same every turn, so the prompt cache keeps hitting; block: a request whose new messages carry
+    # one is refused (one already in the history is redacted); off: sent as they are.
+    secrets: Literal["off", "redact", "block"] = "off"
 
 
 class TeamMcp(BaseModel):
