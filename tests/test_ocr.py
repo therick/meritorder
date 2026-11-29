@@ -7,7 +7,7 @@ import zlib
 
 import pytest
 import yaml
-from conftest import TEST_CONFIG, auth, last_row
+from conftest import TEST_CONFIG, TEST_KEY, auth, last_row
 
 from meritorder import ocr, screening
 from meritorder.catalog import litellm_price
@@ -213,3 +213,46 @@ async def test_routes_and_capabilities(client):
     assert cand["model"] == "reader-cheap" and cand["routes"][0]["price_per_page"] == {"page": 0.002, "annotated_page": 0.002}
     caps = (await client.get("/v1/capabilities", headers=auth())).json()["capabilities"]
     assert caps["ocr_route"]["path"] == "/v1/ocr" and "reader" in caps["ocr_route"]["models"]
+
+
+# --------------------------------------------------------------- the CLI
+
+@pytest.fixture
+def live(cfg):
+    from test_cli import LiveGateway
+
+    with LiveGateway(cfg) as g:
+        yield g
+
+
+def ocr_cli(live, *args) -> None:
+    from meritorder import cli
+
+    cli.main(["ocr", *args, "--gateway", live.url, "--key", TEST_KEY])
+
+
+def test_cli_prints_the_text_and_writes_the_reply(live, tmp_path, capsys):
+    f = tmp_path / "scan.pdf"
+    f.write_bytes(pdf(2))
+    ocr_cli(live, str(f), "--model", "reader")
+    out = capsys.readouterr()
+    assert out.out.startswith("# Page 1") and "text of page 2" in out.out and "httpx" not in out.err
+    schema = tmp_path / "invoice.json"
+    schema.write_text(json.dumps({"type": "object", "properties": {"total": {"type": "number"}}}))
+    ocr_cli(live, str(f), "--model", "reader", "--pages", "0", "--blocks", "--confidence", "block", "--schema", str(schema),
+            "--prompt", "totals", "--out", str(tmp_path / "out.json"))
+    assert "1 page, $0.0050" in capsys.readouterr().err
+    reply = json.loads((tmp_path / "out.json").read_text())
+    assert len(reply["pages"]) == 1 and "blocks" in reply["pages"][0] and reply["document_annotation"]
+
+
+def test_cli_url_and_errors(live, tmp_path, capsys):
+    ocr_cli(live, "https://example.com/scan.png", "--model", "reader", "--json")
+    assert json.loads(capsys.readouterr().out)["usage_info"]["pages_processed"] == 1
+    with pytest.raises(SystemExit, match="no such file"):
+        ocr_cli(live, str(tmp_path / "missing.pdf"))
+    with pytest.raises(SystemExit, match="404: OCR model 'big'"):
+        ocr_cli(live, "https://example.com/a.pdf", "--model", "big")
+    (tmp_path / "bad.json").write_text("{")
+    with pytest.raises(SystemExit, match="--schema"):
+        ocr_cli(live, "https://example.com/a.pdf", "--schema", str(tmp_path / "bad.json"))

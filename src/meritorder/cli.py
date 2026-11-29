@@ -505,6 +505,7 @@ def cmd_usage(args) -> None:
 
 def cmd_ocr(args) -> None:
     """A document's text through the gateway's /v1/ocr: a local file is uploaded; a URL is passed on for the provider to read."""
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # the output is the document's text, often read by an agent: nothing else
     gateway, key = _gateway(args), _key(args)
     fields: dict = {}
     if args.model:
@@ -551,7 +552,8 @@ def cmd_ocr(args) -> None:
     out = json.dumps(resp.json(), indent=2, ensure_ascii=False) if full else resp.text
     if args.out:
         Path(args.out).write_text(out + ("" if out.endswith("\n") else "\n"))
-        print(f"{args.out}: {resp.headers.get('x-meritorder-pages', '?')} pages, ${float(resp.headers.get('x-meritorder-cost-usd') or 0):.4f}",
+        pages = resp.headers.get("x-meritorder-pages", "?")
+        print(f"{args.out}: {pages} page{'' if pages == '1' else 's'}, ${float(resp.headers.get('x-meritorder-cost-usd') or 0):.4f}",
               file=sys.stderr)
     else:
         print(out)
