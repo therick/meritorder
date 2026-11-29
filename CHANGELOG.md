@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Moderation per team (`moderation.mode`): OpenAI's free moderation endpoint reads each task's first prompt. Shadow runs
+  it beside the model call and records the categories; route sends flagged tasks only to `safe_models`; refuse refuses
+  them. A failed or late check never stops a request (decision 82).
 - Screening reads through base64 and hex: keys and shell commands hidden in them are found (`encoded_secret`,
   `encoded_pipe_to_shell`, ...), and redaction replaces an encoded secret whole. New kinds: `decode_to_shell`
   (`base64 -d | sh`) and `homoglyph` (Latin mixed with Cyrillic or Greek in a word) (decision 81).

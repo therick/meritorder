@@ -23,6 +23,8 @@ HISTOGRAMS = {
                                      (0.00005, 0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01)),
     "meritorder_secret_scan_seconds": ("Time spent finding and redacting secrets in a request (redact.py), for teams with "
                                        "screening.secrets on.", (0.0001, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.1)),
+    "meritorder_moderation_seconds": ("Moderation checks of task starts (moderation.py), from the call to the answer.",
+                                      (0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1, 2, 5)),
     "meritorder_work_embedding_seconds": ("The work classifier's embedding of a task's first prompt and its comparison with each "
                                           "type's examples (work.py), from the task's start.",
                                           (0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5)),
@@ -94,6 +96,8 @@ class Metrics:
             "meritorder_secrets_redacted_total": "Secrets replaced with a marker before a request went to the provider, by kind and "
                                                  "team (screening.secrets redact or block; decision 79). The whole history is "
                                                  "scanned each turn, so a secret counts on every request that carries it.",
+            "meritorder_moderation_total": "Moderation checks of task starts by outcome (clear, flagged, failed, unavailable) and team "
+                                           "(teams[].moderation; decision 82).",
             "meritorder_tool_calls_blocked_total": "Tool calls in models' answers replaced with a notice before the client got "
                                                    "them, by kind and team (screening.tool_calls; decision 80).",
             "meritorder_secrets_blocked_total": "Requests refused because their new messages carried a secret, by team "

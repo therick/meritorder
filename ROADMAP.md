@@ -113,7 +113,7 @@ and limits per tool.
    calls in answers are held back, always or after untrusted content. Next: hosted detectors on untrusted results. Risky tool calls (sending data to a URL taken from untrusted
    content, `curl | sh`, reading credential files) that follow untrusted content such as a web fetch are flagged or
    blocked. Optional hosted injection detectors run only on untrusted tool results.
-4. **Parallel moderation.** OpenAI's moderation endpoint is called at the same time as the model, so it adds next
+4. **Parallel moderation.** Built (decision 82, `moderation.mode`: shadow, route, refuse). OpenAI's moderation endpoint is called at the same time as the model, so it adds next
    to no latency. A flagged request goes only to models with strong safety training instead of being refused, or is
    refused if the team chooses.
 5. **Async audit.** A sampled review after the fact gives each team its rates of injection attempts and secret

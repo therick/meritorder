@@ -2389,3 +2389,22 @@ and words mixing Latin with Cyrillic or Greek letters (`homoglyph`). It adds wel
 
 **Not chosen:** decoding everything (URL encoding, ROT13, gzip, nested encodings): each adds false alarms for little
 gain; added when screening's numbers show a need.
+
+## 82. Moderation: OpenAI's free endpoint on each task's first prompt; beside the call in shadow, before routing to act
+
+**Why:** a team serving people outside engineering (support bots, an internal assistant) wants to know when prompts ask
+for harm, and to send those only to models trained to handle them, without a guard model in the request path.
+
+**How:** per team, the prompt that starts a task (what a person wrote, never tool results) goes to OpenAI's moderation
+endpoint (`omni-moderation-latest`, free with an OpenAI key). In shadow it runs beside the model call, adding nothing,
+and the row records the categories. To act on it (route, refuse), routing has to know first, so it waits, at most
+`wait_ms` (800 ms; the endpoint usually answers in a few hundred), once per task: the result holds for the task's later
+requests. Route keeps a flagged task to `safe_models`; refuse refuses it. A failed or late check lets the request through,
+tagged: the check never becomes the reason work stops.
+
+**Not chosen:** moderating every request (agent turns are tool results, already the subject of screening), or tool
+results (other people's words, where moderation's categories mean little); a local classifier (the owner's choice: no
+model in the request path); refusing on a failed check (an outage at OpenAI would stop every team using it).
+
+**Revisit if:** teams need another provider's moderation (Azure AI Content Safety, Bedrock Guardrails), or want the
+check on responses too.

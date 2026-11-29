@@ -346,6 +346,29 @@ seen; `meritorder_secret_scan_seconds`.
 is the one to start with. Not covered: responses (a key the model writes goes back to the client as it is), and the
 MCP gateway, which has its own setting (`mcp.secrets`).
 
+## Moderation
+
+Per team, `moderation.mode` has OpenAI's moderation endpoint (`omni-moderation-latest`, free with an OpenAI key, through
+the `openai` backend) read the prompt that starts each task: what a person wrote, not tool results
+([decision 82](09-decisions.md)).
+
+| Mode | What happens |
+|---|---|
+| `off` (the default) | No check |
+| `shadow` | The check runs beside the model call and adds nothing to the request; the ledger records what it flagged (`moderation: flagged:violence+harassment`) |
+| `route` | Routing waits for it, at most `wait_ms` (800); a flagged task goes only to `safe_models` (globs; default `claude-*`, `gpt-*`) for every request of the task, and is refused if none of them can take it |
+| `refuse` | A flagged task gets a 400 naming the categories |
+
+A check that fails or doesn't come back in time lets the request through as it would have gone, tagged `moderation:
+failed` or `late`. `meritorder_moderation_total` counts outcomes by team. Only the categories are kept. Set `backend` to
+another OpenAI-format backend that serves `/moderations` (Azure OpenAI doesn't), and `model` for another version.
+
+```yaml
+teams:
+  support-bots:
+    moderation: {mode: route, safe_models: ["claude-*"]}
+```
+
 ## MCP gateway
 
 Agents use MCP servers for their tools: GitHub, an issue tracker, internal docs. Through the gateway, each server is

@@ -90,6 +90,14 @@ class MockBackend(Backend):
             return f"[{body.get('model')}] Got the tool result. Done.", None
         return f"[{body.get('model')}] You said: {text[:200]}", None
 
+    async def moderate(self, body: dict) -> UpstreamResponse:
+        """A fake moderation result: text containing "[flag:<category>]" is flagged for it."""
+        import re
+
+        cats = re.findall(r"\[flag:([a-z/_-]+)\]", str(body.get("input") or ""))
+        return UpstreamResponse(200, body={"id": "modr-mock", "model": body.get("model"),
+                                           "results": [{"flagged": bool(cats), "categories": {c: True for c in cats}}]})
+
     async def embed(self, body: dict) -> UpstreamResponse:
         """Deterministic fake vectors (same text -> same vector) in the OpenAI embeddings shape."""
         inputs = body.get("input")

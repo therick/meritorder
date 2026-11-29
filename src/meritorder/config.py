@@ -981,10 +981,25 @@ class TeamClassification(BaseModel):
     labels: WorkLabelsConfig = WorkLabelsConfig()
 
 
+class ModerationConfig(BaseModel):
+    """Moderation of the prompt that starts each task (moderation.py, decision 82). Off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["off", "shadow", "route", "refuse"] = "off"
+    backend: str = "openai"  # an OpenAI-format backend with OpenAI's /moderations (free with an OpenAI key)
+    model: str = "omni-moderation-latest"
+    # route: the models a flagged task may go to (globs, with !exclusions), those with strong safety training.
+    safe_models: list[str] = ["claude-*", "gpt-*"]
+    wait_ms: int = Field(default=800, ge=50, le=10000)  # route and refuse: how long routing waits for the result
+    read_chars: int = Field(default=8000, ge=100, le=100000)
+
+
 class TeamConfig(BaseModel):
     name: str = ""
     mcp: TeamMcp = TeamMcp()
     classification: TeamClassification = TeamClassification()
+    moderation: ModerationConfig = ModerationConfig()
     agent_tools: AgentToolsConfig = AgentToolsConfig()
     compression: CompressionConfig = CompressionConfig()
     screening: ScreeningConfig = ScreeningConfig()

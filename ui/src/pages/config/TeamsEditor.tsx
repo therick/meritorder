@@ -90,6 +90,16 @@ function ScreeningSection({ team, set }: { team: Doc; set: (path: (string | numb
             { value: "always", label: "Always hold back" }]}
           onChange={(v) => set(["screening", "tool_calls"], v === "off" ? undefined : v)} />
       </SimpleGrid>
+      <SimpleGrid cols={2}>
+        <Select {...lbl("Moderation", SH.moderation)} allowDeselect={false} value={team.moderation?.mode ?? "off"}
+          data={[{ value: "off", label: "Off" }, { value: "shadow", label: "Shadow: record what it flags" },
+            { value: "route", label: "Route flagged tasks to safe models" }, { value: "refuse", label: "Refuse flagged tasks" }]}
+          onChange={(v) => set(["moderation", "mode"], v === "off" ? undefined : v)} />
+        {(team.moderation?.mode === "route") && (
+          <TagsInput {...lbl("Safe models", SH.safe_models)} description='Globs, e.g. "claude-*". Blank: claude-* and gpt-*.'
+            value={team.moderation?.safe_models ?? []} onChange={(v) => set(["moderation", "safe_models"], v.length ? v : undefined)} clearable />
+        )}
+      </SimpleGrid>
       {sc.secrets === "block" && <Text size="xs" c="dimmed">A person whose prompt or tool result carries a key gets an error and has to take it out
         (or rewind past it) before the conversation can go on. Redact never stops anyone.</Text>}
     </Stack>

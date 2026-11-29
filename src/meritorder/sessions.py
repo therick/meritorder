@@ -146,6 +146,9 @@ class Session:
     untrusted: bool = False
     # The task's work type (work.py, decision 78): {"task", "type", "by", "did"}, carried by each of its requests' tags.
     work: dict | None = None
+    # Moderation (moderation.py, decision 82): the categories the task's first prompt was flagged for, kept for its later
+    # requests (route: they go to safe models too).
+    flagged: list[str] | None = None
 
     @property
     def state_id(self) -> str:

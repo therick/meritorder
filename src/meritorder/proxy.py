@@ -34,6 +34,7 @@ from .compression import compress_tool_results, model_candidates
 from .compressor import ModelCompressor
 from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, TeamConfig, batch_api, effort_format, needs_price,
                      other_version, unpriced_message, uses_reported_cost)
+from .config import _allowed as allowed_by
 from .response_cache import cache_key, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, request_echo, responses_to_chat
 from .formats.responses_tools import TOOLS_KEY, dropped_tools, fit_upstream
@@ -67,7 +68,7 @@ from .sessions import SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, p
 from .store import SAVINGS_FIELDS, month_start
 from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
-from . import agenttools, datapolicy, outcomes, redact, screening
+from . import agenttools, datapolicy, moderation, outcomes, redact, screening
 from .response_guard import Guard
 from . import work as worktypes
 from .success import SETTING as SUCCESS_SETTING
@@ -187,7 +188,7 @@ def parse_tags(value: str) -> dict[str, str]:
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
                  "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "screen_redacted", "screen_blocked", "screen_response",
-                 *worktypes.TAGS)
+                 "moderation", *worktypes.TAGS)
 
 
 # Claude Code's own labels (its LLM-gateway headers; the last two with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1, which `meritorder
@@ -300,6 +301,7 @@ class Ctx:
     charge: list[float] = field(default_factory=list)
     task_spent: dict | None = None
     work: Any = None  # work.Pending: a task start's embedding and label still to come (settled in update_session)
+    moderation: Any = None  # shadow moderation's check, under way beside the model call (its result goes on the row)
 
     @property
     def sent_estimate(self) -> Estimate:
@@ -1050,6 +1052,14 @@ class Gateway:
         # Exploration (decision 59): only on live traffic people sent, never one pinned to a backend; never up when a budget
         # is nearly spent.
         explore = not (headers.get("x-meritorder-backend") or principal.internal or principal.tags.get("eval_run"))
+        # Moderation (moderation.py, decision 82): started at a task start, beside routing.
+        mod = team.moderation
+        mod_future: asyncio.Future | None = None
+        mod_tags: dict[str, str] = {}
+        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run") and boundary and not continuing:
+            session.flagged = None
+            if (prompt_text := _recent_user_text(body, 1)).strip():
+                mod_future = asyncio.ensure_future(moderation.check(self, team, prompt_text))
         stepped = step_down(pre, principal, team, self.cfg) if stepping else None  # budget_step_down (decision 74)
         decision = self.router.decide(
             explore=explore and team.exploration.enabled,
@@ -1072,6 +1082,25 @@ class Gateway:
         )
         if decision.learned is not None:
             self.metrics.inc("meritorder_learned_router_total", {"mode": decision.learned.mode, "outcome": decision.learned.outcome})
+        if mod_future is not None and mod.mode in ("route", "refuse"):
+            try:
+                cats = await asyncio.wait_for(asyncio.shield(mod_future), mod.wait_ms / 1000)
+                mod_tags = moderation.tag(cats)
+                session.flagged = cats or None
+            except TimeoutError:
+                mod_tags = moderation.tag(None, late=True)
+            mod_future = None
+        if mod.mode in ("route", "refuse") and session.flagged:
+            what = ", ".join(session.flagged)
+            if mod.mode == "refuse":
+                raise GatewayError(400, f"this request was flagged by moderation ({what}), and team '{team.name}' refuses flagged requests",
+                                   "invalid_request_error")
+            safe = [c for c in decision.candidates if allowed_by(c.model.name, mod.safe_models)]
+            if not safe:
+                raise GatewayError(400, f"this request was flagged by moderation ({what}), and none of the models team '{team.name}' "
+                                        "sends flagged requests to (moderation.safe_models) can take it", "invalid_request_error")
+            decision.candidates = safe
+            mod_tags = mod_tags or moderation.tag(session.flagged)
         pinned = headers.get("x-meritorder-backend")
         if pinned:
             # An eval run's key may too: a run measures each model on one route (its own provider's API).
@@ -1131,6 +1160,7 @@ class Gateway:
         if decision.floor is not None and "capped at" in decision.floor.reason and "budget_step_down" in decision.floor.reason:
             tags["budget_step_down"] = str(decision.floor.level)  # this task went to cheaper models to save the budget
         tags.update(tool_tags)
+        tags.update(mod_tags)
         if team.screening.mode == "shadow" or team.screening.tool_calls != "off":
             tags.update(self.screen(session, body, team.name))  # also what tool_calls: after_untrusted goes by
         work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
@@ -1202,7 +1232,7 @@ class Gateway:
                       output_limit=output_limit, estimate=est, stored=turn, echo=echo, sample=sample,
                       upstream_effort=((upstream_body.get("output_config") or {}).get("effort") or upstream_body.get("reasoning_effort")
                              or (upstream_body.get("reasoning") or {}).get("effort")),
-                      cache_ttls=marker_ttls(upstream_body), work=work_pending,
+                      cache_ttls=marker_ttls(upstream_body), work=work_pending, moderation=mod_future,
                       trace_carrier={k: headers[k] for k in ("traceparent", "tracestate") if k in headers})
             ttl = cand.backend.cfg.timeout_seconds + 60
             release = self.inflight.acquire(cand.backend.name, ttl)
@@ -1981,6 +2011,11 @@ class Gateway:
         if (status < 400 and not error and usage.prompt_tokens and cand.backend.kind != "mock" and not usage.web_search_requests
                 and not ctx.provider_chained):
             self.learn_tokens(cand.model.name, ctx.sent_estimate, usage.prompt_tokens)
+        if ctx.moderation is not None:
+            try:  # shadow: the check ran beside the answer; by now it's nearly always done
+                ctx.tags.update(moderation.tag(await asyncio.wait_for(asyncio.shield(ctx.moderation), 5)))
+            except TimeoutError:
+                ctx.tags.update(moderation.tag(None, late=True))
         method = ctx.compression.method
         tags = {**ctx.tags, "compression": method} if method else ctx.tags
         if estimated:
