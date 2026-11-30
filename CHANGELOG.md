@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Limits on particular MCP tools, per team (`mcp.tool_limits`): each person's calls of a server/tool glob a minute, an
+  hour or a day (`{tools: "github/create_*", calls: 20, per: hour}`). Over a limit, the call gets an error result and
+  never reaches the server. Edited under Config → Teams (decision 75).
 - Models after untrusted content, per team (`screening.untrusted_models`): once a session has read a web page, a search
   result or a document, `auto` and tiers send it only to the listed models (those that resist prompt injection best),
   mid-task too. Never refuses: what they can't take goes where it would have, tagged. Tag `untrusted_route`; Reports →

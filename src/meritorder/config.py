@@ -820,6 +820,16 @@ class ScreeningConfig(BaseModel):
         return self.mode == "shadow" or self.tool_calls != "off" or bool(self.untrusted_models)
 
 
+class ToolLimit(BaseModel):
+    """How often each person may call the tools a glob names through the MCP gateway (decision 75)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tools: str = Field(min_length=1)  # "server/tool" glob, e.g. "github/create_*"
+    calls: int = Field(ge=1)
+    per: Literal["minute", "hour", "day"] = "hour"
+
+
 class TeamMcp(BaseModel):
     """What a team may use through the MCP gateway (mcp.py, decision 75)."""
 
@@ -827,6 +837,8 @@ class TeamMcp(BaseModel):
     # Tools it may see and call, as "server/tool" globs with !exclusions, e.g. ["*", "!github/delete_*"].
     tools: list[str] = ["*"]
     calls_per_minute: int | None = Field(default=None, ge=1)  # each person's tool calls, across servers; None: no limit
+    # Limits on particular tools, each person's calls counted per rule: a call matching several counts against each.
+    tool_limits: list[ToolLimit] = []
     # Keys (screening.SECRETS) in tool arguments and results. shadow records them; block refuses a call whose arguments
     # carry one and replaces one in a result with a marker; off doesn't look.
     secrets: Literal["off", "shadow", "block"] = "shadow"

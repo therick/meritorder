@@ -270,6 +270,22 @@ async def test_tool_calls_a_minute(client, mcp, gateway):
     assert "2 tool calls a minute" in out[2]["content"][0]["text"]
 
 
+
+async def test_limits_on_particular_tools(client, mcp, gateway, fake):
+    from meritorder.config import ToolLimit
+
+    gateway.cfg.team("default").mcp.tool_limits = [ToolLimit(tools="docs/sea*", calls=2, per="hour"),
+                                                   ToolLimit(tools="other/*", calls=1, per="minute")]
+    out = [(await post(client, "docs", rpc("tools/call", {"name": "search", "arguments": {}}, i))).json()["result"] for i in range(3)]
+    assert [bool(r["isError"]) for r in out] == [False, False, True]
+    assert "limited to 2 calls of docs/sea* an hour (team 'default')" in out[2]["content"][0]["text"]
+    assert fake.seen[-1]["body"]["id"] == 1  # the refused call never reached the server
+    row = (await calls(gateway))[0]  # newest first
+    assert (row["status"], row["reason"]) == ("refused", "rate_limited")
+    with pytest.raises(ValueError):
+        ToolLimit(tools="docs/*", calls=0)
+
+
 async def test_forwarded_credentials_and_upstream_refusals(client, mcp, fake):
     await post(client, "personal", rpc("initialize"), **{"x-meritorder-mcp-authorization": "personal-token"})
     assert fake.seen[-1]["headers"]["authorization"] == "Bearer personal-token"

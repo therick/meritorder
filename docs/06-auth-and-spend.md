@@ -441,6 +441,8 @@ teams:
       servers: ["*", "!github"]        # which servers the team may use
       tools: ["*", "!linear/delete_*"] # which tools, as server/tool globs
       calls_per_minute: 120            # each person's tool calls, across servers
+      tool_limits:                     # each person's calls of particular tools (a call counts against each limit it matches)
+        - {tools: "linear/create_*", calls: 20, per: hour}   # per: minute, hour (default) or day
       secrets: block                   # keys in tool arguments and results: off, shadow (default) or block
 ```
 
@@ -501,7 +503,7 @@ stream for the server's own messages, and DELETE to end a session. Messages pass
 lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.
 
 **Not yet.** OAuth sign-in for agents (they send a key, as for models), the gateway signing in to servers with each
-person's OAuth tokens, one endpoint that joins several servers' tools, and a per-tool limit.
+person's OAuth tokens, and one endpoint that joins several servers' tools.
 
 Servers are registered on the console's Configuration page (MCP tab), and each team's access is set in its settings
 (Teams tab, "MCP servers through the gateway"). Both are saved to the configuration and applied within seconds.
