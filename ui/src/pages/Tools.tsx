@@ -52,10 +52,12 @@ function Connect({ s }: { s: McpServer }) {
   const extra = s.auth === "forward" ? ` --header "${s.forward_header}: Bearer $YOUR_${s.name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_TOKEN"` : "";
   return (
     <Stack gap={4}>
-      <Text size="xs" c="dimmed">Claude Code</Text>
-      <Code block>{`claude mcp add --transport http ${s.name} ${url} --header "Authorization: Bearer $MERITORDER_API_KEY"${extra}`}</Code>
-      <Text size="xs" c="dimmed">Codex (~/.codex/config.toml)</Text>
-      <Code block>{`[mcp_servers.${s.name}]\nurl = "${url}"\nbearer_token_env_var = "MERITORDER_API_KEY"`}</Code>
+      <Text size="xs" c="dimmed">Claude Code: signs in in the browser (you approve it in this console)</Text>
+      <Code block>{`claude mcp add --transport http ${s.name} ${url}${extra}\nclaude mcp login ${s.name}`}</Code>
+      <Text size="xs" c="dimmed">Codex: the same</Text>
+      <Code block>{`codex mcp add ${s.name} --url ${url}\ncodex mcp login ${s.name}`}</Code>
+      <Text size="xs" c="dimmed">Or with a Merit Order key, for scripts and CI: add <Code>--header "Authorization: Bearer $MERITORDER_API_KEY"</Code> (Claude
+        Code), or <Code>bearer_token_env_var = "MERITORDER_API_KEY"</Code> in <Code>~/.codex/config.toml</Code> (Codex)</Text>
     </Stack>
   );
 }

@@ -2464,3 +2464,30 @@ tail, and gains little on the models this list would hold.
 
 **Revisit if:** `untrusted_route: unavailable` is common for a team (its list misses a level it needs), or a benchmark
 measures current models' injection robustness comparably enough to rank them in the catalogue.
+
+## 85. Agents sign in to the MCP gateway with OAuth, approved in the console
+
+**Why:** people sign in, they don't paste keys (decision 69), but MCP servers through the gateway took a Merit Order key
+in the agent's config: a long-lived secret that reaches models too, copied into a file. Claude Code and Codex both speak
+MCP's OAuth: on a 401 that names protected-resource metadata they register, open the browser, and refresh on their own.
+
+**How:** the gateway is its own authorization server for `/mcp/<server>` (`oauth.py`). Discovery per RFC 9728 and 8414,
+dynamic client registration (RFC 7591), authorization code with PKCE (S256 only), refresh, revocation (RFC 7009), and
+`iss` in the response (RFC 9207). The person approves in the console, signed in with a password or SSO. A sign-in is one
+row (`oauth_grants`): its access token (an hour) and refresh token (replaced on each use) as hashes, the person, and the
+role they had when they approved it. It acts like a key issued then: the person's record decides the team, may lower the
+role, and disabling them ends it. Its tokens work only on `/mcp/<server>`, never for models. It lasts
+`auth.agent_sign_in_days` (30) from approval, and ending a person's sessions (a new password, two-factor, a reset) ends
+it.
+
+**Not chosen:** a Merit Order key as the access token (one key row an hour per person, and a key reaches models);
+signed, stateless tokens (no key to sign with is always configured, and revoking one would need a list anyway); stored
+client registrations (open registration would let anyone fill a table; the name and loopback redirect URIs fit in the
+`client_id`); `https` redirect URIs (with loopback only, a code reaches only a program on the person's computer, so a
+link someone else made can't hand them the code); Client ID Metadata Documents (both agents fall back to registration;
+fetching a URL the client names is a server-side request to guard); a sliding lifetime (a stolen refresh token would
+never expire).
+
+**Revisit if:** teams want web clients (claude.ai's connectors) through the gateway, which need `https` redirects and an
+allow-list of them; or the per-person OAuth tokens for upstream servers (decision 75's next step) are built, which this
+sign-in would carry.

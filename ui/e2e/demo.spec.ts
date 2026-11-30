@@ -182,3 +182,12 @@ test("Reports → Security shows findings, redactions and the audit", async ({ p
   await expect(page.getByRole("row", { name: /^support-bots\s+off\s+off\s+off\s+any model\s+route\s+off$/ })).toBeVisible();
   await expect(page.getByText(/after untrusted content: sent to the safer models/)).toBeVisible();
 });
+
+test("My usage lists the agents signed in to MCP servers, and signs one out", async ({ page }) => {
+  await page.goto("./#me");
+  const panel = page.locator(".panel").filter({ hasText: "Agents signed in to MCP servers" });
+  await expect(page.getByRole("row", { name: /Claude Code \(github\)/ })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("row", { name: /Claude Code \(github\)/ })).toHaveCount(0);
+  await expect(panel.getByText(/A sign-in lasts 30 days/)).toBeVisible();
+});

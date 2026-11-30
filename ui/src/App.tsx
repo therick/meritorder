@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Api, ApiError, auth, SESSION_ENDED } from "./api";
 import { useData } from "./hooks";
 import { Keys, MyUsage, Teams } from "./pages/Admin";
-import { AcceptInvite, ChangePassword, SignIn, TwoFactor } from "./pages/SignIn";
+import { AcceptInvite, AgentSignIn, ChangePassword, SignIn, takeAgentRequest, TwoFactor } from "./pages/SignIn";
 import { ConfigPage } from "./pages/config/ConfigPage";
 import { People } from "./pages/People";
 import { Dispatch } from "./pages/Dispatch";
@@ -75,6 +75,7 @@ export default function App() {
   const [invite, setInvite] = useState(inviteToken);
   const [migrating, setMigrating] = useState(() => !__DEMO__ && !inviteToken());
   const [ssoError] = useState(takeSsoError);
+  const [agentRequest, setAgentRequest] = useState(() => (__DEMO__ ? null : takeAgentRequest()));  // an agent signing in (oauth.py)
   const [ended, setEnded] = useState<string | null>(null);  // why a session stopped working, for the sign-in page
   // Signed out is an answer, not an error: null. /auth/session answers 200 either way, so a signed-out console logs no error.
   const me = useData(async () => {
@@ -103,7 +104,10 @@ export default function App() {
   }, [migrating]);
 
   useEffect(() => {
-    const onHash = () => { setPage(location.hash.slice(1)); setInvite(inviteToken()); };
+    const onHash = () => {
+      if (location.hash.startsWith("#agent-sign-in=")) { setAgentRequest(takeAgentRequest()); return; }
+      setPage(location.hash.slice(1)); setInvite(inviteToken());
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -126,7 +130,9 @@ export default function App() {
 
   if (invite) return <AcceptInvite token={invite} onDone={() => { setInvite(null); signedIn(); }} />;
   if (me.loading && !me.data) return null;
-  if (!me.data) return <SignIn onSignedIn={signedIn} notice={me.error ?? ssoError ?? ended} />;
+  if (!me.data) return <SignIn onSignedIn={signedIn} notice={me.error ?? ssoError ?? ended}
+    intro={agentRequest ? "An agent is asking to use this gateway's MCP servers as you. Sign in first; then you can allow or deny it." : undefined} />;
+  if (agentRequest) return <AgentSignIn id={agentRequest} onDone={() => setAgentRequest(null)} />;
   const role = me.data.role;
   const shown = me.data.name || me.data.email || me.data.user;  // an SSO id is a GUID: show the person's name instead
   const pages = PAGES.filter((p) => p.roles.includes(role));
@@ -184,7 +190,7 @@ export default function App() {
           {active === "tools" && <Tools api={api} me={me.data} />}
           {active === "config" && <ConfigPage api={api} />}
           {active === "people" && <People api={api} me={me.data} />}
-          {active === "me" && <MyUsage me={me.data} />}
+          {active === "me" && <MyUsage me={me.data} api={api} />}
         </div>
         <SourceFooter />
       </AppShell.Main>

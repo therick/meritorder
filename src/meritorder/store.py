@@ -601,12 +601,60 @@ class MemoryStore(MemoryBatches, MemoryStored):
         return False
 
     async def revoke_user_sessions(self, user_id: str, keep: str | None = None) -> int:
+        """Ends the person's console sessions (but ``keep``) and their agents' sign-ins (oauth.py)."""
         n = 0
         for h, row in self.__dict__.setdefault("sessions", {}).items():
             if row["user_id"] == user_id and row["revoked_at"] is None and h != keep:
                 row["revoked_at"] = datetime.now(UTC)
                 n += 1
+        for g in self.__dict__.setdefault("grants", {}).values():
+            if g["user_id"] == user_id and g["revoked_at"] is None:
+                g["revoked_at"] = datetime.now(UTC)
         return n
+
+    # --- agents' OAuth sign-ins to the MCP gateway (oauth.py)
+    async def create_grant(self, user_id: str, team: str, role: str, client_id: str, client_name: str, access_hash: str,
+                           refresh_hash: str, access_expires_at: datetime, expires_at: datetime) -> str:
+        gid = new_secret("agt")[0]
+        self.__dict__.setdefault("grants", {})[gid] = {
+            "id": gid, "user_id": user_id, "team": team, "role": role, "client_id": client_id, "client_name": client_name,
+            "access_hash": access_hash, "refresh_hash": refresh_hash, "access_expires_at": access_expires_at, "expires_at": expires_at,
+            "created_at": datetime.now(UTC), "last_used_at": None, "revoked_at": None}
+        return gid
+
+    async def find_grant(self, access_hash: str) -> dict | None:
+        for g in self.__dict__.setdefault("grants", {}).values():
+            if g["access_hash"] == access_hash:
+                g["last_used_at"] = datetime.now(UTC)
+                return dict(g)
+        return None
+
+    async def refresh_grant(self, refresh_hash: str, access_hash: str, new_refresh_hash: str, access_expires_at: datetime) -> dict | None:
+        """Replaces a live sign-in's tokens if ``refresh_hash`` is its current refresh token; the row as it is now."""
+        now = datetime.now(UTC)
+        for g in self.__dict__.setdefault("grants", {}).values():
+            if g["refresh_hash"] == refresh_hash and g["revoked_at"] is None and g["expires_at"] > now:
+                g.update(access_hash=access_hash, refresh_hash=new_refresh_hash, access_expires_at=min(access_expires_at, g["expires_at"]),
+                         last_used_at=now)
+                return dict(g)
+        return None
+
+    async def list_grants(self, user_id: str) -> list[dict]:
+        return [dict(g) for g in self.__dict__.setdefault("grants", {}).values() if g["user_id"] == user_id]
+
+    async def revoke_grant(self, grant_id: str, user_id: str) -> bool:
+        g = self.__dict__.setdefault("grants", {}).get(grant_id)
+        if g and g["user_id"] == user_id and g["revoked_at"] is None:
+            g["revoked_at"] = datetime.now(UTC)
+            return True
+        return False
+
+    async def revoke_grant_by_token(self, token_hash: str) -> str | None:
+        for g in self.__dict__.setdefault("grants", {}).values():
+            if token_hash in (g["access_hash"], g["refresh_hash"]) and g["revoked_at"] is None:
+                g["revoked_at"] = datetime.now(UTC)
+                return g["id"]
+        return None
 
     async def create_invite(self, user_id: str, kind: str, expires_at: datetime, team: str | None = None, role: str | None = None,
                             created_by: str | None = None, creator_role: str | None = None) -> tuple[str, str]:
@@ -1543,10 +1591,31 @@ CREATE TABLE IF NOT EXISTS audit_samples (
 );
 CREATE INDEX IF NOT EXISTS audit_samples_ts ON audit_samples (ts);
 """
+# Agents signed in to the MCP gateway with OAuth (decision 85): one row per approval, its tokens only as hashes; a refresh
+# replaces both in place.
+SCHEMA_V28 = """
+CREATE TABLE IF NOT EXISTS oauth_grants (
+    id text PRIMARY KEY,
+    user_id text NOT NULL,
+    team text NOT NULL,
+    role text NOT NULL,
+    client_id text NOT NULL,
+    client_name text NOT NULL,
+    access_hash text UNIQUE NOT NULL,
+    refresh_hash text UNIQUE NOT NULL,
+    access_expires_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz,
+    revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS oauth_grants_user ON oauth_grants (user_id);
+"""
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
-              (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27)]
+              (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
+              (28, SCHEMA_V28)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)
@@ -1892,7 +1961,49 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             res = await c.execute("""UPDATE console_sessions SET revoked_at=now()
                                      WHERE user_id=$1 AND revoked_at IS NULL AND token_hash IS DISTINCT FROM $2""", user_id, keep)
+            await c.execute("UPDATE oauth_grants SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL", user_id)
         return int(res.split()[-1])
+
+    async def create_grant(self, user_id, team, role, client_id, client_name, access_hash, refresh_hash, access_expires_at,
+                           expires_at) -> str:
+        gid = new_secret("agt")[0]
+        async with self.pool.acquire() as c:
+            await c.execute("""INSERT INTO oauth_grants (id, user_id, team, role, client_id, client_name, access_hash, refresh_hash,
+                                                         access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
+                            gid, user_id, team, role, client_id, client_name, access_hash, refresh_hash, access_expires_at, expires_at)
+        return gid
+
+    async def find_grant(self, access_hash: str) -> dict | None:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("SELECT * FROM oauth_grants WHERE access_hash=$1", access_hash)
+            if row:
+                await c.execute("""UPDATE oauth_grants SET last_used_at=now()
+                                   WHERE id=$1 AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')""", row["id"])
+        return dict(row) if row else None
+
+    async def refresh_grant(self, refresh_hash, access_hash, new_refresh_hash, access_expires_at) -> dict | None:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("""UPDATE oauth_grants SET access_hash=$2, refresh_hash=$3, access_expires_at=least($4, expires_at),
+                                                             last_used_at=now()
+                                      WHERE refresh_hash=$1 AND revoked_at IS NULL AND expires_at > now() RETURNING *""",
+                                   refresh_hash, access_hash, new_refresh_hash, access_expires_at)
+        return dict(row) if row else None
+
+    async def list_grants(self, user_id: str) -> list[dict]:
+        async with self.pool.acquire() as c:
+            rows = await c.fetch("SELECT * FROM oauth_grants WHERE user_id=$1 ORDER BY created_at DESC LIMIT 200", user_id)
+        return [dict(r) for r in rows]
+
+    async def revoke_grant(self, grant_id: str, user_id: str) -> bool:
+        async with self.pool.acquire() as c:
+            res = await c.execute("UPDATE oauth_grants SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
+                                  grant_id, user_id)
+        return res.endswith("1")
+
+    async def revoke_grant_by_token(self, token_hash: str) -> str | None:
+        async with self.pool.acquire() as c:
+            return await c.fetchval("""UPDATE oauth_grants SET revoked_at=now()
+                                       WHERE (access_hash=$1 OR refresh_hash=$1) AND revoked_at IS NULL RETURNING id""", token_hash)
 
     async def create_invite(self, user_id, kind, expires_at, team=None, role=None, created_by=None, creator_role=None) -> tuple[str, str]:
         iid, token = new_secret("inv")

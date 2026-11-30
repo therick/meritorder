@@ -39,6 +39,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .auth import AuthError, Principal, bearer_token
+from .oauth import resource_metadata_url
 from .screening import BIDI, INVISIBLE, SECRETS, TAG_CHARS
 
 log = logging.getLogger("meritorder.mcp")
@@ -385,10 +386,15 @@ class McpGateway:
         headers = {k.lower(): v for k, v in request.headers.items()}
         try:
             if not bearer_token(headers):
-                raise AuthError(401, "send your Merit Order key: 'Authorization: Bearer <key>'")
-            p = await self.gw.authn.authenticate(headers)
+                raise AuthError(401, "sign in (claude mcp login <server>, or /mcp in Claude Code; codex mcp login <server>) or send a Merit Order key: "
+                                     "'Authorization: Bearer <key>'")
+            p = await self.gw.authn.authenticate_mcp(headers)
         except AuthError as e:
-            return _error(e.status, e.message, {"www-authenticate": 'Bearer realm="meritorder"'} if e.status == 401 else None)
+            # Where to read how to sign in (RFC 9728): agents that speak MCP's OAuth start there (oauth.py).
+            challenge = f'Bearer realm="meritorder", resource_metadata="{resource_metadata_url(request, srv.name)}", scope="mcp"'
+            if e.status == 401 and bearer_token(headers):
+                challenge += ', error="invalid_token"'
+            return _error(e.status, e.message, {"www-authenticate": challenge} if e.status == 401 else None)
         team = cfg.team(p.team)
         if not team.mcp.allows_server(srv.name):
             return _error(403, f"team '{p.team}' may not use MCP server '{srv.name}'")

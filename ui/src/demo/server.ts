@@ -277,6 +277,9 @@ function csv(rows: Json[]): string {
 
 type Route = [string, RegExp, (m: RegExpMatchArray, q: Params, body: Json) => Answer];
 
+let demoAgents = [{ id: "agt_demo01", client: "Claude Code (github)", created_at: new Date(Date.now() - 6 * 864e5).toISOString(),
+  last_used_at: new Date(Date.now() - 2 * 36e5).toISOString(), expires_at: new Date(Date.now() + 24 * 864e5).toISOString() }];
+
 const routes: Route[] = [
   // Live: the feed, the overview and recent requests grow as the demo's traffic comes in.
   ["GET", /^\/v1\/console\/feed$/, (_m, q) => ok({ events: [...ticked.map(feedEvent), ...feedEvents].slice(0, Number(q.get("limit") ?? 60)) })],
@@ -465,6 +468,13 @@ const routes: Route[] = [
     const t = mcpTools.find((x) => x.server === m[1] && x.name === decodeURIComponent(m[2]));
     if (!t) return err(404, "no such tool");
     Object.assign(t, { status: "approved", approved: t.definition, approved_by: "alex.morgan@example.com", approved_at: nowIso(), findings: [] });
+    return ok({ ok: true });
+  }],
+
+  // Agents signed in to MCP servers as the demo's admin (oauth.py): one, which signing out removes.
+  ["GET", /^\/v1\/me\/agents$/, () => ok({ days: 30, agents: demoAgents })],
+  ["DELETE", /^\/v1\/me\/agents\/([^/]+)$/, (m) => {
+    demoAgents = demoAgents.filter((a) => a.id !== decodeURIComponent(m[1]));
     return ok({ ok: true });
   }],
 

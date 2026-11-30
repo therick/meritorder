@@ -244,6 +244,8 @@ class Authenticator:
             self.groups = GoogleGroups(cfg.auth.oidc, store, state if state is not None else MemoryState(), forget=self.forget_user)
         self._cache: dict[str, tuple[Principal, float]] = {}
         self._sessions: dict[str, tuple[Principal, float]] = {}  # console sessions, by the cookie's hash
+        # Agents' MCP sign-ins (oauth.py), by the access token's hash: apart from keys', so a token never passes as a key.
+        self._grants: dict[str, tuple[Principal, float]] = {}
         self._limits: dict[str, tuple[float | None, float]] = {}  # static-key person -> (limit from their record, expiry)
 
     async def authenticate(self, headers: dict[str, str]) -> Principal:
@@ -260,7 +262,47 @@ class Authenticator:
             principal = await self._apply_user_record(principal)
             self._cache[h] = (principal, min(time.time() + 60, float(claims.get("exp", time.time() + 60))))
             return principal
-        return await self.by_key_hash(h)
+        try:
+            return await self.by_key_hash(h)
+        except AuthError as e:
+            # A key can start with "mo-mcp" too (keys are random after "mo-"), so this is said only when no key matched.
+            if token.startswith("mo-mcp") and e.message == "invalid API key":
+                raise AuthError(401, "an agent's MCP sign-in works only for MCP servers (/mcp/...); send a Merit Order key here") from None
+            raise
+
+    async def authenticate_mcp(self, headers: dict[str, str]) -> Principal:
+        """The MCP gateway: a Merit Order key as everywhere, or an agent's OAuth access token (oauth.py)."""
+        token = bearer_token(headers)
+        if token and token.startswith("mo-mcp-"):
+            principal = await self.by_access_token(token)
+            if principal:
+                return principal
+            try:
+                return await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
+            except AuthError:
+                raise AuthError(401, "this agent's sign-in isn't valid any more; sign in again (claude mcp login <server>, or /mcp "
+                                     "in Claude Code; codex mcp login <server>)") from None
+        return await self.authenticate(headers)
+
+    async def by_access_token(self, token: str) -> Principal | None:
+        """An agent's sign-in (oauth.py): it acts as its person's record says now, at most with the role they had when they
+        approved it, like a key. None if no sign-in has this token (it may be a key)."""
+        h = hash_key(token)
+        cached = self._grants.get(h)
+        if cached and cached[1] > time.time():
+            return cached[0]
+        row = await self.store.find_grant(h)
+        if not row:
+            return None
+        now = datetime.now(UTC)
+        if row.get("revoked_at") or row["expires_at"] <= now:
+            raise AuthError(401, "this agent's sign-in has ended; sign in again (claude mcp login <server>, or /mcp in Claude Code; codex mcp login <server>)")
+        if row["access_expires_at"] <= now:
+            raise AuthError(401, "the access token has expired; the agent refreshes it")
+        principal = Principal(user_id=row["user_id"], team=row["team"], role=row["role"], key_id=f"oauth:{row['id']}")
+        principal = await self._apply_user_record(principal, key_role=row["role"])
+        self._grants[h] = (principal, min(time.time() + 60, row["access_expires_at"].timestamp()))
+        return principal
 
     async def by_key_hash(self, h: str) -> Principal:
         """The principal for a Merit Order key (static or issued), by its hash: also how a console session opened with a
@@ -370,7 +412,7 @@ class Authenticator:
 
     def forget_user(self, user_id: str) -> None:
         self._limits.pop(user_id, None)
-        for cache in (self._cache, self._sessions):
+        for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.user_id == user_id:
                     cache.pop(h, None)
@@ -378,7 +420,7 @@ class Authenticator:
     def forget(self, key_id: str) -> None:
         """Drop a key from the lookup cache (after revocation) so it stops working at once on this gateway, with the
         console sessions opened with it."""
-        for cache in (self._cache, self._sessions):
+        for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.key_id == key_id:
                     cache.pop(h, None)
