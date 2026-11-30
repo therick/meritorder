@@ -808,6 +808,16 @@ class ScreeningConfig(BaseModel):
     # Risky tool calls in a model's answer (response_guard.py, decision 80): replaced with a short notice before the
     # client gets them. after_untrusted: once the session has read untrusted content; always: every one; off: never.
     tool_calls: Literal["off", "after_untrusted", "always"] = "off"
+    # Once a session has read untrusted content (a web page, a search result, a document, an untrusted MCP server's
+    # result), its requests go only to these models (globs, with !exclusions): those that resist prompt injection best.
+    # Empty: no change. When none of them can take a request, it goes where it would have, tagged `untrusted_route:
+    # unavailable` (an agent isn't stopped mid-task). A request for one named model has only that model to go to.
+    untrusted_models: list[str] = []
+
+    def screens(self) -> bool:
+        """Whether a request's new messages are read (screening.scan): for shadow mode, or a setting that needs to know
+        whether the session has read untrusted content."""
+        return self.mode == "shadow" or self.tool_calls != "off" or bool(self.untrusted_models)
 
 
 class TeamMcp(BaseModel):

@@ -189,7 +189,7 @@ def parse_tags(value: str) -> dict[str, str]:
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
                  "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "screen_redacted", "screen_blocked", "screen_response",
-                 "moderation", *worktypes.TAGS)
+                 "moderation", "untrusted_route", *worktypes.TAGS)
 
 
 # Claude Code's own labels (its LLM-gateway headers; the last two with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1, which `meritorder
@@ -1062,13 +1062,16 @@ class Gateway:
             session.flagged = None
             if (prompt_text := _recent_user_text(body, 1)).strip():
                 mod_future = asyncio.ensure_future(moderation.check(self, team, prompt_text))
+        # Screening before routing: whether the session has now read untrusted content decides where it may go.
+        screen_tags = self.screen(session, body, team.name) if team.screening.screens() or team.audit.enabled else {}
+        route_team = self.untrusted_team(team, session, principal, str(body.get("model") or ""))
         stepped = step_down(pre, principal, team, self.cfg) if stepping else None  # budget_step_down (decision 74)
         decision = self.router.decide(
             explore=explore and team.exploration.enabled,
             explore_up=headroom(pre, principal, team, self.cfg),
             level_cap=stepped[0] if stepped else None,
             requested=str(body.get("model") or ""),
-            team=team,
+            team=route_team,
             body=body,
             headers=headers,
             session=None if is_new else session,
@@ -1103,6 +1106,14 @@ class Gateway:
                                         "sends flagged requests to (moderation.safe_models) can take it", "invalid_request_error")
             decision.candidates = safe
             mod_tags = mod_tags or moderation.tag(session.flagged)
+        if team.screening.untrusted_models and session.untrusted and not principal.internal:
+            # After untrusted content, only the models that resist prompt injection best (decision 84).
+            safer = [c for c in decision.candidates if allowed_by(c.model.name, team.screening.untrusted_models)]
+            routed = "routed" if safer else "unavailable"
+            if safer:
+                decision.candidates = safer
+            screen_tags["untrusted_route"] = routed
+            self.metrics.inc("meritorder_untrusted_routes_total", {"team": team.name, "outcome": routed})
         pinned = headers.get("x-meritorder-backend")
         if pinned:
             # An eval run's key may too: a run measures each model on one route (its own provider's API).
@@ -1145,7 +1156,7 @@ class Gateway:
             within = [c for c in decision.candidates if worst(c) <= max_usd and self.output_allowance(body, c, tokens(c))[0] > 0]
             if not within and ((decision.explore and decision.explore.get("arm") != "served") or decision.escalation):
                 # Exploring or escalating must never be why a request is refused: route it as it would have gone.
-                decision = self.router.decide(str(body.get("model") or ""), team, body, headers, None if is_new else session, est,
+                decision = self.router.decide(str(body.get("model") or ""), route_team, body, headers, None if is_new else session, est,
                                               boundary and not continuing, utilization, now, queue_full, pre.get("kv"),
                                               client=wire or client_fmt, context=context, level_cap=stepped[0] if stepped else None)
                 within = [c for c in decision.candidates if worst(c) <= max_usd and self.output_allowance(body, c, tokens(c))[0] > 0]
@@ -1163,8 +1174,7 @@ class Gateway:
             tags["budget_step_down"] = str(decision.floor.level)  # this task went to cheaper models to save the budget
         tags.update(tool_tags)
         tags.update(mod_tags)
-        if team.screening.mode == "shadow" or team.screening.tool_calls != "off" or team.audit.enabled:
-            tags.update(self.screen(session, body, team.name))  # also what tool_calls: after_untrusted goes by
+        tags.update(screen_tags)
         work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
                                                   bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags))
         tags.update(work_tags)
@@ -1291,7 +1301,7 @@ class Gateway:
                         need = int(window / FIT_SHARE) + 1
                         bigger_est = est if est.tokens >= need else Estimate(text=need - est.media[0], media=est.media)
                         again = self.router.decide(
-                            requested=decision.requested, team=team, body=body, headers=headers,
+                            requested=decision.requested, team=route_team, body=body, headers=headers,
                             session=None if is_new else session, prompt_tokens=bigger_est,
                             boundary=True, utilization=utilization, now=now, queue_full=queue_full, kv=pre.get("kv"))
                         bigger = [c for c in again.candidates if roomier(c) and (max_usd is None or worst(c) <= max_usd)]
@@ -1430,6 +1440,17 @@ class Gateway:
         for kind, n in found.items():
             self.metrics.inc("meritorder_secrets_redacted_total", {"kind": kind, "team": team.name}, n)
         return out, ({"screen_redacted": "+".join(sorted(found))} if found else {})
+
+    def untrusted_team(self, team: TeamConfig, session: Session, principal: Principal, requested: str) -> TeamConfig:
+        """The team as routing sees it: once its session has read untrusted content, with only the models of
+        screening.untrusted_models that it may use (decision 84), so `auto` and tiers pick among them, mid-task too (the
+        session's model is kept only if it's one). A request for one named model, or a list none of the team's models
+        is on, leaves the team as it is."""
+        only = team.screening.untrusted_models
+        if not only or not session.untrusted or principal.internal or self.cfg.model(requested) is not None:
+            return team
+        names = [m.name for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name) and allowed_by(m.name, only)]
+        return team.model_copy(update={"allowed_models": names}) if names else team
 
     def screen(self, session: Session, body: dict, team: str) -> dict[str, str]:
         """Request screening in shadow mode (screening.py): what's new since the session's last turn, as ledger tags and

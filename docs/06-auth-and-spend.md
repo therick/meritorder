@@ -313,6 +313,28 @@ complete; text streams as it comes. Held calls are tagged `screen_blocked` (thei
 `.codex/config.toml`, `.claude/settings.json`, pi's settings or extensions, a git hook or a CI workflow is a
 `config_write`. A risky command the model hides from the rules isn't caught.
 
+### Models after untrusted content
+
+Which model reads a prompt injection matters more than any detector: on AgentDojo with no other defense, Claude 3.5
+Sonnet followed injected instructions in 1.1% of attacks and GPT-4o in 47.7% ([decision 84](09-decisions.md)). With
+`screening.untrusted_models`, once a session has read untrusted content (a web fetch or search, an untrusted MCP
+server's result, `meritorder ocr`), `auto` and tiers send its requests only to those models (globs with !exclusions,
+within the team's own `allowed_models`), mid-task too: a session on a model that isn't one moves at its next request,
+rebuilding its cache once, and stays.
+
+```yaml
+teams:
+  platform:
+    screening:
+      untrusted_models: ["claude-*"]
+```
+
+Requests sent there are tagged `untrusted_route: routed`. A request for one named model goes to it; it and a request
+none of the models can take (none at the task's level, or all out of budget or down) are tagged `untrusted_route:
+unavailable` and routed as before: this never stops an agent. `meritorder_untrusted_routes_total` counts both by team,
+and Reports → Security shows them. It doesn't need shadow mode: the session's mark is recorded either way
+(`screen_untrusted`). Pair it with `tool_calls: after_untrusted` to hold back the risky calls an injection would make.
+
 ### Secrets
 
 Keys and passwords end up in conversations: a `.env` an agent read, a connection string pasted into a prompt, a token in

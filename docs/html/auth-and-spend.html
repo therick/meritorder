@@ -627,6 +627,23 @@ complete; text streams as it comes. Held calls are tagged <code>screen_blocked</
 <code>*** Add File:</code>, <code>*** Update File:</code> and <code>*** Move to:</code> lines), as a tool and as a shell command, so a patch to
 <code>.codex/config.toml</code>, <code>.claude/settings.json</code>, pi's settings or extensions, a git hook or a CI workflow is a
 <code>config_write</code>. A risky command the model hides from the rules isn't caught.</p>
+<h3 id="models-after-untrusted-content">Models after untrusted content</h3>
+<p>Which model reads a prompt injection matters more than any detector: on AgentDojo with no other defense, Claude 3.5
+Sonnet followed injected instructions in 1.1% of attacks and GPT-4o in 47.7% (<a href="decisions.html">decision 84</a>). With
+<code>screening.untrusted_models</code>, once a session has read untrusted content (a web fetch or search, an untrusted MCP
+server's result, <code>meritorder ocr</code>), <code>auto</code> and tiers send its requests only to those models (globs with !exclusions,
+within the team's own <code>allowed_models</code>), mid-task too: a session on a model that isn't one moves at its next request,
+rebuilding its cache once, and stays.</p>
+<pre><code class="language-yaml">teams:
+  platform:
+    screening:
+      untrusted_models: [&quot;claude-*&quot;]
+</code></pre>
+<p>Requests sent there are tagged <code>untrusted_route: routed</code>. A request for one named model goes to it; it and a request
+none of the models can take (none at the task's level, or all out of budget or down) are tagged <code>untrusted_route:
+unavailable</code> and routed as before: this never stops an agent. <code>meritorder_untrusted_routes_total</code> counts both by team,
+and Reports → Security shows them. It doesn't need shadow mode: the session's mark is recorded either way
+(<code>screen_untrusted</code>). Pair it with <code>tool_calls: after_untrusted</code> to hold back the risky calls an injection would make.</p>
 <h3 id="secrets">Secrets</h3>
 <p>Keys and passwords end up in conversations: a <code>.env</code> an agent read, a connection string pasted into a prompt, a token in
 a command's output. Per team, <code>screening.secrets</code> decides what reaches the provider (<a href="decisions.html">decision 79</a>):</p>

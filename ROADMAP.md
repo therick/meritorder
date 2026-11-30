@@ -95,8 +95,8 @@ you send it real traffic.
 Every layer is opt-in per team and starts in shadow mode: it reports what it would do before it acts. Built so far
 (decision 71, team `screening.mode: shadow`): hidden Unicode, provider-prefixed keys in prompts and tool calls, risky
 tool calls (download piped to a shell, uploads, DNS exfiltration, credential reads, config writes), image links with
-data, and untrusted content (web fetches) marking a session, all recorded as tags and metrics. Next: blocking where
-shadow mode shows few false alarms, then the rest of this list.
+data, and untrusted content (web fetches) marking a session, all recorded as tags and metrics. Each layer below is
+built; what's left is running them on real traffic, and the next steps noted in each.
 
 The MCP gateway (decision 75) applies the same rules to tool traffic: tool definitions pinned, with changes held for
 an admin; keys in tool arguments and results recorded or blocked; per-team tool allow-lists. Next there: OAuth sign-in
@@ -106,14 +106,13 @@ and limits per tool.
 1. **Secret scanning on prompts.** Built (decision 79, `screening.secrets`): keys, tokens, private keys, database
    passwords and random-looking assigned values redacted with stable markers, or new ones blocked, per team. Next:
    responses, as they stream.
-2. **Input normalization.** Built (decision 81): base64 and hex decoded and read with the same rules, decode-and-run
-   commands, mixed-script words; then percent-encoding and `\x`/`\u`/octal escapes. Next, if numbers show a need: ROT13,
-gzip, nested encodings. Base64 and hex decoded; invisible Unicode (tag characters, zero-width, bidi overrides)
-   and mixed-script lookalikes flagged. Its results feed the other checks.
-3. **Prompt-injection signals in agent sessions.** Blocking built (decision 80, `screening.tool_calls`): risky tool
-   calls in answers are held back, always or after untrusted content. Next: hosted detectors on untrusted results. Risky tool calls (sending data to a URL taken from untrusted
-   content, `curl | sh`, reading credential files) that follow untrusted content such as a web fetch are flagged or
-   blocked. Optional hosted injection detectors run only on untrusted tool results.
+2. **Input normalization.** Built (decision 81): base64, hex, percent-encoding and `\x`/`\u`/octal escapes decoded and
+   read with the same rules; decode-and-run commands; invisible Unicode and mixed-script lookalikes flagged. Next, if
+   numbers show a need: ROT13, gzip, nested encodings.
+3. **Prompt-injection signals in agent sessions.** Built: risky tool calls in answers held back, always or after
+   untrusted content (decision 80, `screening.tool_calls`), and sessions that read untrusted content routed to the
+   models that resist injection best (decision 84, `screening.untrusted_models`). Not planned: hosted detectors in
+   the request path (decision 71: they catch little outside their benchmark); the audit (5) is where one would go.
 4. **Parallel moderation.** Built (decision 82, `moderation.mode`: shadow, route, refuse). OpenAI's moderation endpoint is called at the same time as the model, so it adds next
    to no latency. A flagged request goes only to models with strong safety training instead of being refused, or is
    refused if the team chooses.

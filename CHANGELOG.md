@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Models after untrusted content, per team (`screening.untrusted_models`): once a session has read a web page, a search
+  result or a document, `auto` and tiers send it only to the listed models (those that resist prompt injection best),
+  mid-task too. Never refuses: what they can't take goes where it would have, tagged. Tag `untrusted_route`; Reports →
+  Security shows it (decision 84). Screening now runs before routing.
 - Work types per team (`teams[].classification.types`, Config → Teams → Work types): a team's own kinds of work, tried
   before the shared ones; one named like a shared type replaces it for that team. Labels and the embedding classifier
   use the team's list (decision 78).

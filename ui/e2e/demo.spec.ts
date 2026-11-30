@@ -179,5 +179,6 @@ test("Reports → Security shows findings, redactions and the audit", async ({ p
   await page.goto("./#reports/security");
   await expect(page.getByText("What screening found")).toBeVisible();
   await expect(page.getByRole("row", { name: /^platform\s+[\d,]+\s+\d+ \(/ })).toBeVisible();
-  await expect(page.getByRole("row", { name: /^support-bots\s+off\s+off\s+off\s+route\s+off$/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /^support-bots\s+off\s+off\s+off\s+any model\s+route\s+off$/ })).toBeVisible();
+  await expect(page.getByText(/after untrusted content: sent to the safer models/)).toBeVisible();
 });

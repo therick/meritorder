@@ -35,11 +35,13 @@ export function Security({ api, range }: { api: Api; range: Range }) {
               </Panel>
             </Grid.Col>
             <Grid.Col span={{ base: 12, md: 6 }}>
-              <Panel title="Secrets redacted, calls held back, moderation">
+              <Panel title="Secrets redacted, calls held back, moderation, routing">
                 <Stack gap="sm">
                   <Kinds items={r.redacted} empty="No secrets redacted." />
                   <Kinds items={Object.fromEntries(Object.entries(r.blocked).map(([k, v]) => [`held: ${k}`, v]))} empty="No tool calls held back." />
                   <Kinds items={Object.fromEntries(Object.entries(r.moderation).map(([k, v]) => [`flagged: ${k}`, v]))} empty="Nothing flagged by moderation." />
+                  <Kinds items={Object.fromEntries(Object.entries(r.untrusted_route ?? {}).map(([k, v]) => [`after untrusted content: ${k === "routed" ? "sent to the safer models" : "no safer model could take it"}`, v]))}
+                    empty="No requests sent to safer models after untrusted content." />
                 </Stack>
               </Panel>
             </Grid.Col>
@@ -71,11 +73,11 @@ export function Security({ api, range }: { api: Api; range: Range }) {
             <Table.ScrollContainer minWidth={640}>
               <Table>
                 <Table.Thead><Table.Tr><Table.Th>Team</Table.Th><Table.Th>Screening</Table.Th><Table.Th>Secrets</Table.Th><Table.Th>Tool calls</Table.Th>
-                  <Table.Th>Moderation</Table.Th><Table.Th>Audit</Table.Th></Table.Tr></Table.Thead>
+                  <Table.Th>After untrusted content</Table.Th><Table.Th>Moderation</Table.Th><Table.Th>Audit</Table.Th></Table.Tr></Table.Thead>
                 <Table.Tbody>
                   {Object.entries(r.settings).map(([name, s]) => (
                     <Table.Tr key={name}><Table.Td>{name}</Table.Td><Table.Td>{s.screening}</Table.Td><Table.Td>{s.secrets}</Table.Td>
-                      <Table.Td>{s.tool_calls}</Table.Td><Table.Td>{s.moderation}</Table.Td><Table.Td>{s.audit ? "on" : "off"}</Table.Td></Table.Tr>
+                      <Table.Td>{s.tool_calls}</Table.Td><Table.Td>{s.untrusted_models?.length ? s.untrusted_models.join(", ") : "any model"}</Table.Td><Table.Td>{s.moderation}</Table.Td><Table.Td>{s.audit ? "on" : "off"}</Table.Td></Table.Tr>
                   ))}
                 </Table.Tbody>
               </Table>

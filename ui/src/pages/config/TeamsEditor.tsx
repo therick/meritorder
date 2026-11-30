@@ -90,6 +90,8 @@ function ScreeningSection({ team, set }: { team: Doc; set: (path: (string | numb
           data={[{ value: "off", label: "Off: let them through" }, { value: "after_untrusted", label: "Hold back after untrusted content" },
             { value: "always", label: "Always hold back" }]}
           onChange={(v) => set(["screening", "tool_calls"], v === "off" ? undefined : v)} />
+        <TagsInput {...lbl("Models after untrusted content", SH.untrusted_models)} description='Globs, e.g. "claude-*". Blank: no change.'
+          value={sc.untrusted_models ?? []} onChange={(v) => set(["screening", "untrusted_models"], v.length ? v : undefined)} clearable />
       </SimpleGrid>
       <SimpleGrid cols={2}>
         <Select {...lbl("Moderation", SH.moderation)} allowDeselect={false} value={team.moderation?.mode ?? "off"}
