@@ -2249,7 +2249,9 @@ worth it once teams need servers that act as each person and `forward` isn't eno
 gateway: running other people's code next to the gateway's credentials. A detector on tool results: as for request
 screening (decision 71), the fixed rules can be measured first.
 
-**Revisit if:** teams want one MCP endpoint for all their tools, servers that need per-person OAuth, or a limit per tool.
+**Revisit if:** teams want one MCP endpoint for all their tools, or servers that need per-person OAuth. (Limits on
+particular tools were added on 30 Nov 2026: `mcp.tool_limits`, each person's calls of a server/tool glob a minute, an
+hour or a day, counted in Redis like `calls_per_minute`.)
 
 ## 76. What agents bring, limited in their model requests
 

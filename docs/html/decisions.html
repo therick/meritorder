@@ -2474,7 +2474,9 @@ registration MCP clients expect. Brokering each person's OAuth tokens to servers
 worth it once teams need servers that act as each person and <code>forward</code> isn't enough. Running stdio servers in the
 gateway: running other people's code next to the gateway's credentials. A detector on tool results: as for request
 screening (decision 71), the fixed rules can be measured first.</p>
-<p><strong>Revisit if:</strong> teams want one MCP endpoint for all their tools, servers that need per-person OAuth, or a limit per tool.</p>
+<p><strong>Revisit if:</strong> teams want one MCP endpoint for all their tools, or servers that need per-person OAuth. (Limits on
+particular tools were added on 30 Nov 2026: <code>mcp.tool_limits</code>, each person's calls of a server/tool glob a minute, an
+hour or a day, counted in Redis like <code>calls_per_minute</code>.)</p>
 <h2 id="76-what-agents-bring-limited-in-their-model-requests">76. What agents bring, limited in their model requests</h2>
 <p><strong>Why:</strong> The MCP gateway (decision 75) covers servers registered with it, but agents also load MCP servers and skills
 from the person's machine, and teams asked to turn those off from Merit Order. The gateway never sees those servers'

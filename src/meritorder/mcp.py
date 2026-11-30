@@ -23,6 +23,7 @@ person who opened it, so no one else can use it.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import logging
@@ -139,6 +140,9 @@ def _error(status: int, message: str, headers: dict | None = None) -> JSONRespon
                         status_code=status, headers=headers)
 
 
+PER_SECONDS = {"minute": 60, "hour": 3600, "day": 86400}  # teams[].mcp.tool_limits windows
+
+
 @dataclass
 class Call:
     """A tool call on its way: logged once its answer comes back (or doesn't)."""
@@ -228,6 +232,12 @@ class McpGateway:
             n = await self.gw.state.rate_hit(f"mcp:{p.user_id}", 60)
             if n > limit:
                 return "rate_limited", f"{p.user_id} is limited to {limit} tool calls a minute; wait a minute and try again"
+        for lim in team.mcp.tool_limits:
+            if fnmatch.fnmatchcase(f"{srv.name}/{tool}", lim.tools):
+                n = await self.gw.state.rate_hit(f"mcp-tool:{p.user_id}:{lim.tools}", PER_SECONDS[lim.per])
+                if n > lim.calls:
+                    return "rate_limited", (f"{p.user_id} is limited to {lim.calls} call{'s' if lim.calls != 1 else ''} of {lim.tools} "
+                                            f"a{'n' if lim.per == 'hour' else ''} {lim.per} (team '{p.team}'); try again later")
         args = params.get("arguments")
         text = _strings(args)
         for kind in hidden_kinds(text):

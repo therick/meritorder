@@ -1,6 +1,6 @@
 import { Icon } from "../../components/icons";
 import { Status, StatusBadge } from "../../components/common";
-import { Accordion, ActionIcon, Alert, Badge, Button, Divider, Drawer, Group, MultiSelect, Select, SimpleGrid, Stack, Switch, Table, TagsInput, Text, TextInput } from "@mantine/core";
+import { Accordion, ActionIcon, Alert, Autocomplete, Badge, Button, Divider, Drawer, Group, MultiSelect, NumberInput, Select, SimpleGrid, Stack, Switch, Table, TagsInput, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 import type { AgentToolSeen, CompressorStatus, Doc, StoredKey, StoredSize, WorkTypeDef } from "../../api";
 import { bytes, num, storedLine, usd } from "../../api";
@@ -15,6 +15,34 @@ type Props = { draft: Doc; setDraft: (d: Doc) => void; modelNames: string[]; bac
 
 const globs = (v: string[]) => (v.length ? v : undefined);
 const ALL = (v: unknown) => !Array.isArray(v) || (v.length === 1 && v[0] === "*");
+
+type ToolLimit = { tools: string; calls: number | null; per?: "minute" | "hour" | "day" };
+
+/** Limits on particular tools through the MCP gateway (mcp.tool_limits): each person's calls, per rule. */
+function ToolLimits({ limits, tools, set }: { limits: ToolLimit[]; tools: string[]; set: (v: ToolLimit[]) => void }) {
+  const change = (i: number, k: keyof ToolLimit, v: unknown) => set(limits.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  return (
+    <Stack gap={6}>
+      <Group justify="space-between">
+        <Text size="sm" fw={600}>Limits on particular tools</Text>
+        <Button size="xs" variant="default" onClick={() => set([...limits, { tools: "", calls: null, per: "hour" }])}>Add a limit</Button>
+      </Group>
+      <Text size="xs" c="dimmed">{AH.tool_limits}</Text>
+      {limits.map((l, i) => (
+        <Group key={i} gap="xs" align="flex-start" wrap="nowrap">
+          <Autocomplete aria-label="Tools (server/tool glob)" placeholder="github/create_*" value={l.tools} data={tools} style={{ flex: 2 }}
+            onChange={(v) => change(i, "tools", v)} error={!l.tools ? "Required" : undefined} />
+          <NumberInput aria-label="Calls" placeholder="calls" value={l.calls ?? ""} min={1} style={{ flex: 1 }}
+            onChange={(v) => change(i, "calls", typeof v === "number" ? v : null)} error={!l.calls ? "Required" : undefined} />
+          <Select aria-label="Per" allowDeselect={false} value={l.per ?? "hour"} style={{ flex: 1 }}
+            data={[{ value: "minute", label: "a minute" }, { value: "hour", label: "an hour" }, { value: "day", label: "a day" }]}
+            onChange={(v) => change(i, "per", v)} />
+          <ActionIcon variant="subtle" color="red" mt={6} aria-label={`Remove the limit on ${l.tools}`} onClick={() => set(limits.filter((_, j) => j !== i))}>×</ActionIcon>
+        </Group>
+      ))}
+    </Stack>
+  );
+}
 
 /** What a team may use through the MCP gateway (mcp), and of what its agents bring (agent_tools). ``seen``: what this
  * team's agents have offered (Tools page inventory), as suggestions. */
@@ -41,6 +69,7 @@ function ToolsSection({ team, set, mcpServers, seen }: { team: Doc; set: (path: 
               data={[{ value: "off", label: "Off" }, { value: "shadow", label: "Shadow: count them" }, { value: "block", label: "Block: refuse calls, remove from results" }]}
               onChange={(v) => set(["mcp", "secrets"], v === "shadow" ? undefined : v)} />
           </SimpleGrid>
+          <ToolLimits limits={m.tool_limits ?? []} tools={serverTools} set={(v) => set(["mcp", "tool_limits"], v.length ? v : undefined)} />
           {onlyExclusions(m.servers) && <Alert color="red" icon={<Icon name="bad" size={16} />}>Servers has only exclusions, so this team can't use any. Add "*".</Alert>}
           {onlyExclusions(m.tools) && <Alert color="red" icon={<Icon name="bad" size={16} />}>Tools has only exclusions, so this team can't call any. Add "*".</Alert>}
         </>

@@ -297,6 +297,7 @@ export const AGENT = {
   servers: "Which registered MCP servers this team may connect to: globs with `!exclusions`, e.g. `*`, `!github`. Others answer 404 and aren't listed for them.",
   tools: "Which of those servers' tools it may see and call, as `server/tool` globs, e.g. `*`, `!github/delete_*`. Others are left out of the tool list and calls to them are refused.",
   calls_per_minute: "Each person's tool calls per minute, across servers. Over it, calls get an error result. Blank: no limit.",
+  tool_limits: "How often each person may call particular tools: a server/tool glob (e.g. github/create_*), a number of calls, and a minute, an hour or a day. A call matching several limits counts against each; over one, it gets an error result and never reaches the server.",
   secrets: "Keys in tool arguments and results (the same patterns as request screening). Shadow: counted on the Tools page. Block: a call whose arguments hold one is refused, and one in a result is replaced with a marker. Off: not looked for.",
   mode: "Off: not looked at. Shadow: the Tools page lists what agents offer, and requests are tagged with what would be left out; nothing changes. Enforce: what isn't allowed is left out of each request before it's sent, the same way every turn, so prompt caches still hit.",
   mcp_servers: "MCP servers by the name the agent gives them (their tools are named `mcp__<server>__<tool>` in Claude Code and Codex): globs with `!exclusions`, any case. pi has no MCP of its own.",

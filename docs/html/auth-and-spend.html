@@ -767,6 +767,8 @@ teams:
       servers: [&quot;*&quot;, &quot;!github&quot;]        # which servers the team may use
       tools: [&quot;*&quot;, &quot;!linear/delete_*&quot;] # which tools, as server/tool globs
       calls_per_minute: 120            # each person's tool calls, across servers
+      tool_limits:                     # each person's calls of particular tools (a call counts against each limit it matches)
+        - {tools: &quot;linear/create_*&quot;, calls: 20, per: hour}   # per: minute, hour (default) or day
       secrets: block                   # keys in tool arguments and results: off, shadow (default) or block
 </code></pre>
 <p><strong>Connecting an agent.</strong> The console's Tools page shows each server's command. Claude Code:</p>
@@ -830,7 +832,7 @@ every team on the Tools page; team leads see their own team's calls. <code>merit
 stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, except tool
 lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.</p>
 <p><strong>Not yet.</strong> OAuth sign-in for agents (they send a key, as for models), the gateway signing in to servers with each
-person's OAuth tokens, one endpoint that joins several servers' tools, and a per-tool limit.</p>
+person's OAuth tokens, and one endpoint that joins several servers' tools.</p>
 <p>Servers are registered on the console's Configuration page (MCP tab), and each team's access is set in its settings
 (Teams tab, "MCP servers through the gateway"). Both are saved to the configuration and applied within seconds.</p>
 <h2 id="what-agents-bring-their-own-mcp-servers-tools-and-skills">What agents bring: their own MCP servers, tools and skills</h2>
