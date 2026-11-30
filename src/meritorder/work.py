@@ -263,6 +263,10 @@ class WorkClassifier:
     def cfg(self) -> Config:
         return self.gw.cfg
 
+    def types(self, team: TeamConfig) -> list[WorkType]:
+        """The team's work types: its own (teams[].classification.types) first, then the shared ones."""
+        return team.classification.types_with(self.cfg.classification.types)
+
     def model_for(self, team: TeamConfig) -> str:
         return team.classification.embedding_model or self.cfg.classification.embedding_model
 
@@ -290,7 +294,7 @@ class WorkClassifier:
     def _begin(self, session, body: dict, headers: dict[str, str], team: TeamConfig, mode: str) -> tuple[dict[str, str], Pending | None]:
         c = self.cfg.classification
         text = prompt_text(body, c.read_chars)
-        rules, why = by_rules(c.types, text, headers)
+        rules, why = by_rules(self.types(team), text, headers)
         session.work = {"task": secrets.token_hex(6), "type": rules, "by": "rules", "did": []}
         self.gw.metrics.inc("meritorder_work_tasks_total", {"team": team.name, "work": rules, "by": f"rules:{why}"})
         pending = Pending(team.name, session.work["task"], rules)
@@ -366,7 +370,7 @@ class WorkClassifier:
     async def prototypes(self, team: TeamConfig, model: str) -> Prototypes | None:
         """The model's embeddings of the types' descriptions and examples: embedded once (one request), kept until the
         types change. While they're being embedded, a request waits for the same embedding."""
-        types = self.cfg.classification.types
+        types = self.types(team)
         key = f"{model}|{types_key(types)}"
         if (p := self.protos.get(key)) is not None:
             return p
@@ -395,7 +399,10 @@ class WorkClassifier:
         for owner, v in zip(owners, vecs):
             examples[owner].append(unit(v))
         p = Prototypes(model, key, examples)
-        self.protos = {k: v for k, v in self.protos.items() if v.model != model or k == key}  # the model's older examples go
+        # Type sets no team classifies with any more go (a team's own types make one set per team that has them).
+        live = {f"{self.model_for(t)}|{types_key(self.types(t))}" for t in self.cfg.teams}
+        live.add(f"{self.cfg.classification.embedding_model}|{types_key(self.cfg.classification.types)}")  # a team not listed
+        self.protos = {k: v for k, v in self.protos.items() if k in live or k == key}
         self.protos[key] = p
         return p
 
@@ -437,7 +444,7 @@ class WorkClassifier:
         if await gw.spend("user", user) >= s.max_usd_month:
             gw.metrics.inc("meritorder_work_labels_total", {"outcome": "capped"})
             return
-        types = self.cfg.classification.types
+        types = self.types(team)
         auto = s.model in ("auto", self.cfg.routing.auto_model)
         body = {"model": self.cfg.routing.auto_model if auto else s.model, "max_tokens": 200,
                 "messages": [{"role": "system", "content": label_prompt(types)},

@@ -979,6 +979,22 @@ class TeamClassification(BaseModel):
     mode: Literal["off", "rules", "embeddings"] = "rules"
     embedding_model: str | None = None  # unset: classification.embedding_model
     labels: WorkLabelsConfig = WorkLabelsConfig()
+    # This team's own work types, tried before the shared ones (classification.types). One named like a shared type
+    # replaces it for this team (its own words, examples or description); reports group every team's tasks by name, so a
+    # name should mean the same work everywhere.
+    types: list[WorkType] = []
+
+    @field_validator("types")
+    @classmethod
+    def _unique(cls, v: list[WorkType]) -> list[WorkType]:
+        return ClassificationConfig._unique(v)
+
+    def types_with(self, shared: list[WorkType]) -> list[WorkType]:
+        """The types this team's tasks are classified with: its own first, then the shared ones it doesn't replace."""
+        if not self.types:
+            return shared
+        own = {t.name for t in self.types}
+        return [*self.types, *(t for t in shared if t.name not in own)]
 
 
 class ModerationConfig(BaseModel):

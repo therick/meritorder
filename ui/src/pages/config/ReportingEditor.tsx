@@ -84,7 +84,7 @@ function Status({ api }: { api: Api }) {
 }
 
 /** One work type's fields. */
-function TypeFields({ t, set }: { t: WorkTypeDef; set: (k: keyof WorkTypeDef, v: unknown) => void }) {
+export function TypeFields({ t, set }: { t: WorkTypeDef; set: (k: keyof WorkTypeDef, v: unknown) => void }) {
   return (
     <Stack gap="xs">
       <SimpleGrid cols={{ base: 1, sm: 2 }}>
@@ -121,7 +121,7 @@ function WorkTypes({ draft, setDraft, api }: { draft: Doc; setDraft: (d: Doc) =>
   return (
     <Paper>
       <Title order={4} fz="sm" mb={4}>Work types</Title>
-      <Text size="xs" c="dimmed" mb="sm">{rich(WH.section)} Each team picks its classifier (Teams tab).</Text>
+      <Text size="xs" c="dimmed" mb="sm">{rich(WH.section)} Each team picks its classifier, and can add types of its own (Teams tab).</Text>
       <SimpleGrid cols={{ base: 1, sm: 3 }} mb="md">
         <Txt label="Embedding model" value={c.embedding_model} onChange={(v) => set(["embedding_model"], v || undefined)} placeholder="potion-base-32m" mono help={WH.org_model} />
         <Num label="Lowest score that counts (−1 to 1)" value={c.min_score} onChange={(v) => set(["min_score"], v)} min={-1} max={1} step={0.05} placeholder="0.2" help={WH.min_score} />

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Work types per team (`teams[].classification.types`, Config → Teams → Work types): a team's own kinds of work, tried
+  before the shared ones; one named like a shared type replaces it for that team. Labels and the embedding classifier
+  use the team's list (decision 78).
 - The Work report reads ClickHouse when it's set up (`reporting.clickhouse`), like other tag breakdowns: tasks are
   grouped there instead of in Postgres, with the same answers (compared against Postgres in CI). Labels stay in Postgres.
 - Compose: Postgres, Redis, ClickHouse and Caddy restart with Docker (`restart: unless-stopped`), so the stack comes back
