@@ -315,6 +315,7 @@ export const WORK = {
   labels_level: "The level auto routes the labeling at (1–5). Default 3: an ordinary model is enough to name a work type.",
   max_usd_month: "The most labeling may spend a month, in USD. Required to turn labels on. Each label is a short request (about 1,000 tokens in, 20 out): with a cheap model, a few hundred labels cost cents.",
   types: "Each type's name in reports, what it means (the labeling model reads it), its wording rules (regular expressions, case-insensitive; the first type that matches wins, so put narrower kinds first), the Claude Code subagent types and slash commands that are it, and example prompts for the embedding classifier.",
+  team_types: "Kinds of work only this team does (a `migration`, a `runbook`...), tried before the shared types on the Reporting tab, with the same fields. One named like a shared type replaces it for this team, with this team's own wording or examples. Reports group every team's tasks by name, so a name should mean the same work everywhere.",
   org_model: "The embedding classifier's model for teams that don't name one. Default potion-base-32m (the local embedder).",
   min_score: "A best match under this similarity (−1 to 1) leaves the task to the rules. Default 0.2: on potion-base-32M, a greeting or `ok continue` scores under it, most real prompts over it.",
   wait_ms: "How long a task's first answer waits for its embedding before the task keeps the rules' label. The embedding runs while the model answers, so this rarely matters. Default 300.",

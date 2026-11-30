@@ -608,6 +608,15 @@ def build_router(gateway) -> APIRouter:
         e = _parse_day(end, datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
         if e <= s:
             raise HTTPException(400, "end must be after start")
+        def work_types(scope: str | None) -> list[dict]:
+            """The types the report's teams classify with: the team's own and the shared ones, or every team's."""
+            shared = gateway.cfg.classification.types
+            teams = [gateway.cfg.team(scope)] if scope else gateway.cfg.teams
+            out: dict[str, dict] = {}
+            for t in [*(x for team in teams for x in team.classification.types_with(shared)), *([] if scope else shared)]:
+                out.setdefault(t.name, {"name": t.name, "description": t.description})
+            return list(out.values())
+
         effort = gateway.cfg.classification.effort
         rows = await gateway.store.work_tasks(s, e, effort.medium_requests, effort.hard_requests, scope)
         labels = await gateway.store.work_labels(s, e, scope)
@@ -617,7 +626,7 @@ def build_router(gateway) -> APIRouter:
             if scope is None or t.name == scope:
                 modes[t.classification.mode] = modes.get(t.classification.mode, 0) + 1
         return {"start": s.isoformat(), "end": e.isoformat(), "team": scope, **rep,
-                "work_types": [{"name": t.name, "description": t.description} for t in gateway.cfg.classification.types],
+                "work_types": work_types(scope),
                 "modes": modes, "answered_by": answered_by()}
 
     @router.get("/security")

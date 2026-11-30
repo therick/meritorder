@@ -900,7 +900,18 @@ teams:
     classification:
       mode: embeddings                 # rules (the default), embeddings, or off
       labels: {enabled: true, sample_rate: 0.02, max_usd_month: 10}
+      types:                           # this team's own, tried before the shared ones
+        - name: runbook
+          description: "Writing or following an operations runbook"
+          words: ['\brunbook']
+          examples: ["write the runbook for failing over the database"]
 ```
+
+**A team's own types** (`teams[].classification.types`, Config → Teams → Work types): kinds of work only that team does,
+tried before the shared list, with the same fields. One named like a shared type replaces it for that team (its own
+wording or examples for `tests`, say). The labeling model is offered the team's list, and the embedding classifier embeds
+each team's set of examples once (a team without its own types shares the organization's). Reports group every team's
+tasks by name, so a name should mean the same work everywhere.
 
 **Each team's classifier** (Config → Teams → Work types):
 

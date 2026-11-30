@@ -275,6 +275,74 @@ async def test_labels_measure_agreement_and_teach_the_embeddings(tmp_path, bag_o
     await gw.drain()
 
 
+
+MIGRATION = {"name": "migration", "description": "Database schema migrations", "words": [r"\bmigrat"],
+             "examples": ["add a column to the orders table with a migration", "write a migration to rename the users table column",
+                          "the migration for the invoices table fails", "squash the old schema migrations"]}
+
+
+def test_team_types_come_first_and_replace_shared_ones():
+    team = TeamClassification(types=[MIGRATION, {"name": "tests", "description": "Our own kind of tests", "words": [r"\bspecs?\b"]}])
+    merged = team.types_with(TYPES)
+    assert [t.name for t in merged][:2] == ["migration", "tests"] and [t.name for t in merged].count("tests") == 1
+    assert len(merged) == len(TYPES) + 1
+    assert work.by_rules(merged, "write a migration to add the orders column", {})[0] == "migration"
+    assert work.by_rules(merged, "update the specs for login", {})[0] == "tests"
+    assert work.by_rules(merged, "write unit tests for the parser", {})[0] != "tests"  # this team's tests type has its own wording
+    assert TeamClassification().types_with(TYPES) is TYPES
+    with pytest.raises(ValueError, match="more than once"):
+        TeamClassification(types=[MIGRATION, MIGRATION])
+
+
+async def test_a_teams_own_types_label_its_tasks_only(tmp_path, bag_of_words, monkeypatch):
+    cfg = make_cfg(tmp_path, mode="embeddings", embedding_model="embed-small", types=[MIGRATION],
+                   labels={"enabled": True, "sample_rate": 1.0, "max_usd_month": 5, "model": "small"})
+    cfg.classification.wait_ms = 2000
+    prompts = []
+    real = MockBackend._reply
+
+    def reply(self, body):
+        system = " ".join(str(m.get("content")) for m in body.get("messages") or [] if m.get("role") == "system")
+        if "You label requests" in system:
+            prompts.append(system)
+            return '{"work": "migration", "level": 3}', None
+        return real(self, body)
+
+    monkeypatch.setattr(MockBackend, "_reply", reply)
+    gw, c = await gateway_with(cfg)
+    async with c:
+        assert (await c.post("/v1/messages", json=anthropic("add a column to the invoices table with a migration"), headers=auth())).status_code == 200
+        await gw.drain()
+        await gw.drain()
+        rep = (await c.get("/v1/reports/work", headers=auth(LEAD_KEY))).json()
+    row = [r for r in await ledger(gw) if r["user_id"] == "alice"][-1]
+    assert row["tags"]["work"] == "migration"
+    assert prompts and "migration" in prompts[0]  # the labeling model is offered the team's own types
+    assert (await gw.store.work_labels(*window()))[0]["label"] == "migration"
+    assert rep["work_types"][0]["name"] == "migration"
+    # The examples embedded were the team's set: its own type's, then the shared ones.
+    assert bag_of_words[0] == sum(1 + len(t.examples) for t in cfg.team("default").classification.types_with(cfg.classification.types))
+    await gw.drain()
+
+
+async def test_teams_with_different_types_keep_their_examples(tmp_path, bag_of_words):
+    """Two teams on one embedding model with different type sets: each set is embedded once, and neither pushes the
+    other's out (the cache drops only sets no team uses)."""
+    raw = copy.deepcopy(TEST_CONFIG)
+    raw["teams"]["default"]["classification"] = {"mode": "embeddings", "embedding_model": "embed-small", "types": [MIGRATION]}
+    raw["teams"]["ops"] = {"classification": {"mode": "embeddings", "embedding_model": "embed-small"}}
+    path = tmp_path / "meritorder.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    cfg = load_config(path)
+    gw, c = await gateway_with(cfg)
+    async with c:
+        wc = gw.work
+        for _ in range(3):
+            for team in ("default", "ops"):
+                assert await wc.prototypes(cfg.team(team), "embed-small") is not None
+    assert len(bag_of_words) == 2 and len(wc.protos) == 2
+    await gw.drain()
+
 def window():
     from datetime import UTC, datetime, timedelta
 

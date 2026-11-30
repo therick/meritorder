@@ -1,10 +1,11 @@
 import { Icon } from "../../components/icons";
 import { Status, StatusBadge } from "../../components/common";
-import { Alert, Badge, Button, Divider, Drawer, Group, MultiSelect, Select, SimpleGrid, Stack, Switch, Table, TagsInput, Text, TextInput } from "@mantine/core";
+import { Accordion, ActionIcon, Alert, Badge, Button, Divider, Drawer, Group, MultiSelect, Select, SimpleGrid, Stack, Switch, Table, TagsInput, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
-import type { AgentToolSeen, CompressorStatus, Doc, StoredKey, StoredSize } from "../../api";
+import type { AgentToolSeen, CompressorStatus, Doc, StoredKey, StoredSize, WorkTypeDef } from "../../api";
 import { bytes, num, storedLine, usd } from "../../api";
-import { EnvName, MODEL_CHOICES, Num, SectionTitle, Txt, isEnvRef, lbl, setIn } from "./fields";
+import { TypeFields } from "./ReportingEditor";
+import { EnvName, MODEL_CHOICES, Num, SectionTitle, Txt, isEnvRef, lbl, rich, setIn } from "./fields";
 import { AGENT as AH, ROUTING as RH, SCREENING as SH, SECTION, TEAM as H, WORK as WH } from "./help";
 
 /** What each team keeps in the Responses API's stored mode (GET /v1/console/teams): sizes, never content. */
@@ -116,6 +117,36 @@ function ScreeningSection({ team, set }: { team: Doc; set: (path: (string | numb
   );
 }
 
+/** The team's own work types (classification.types), tried before the shared ones (Reporting tab). */
+function TeamTypes({ types, set }: { types: WorkTypeDef[]; set: (v: WorkTypeDef[]) => void }) {
+  const names = types.map((t) => t.name);
+  const dup = names.filter((n, i) => n && names.indexOf(n) !== i);
+  return (
+    <Stack gap="xs">
+      <Group justify="space-between">
+        <Text size="sm" fw={600}>This team's own types {types.length ? `(${types.length})` : ""}</Text>
+        <Button size="xs" variant="default"
+          onClick={() => set([...types, { name: "", description: "", words: [], agent_types: [], commands: [], examples: [] }])}>Add a type</Button>
+      </Group>
+      <Text size="xs" c="dimmed">{rich(WH.team_types)}</Text>
+      {dup.length > 0 && <Alert color="red" icon={<Icon name="bad" size={16} />}>More than one type is named {[...new Set(dup)].join(", ")}.</Alert>}
+      {types.length > 0 && (
+        <Accordion variant="separated" multiple>
+          {types.map((t, i) => (
+            <Accordion.Item key={i} value={String(i)}>
+              <Group gap={4} wrap="nowrap">
+                <Accordion.Control><Text size="sm" fw={600} span>{t.name || "(unnamed)"}</Text> <Text size="xs" c="dimmed" span>{t.description}</Text></Accordion.Control>
+                <ActionIcon variant="subtle" color="red" aria-label={`Remove ${t.name}`} onClick={() => set(types.filter((_, j) => j !== i))}>×</ActionIcon>
+              </Group>
+              <Accordion.Panel><TypeFields t={t} set={(k, v) => set(types.map((x, j) => (j === i ? { ...x, [k]: v } : x)))} /></Accordion.Panel>
+            </Accordion.Item>
+          ))}
+        </Accordion>
+      )}
+    </Stack>
+  );
+}
+
 /** Which classifier labels the team's tasks with a work type, and the labeling model's sample (decision 78). */
 function WorkSection({ team, set }: { team: Doc; set: (path: (string | number)[], v: unknown) => void }) {
   const c = team.classification ?? {};
@@ -132,6 +163,7 @@ function WorkSection({ team, set }: { team: Doc; set: (path: (string | number)[]
         {mode === "embeddings" && <Txt label="Embedding model" value={c.embedding_model} onChange={(v) => set(["classification", "embedding_model"], v || undefined)}
           placeholder="organization default" mono help={WH.embedding_model} />}
       </SimpleGrid>
+      {mode !== "off" && <TeamTypes types={c.types ?? []} set={(v) => set(["classification", "types"], v.length ? v : undefined)} />}
       {mode !== "off" && (
         <>
           <Switch {...lbl("Labels from a model, for a sample", WH.labels)} description="Measures how often the classifier is right, and teaches the embeddings. Sampled prompts go to the labeling model."

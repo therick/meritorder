@@ -2327,8 +2327,12 @@ A trained classifier head on stored embeddings: it needs each prompt's vector ke
 one prompt once a few are in. A local transformer model in the gateway: the request path stays free of models (the owner's
 choice for screening as well); the embedder is its own service, and a static model needs no GPU.
 
-**Revisit if:** the labels show a classifier agreeing less than about 70% for a type that matters; teams want types per
-team rather than one list; or tasks need relabeling after the fact (the ledger's tags are written once).
+**Revisit if:** the labels show a classifier agreeing less than about 70% for a type that matters; or tasks need
+relabeling after the fact (the ledger's tags are written once).
+
+**Added (30 Nov 2026):** types per team (`teams[].classification.types`), tried before the shared list; one with a shared
+type's name replaces it for that team. Not separate lists per team: most teams share most kinds of work, and reports
+compare teams by type name. The Work report reads ClickHouse when it's set up, like other tag breakdowns.
 
 ## 79. Secrets in requests: redacted with a marker that's the same every turn, or new ones blocked
 
