@@ -262,7 +262,7 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 | `upload` | Data sent out: `curl -d/-F/-T`, `wget --post-*`, `nc host port` |
 | `dns_exfil` | `ping`, `dig`, `nslookup`… with command substitution: a known way to leak data through DNS |
 | `credential_read` | Reading `.env`, SSH keys, `~/.aws/credentials`, `.netrc`, `.git-credentials`, kube or Docker config |
-| `config_write` | Writing agent, editor, git-hook, CI workflow or shell start-up configuration (`.claude/settings*.json`, `.mcp.json`, `.cursor/mcp.json`, `.git/hooks/*`, `~/.zshrc`…) |
+| `config_write` | Writing agent, editor, git-hook, CI workflow or shell start-up configuration (`.claude/settings*.json`, `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, pi's `settings.json` and extensions, `.git/hooks/*`, `.github/workflows/*`, `~/.zshrc`…), by an edit tool, a Codex `apply_patch` or a shell redirect |
 | `md_image_url` | An image link with a query string in the model's own text: a way to leak data when a client renders it |
 | `after_untrusted` | One of the risky kinds above after the session read untrusted content: the shape of a prompt injection |
 
@@ -279,11 +279,14 @@ which is when the gateway first sees the call. Clients and keys can't set or cle
 
 **Encodings.** Base64 (standard and URL-safe) and hex runs of 24 characters or more are decoded where they turn out to be
 text (most such runs are hashes, ids or binary data, and decode to noise), and read with the same rules: a key, a hidden
-character, or a shell command that would run once decoded ([decision 81](09-decisions.md)).
+character, or a shell command that would run once decoded ([decision 81](09-decisions.md)). So are runs of 8 or more
+percent-encoded bytes (`%63%75%72%6C`) and escapes (`\x63`, `\u0063`, octal `\143`), as `printf`, `echo -e`, `$'...'`
+and most languages read them.
 
 **What it doesn't do yet.** Detect injections in prose (published detectors miss most
-injections against agents and flag up to a third of ordinary tool output, [decision 71](09-decisions.md)); read base64 or
-other encodings beyond base64 and hex. Secrets in requests are redacted or blocked ([below](#secrets)), and risky tool calls in answers held
+injections against agents and flag up to a third of ordinary tool output, [decision 71](09-decisions.md)); decode ROT13,
+compressed data or encodings nested in each other; redact a secret that's only percent-encoded or escaped (it's found,
+not replaced). Secrets in requests are redacted or blocked ([below](#secrets)), and risky tool calls in answers held
 back ([below](#tool-calls-in-answers)).
 
 ### Tool calls in answers
@@ -305,8 +308,10 @@ It works on both kinds of backend and every client format (the answer is read be
 `Bash`, Codex's `shell` and `exec_command`, pi's tools. In a stream, only a tool call is held, until its arguments are
 complete; text streams as it comes. Held calls are tagged `screen_blocked` (their kinds) and counted in
 `meritorder_tool_calls_blocked_total`. Secrets in the model's own text and tool calls are counted too (tag
-`screen_response`, e.g. `secret_github`), and not changed. A Codex `apply_patch` that writes configuration isn't caught
-(the path is inside the patch), nor is a risky command the model hides from the rules.
+`screen_response`, e.g. `secret_github`), and not changed. Codex's `apply_patch` is read for the files it writes (its
+`*** Add File:`, `*** Update File:` and `*** Move to:` lines), as a tool and as a shell command, so a patch to
+`.codex/config.toml`, `.claude/settings.json`, pi's settings or extensions, a git hook or a CI workflow is a
+`config_write`. A risky command the model hides from the rules isn't caught.
 
 ### Secrets
 

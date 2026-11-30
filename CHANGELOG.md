@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Screening also decodes percent-encoding and `\x`, `\u` and octal escapes (`printf '\x63\x75...' | bash`), and reads
+  Codex's `apply_patch` for the files it writes: a patch to `.codex/config.toml`, `.claude/settings.json`, pi's settings
+  or extensions, a git hook or a CI workflow is a `config_write`, held back by `screening.tool_calls` like an Edit to
+  one (decisions 80, 81).
 - Security audit per team (`audit`, off, with a required cap): a cheap model checks a sample of the untrusted content
   agents read for prompt injection, in the background. Reports → Security (`GET /v1/reports/security`) shows screening's
   findings, redactions, held-back calls, moderation and each team's injection rate (decision 83). Needs migration 27.

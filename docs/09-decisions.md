@@ -2374,7 +2374,7 @@ with them off); a detector model on untrusted results (that's the next step, as 
 default).
 
 **Revisit if:** `meritorder_tool_calls_blocked_total` shows the rules holding back calls people meant (they'd run them by
-hand, or turn it off); or Codex's patches need reading (`apply_patch` writing configuration isn't caught).
+hand, or turn it off). (Codex's `apply_patch` is read for the files it writes since 30 Nov 2026: decision 81.)
 
 ## 81. Input normalization: base64 and hex decoded and read with the same rules
 
@@ -2387,8 +2387,14 @@ from them. The decoded text goes through the same rules (keys, hidden characters
 and redaction replaces an encoded secret's whole run. Two new rules: decoding something into a shell (`decode_to_shell`),
 and words mixing Latin with Cyrillic or Greek letters (`homoglyph`). It adds well under a millisecond to a turn.
 
-**Not chosen:** decoding everything (URL encoding, ROT13, gzip, nested encodings): each adds false alarms for little
-gain; added when screening's numbers show a need.
+**Added (30 Nov 2026):** runs of 8 or more percent-encoded bytes and of `\x`, `\u` or octal escapes, decoded the same way
+(`printf '\x63\x75...' | bash`, a URL whose query carries a command); and Codex's `apply_patch`, read for the files it
+adds, updates or moves to, so a patch to an agent's, editor's or shell's configuration, a git hook or a CI workflow is a
+`config_write` like an Edit or Write to it. A cheap count of `%` and `\` skips the new patterns in text without enough of
+them; a 200 KB tool result still decodes in a few milliseconds.
+
+**Not chosen:** ROT13, gzip and nested encodings: each adds false alarms for little gain; added when screening's numbers
+show a need. Redacting a percent-encoded or escaped secret (rare in practice; it's found and counted).
 
 ## 82. Moderation: OpenAI's free endpoint on each task's first prompt; beside the call in shadow, before routing to act
 
