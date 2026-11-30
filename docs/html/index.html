@@ -451,6 +451,10 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 <td></td>
 </tr>
 <tr>
+<td>The MCP gateway, by hand: a real Claude Code session (its model calls and its MCP tools both through the gateway) against DeepWiki's public server over Streamable HTTP event streams: tools pinned, calls logged, the session marked untrusted after a tool result (22 Nov)</td>
+<td>Servers that need a credential (GitHub, Linear), <code>forward</code> with a personal token</td>
+</tr>
+<tr>
 <td>Entra: the console's "Sign in with Microsoft" against a real tenant, a person created from the token (19 Nov)</td>
 <td><code>meritorder login</code> against a real tenant; group mapping and SCIM</td>
 </tr>
@@ -1572,9 +1576,14 @@ base URL (<code>&lt;gateway&gt;/v1</code>) and the key.</p>
 <td>team <code>judged_labels</code></td>
 </tr>
 <tr>
-<td>Request screening (shadow): hidden Unicode, keys, risky tool calls</td>
-<td>Config → YAML</td>
-<td>team <code>screening.mode</code></td>
+<td>Request screening (shadow): hidden Unicode, keys, risky tool calls; secrets redacted or blocked</td>
+<td>Config → Teams → Request screening</td>
+<td>team <code>screening.mode</code>, <code>screening.secrets</code></td>
+</tr>
+<tr>
+<td>Work types for reports: the types, the embedding classifier's model and effort thresholds; each team's classifier (rules, embeddings, off) and labels from a model</td>
+<td>Config → Reporting → Work types; Config → Teams → Work types</td>
+<td><code>classification</code>; team <code>classification</code></td>
 </tr>
 <tr>
 <td>Cheaper models as a budget runs out, and a grace past it</td>
@@ -2485,6 +2494,10 @@ Bedrock's legacy <code>bedrock-runtime</code> integration rejects it for Opus 4.
 Messages API endpoint (<code>bedrock-mantle</code>), not that one.</p>
 <p><code>/v1/messages/count_tokens</code> refuses a model that isn't configured with a 404, as <code>/v1/messages</code> does; <code>auto</code> (or no model)
 counts for the models the team can use.</p>
+<p>OCR (<code>/v1/ocr</code>, Mistral's OCR API or a multipart upload) is routed like embeddings and priced per page:
+<a href="#routing-ocr">03, Routing</a>.</p>
+<p>Embedding models include two that run on your own CPUs for free: Model2Vec's <code>potion-base-32m</code> and <code>potion-base-8m</code> on
+<code>meritorder embedder</code> (the <code>local-embedder</code> backend; <a href="#reporting-the-local-embedder">08, Reporting</a>).</p>
 <h3 id="request-flow-batches-work-that-can-wait">Batches: work that can wait</h3>
 <p>Every provider here charges less for requests that can wait up to 24 hours (about half): summarizing a backlog, labelling a
 dataset, nightly evals. A GPU deployment that's already running does them for almost nothing while it has room. Clients
@@ -4845,6 +4858,19 @@ gets the strong model at ~zero cost. Three guardrails keep this from backfiring:
 </ul>
 <p>And one move happens even mid-task, because staying would fail: the conversation has outgrown the
 model's context window (below).</p>
+<h3 id="routing-older-model-names">Older model names</h3>
+<p>A request that names another version of a configured model, such as <code>claude-sonnet-4-5</code> from a settings file, a script
+or an older client, matches the model through its aliases (<code>claude-sonnet-*</code>) and gets the model's current version
+(<code>claude-sonnet-5-5</code>). The response says so: <code>x-meritorder-upgraded-from: claude-sonnet-4-5</code>. <code>routing.upgrade_versions</code>
+(on by default; Configuration → Routing) turns it off: then only the model's name, aliases without a version
+(<code>sonnet</code>) and the version its routes serve are accepted, and another version gets a 404 that names the current one.
+To serve an older version on purpose, configure it as its own model.</p>
+<p>Settings the current version refuses are fitted to it on the way out (formats/thinking.py). An old thinking budget
+(<code>thinking: {type: enabled, budget_tokens}</code>), which Fable, Opus 4.7 and later, Sonnet 5 and later and Haiku 5.5 refuse,
+becomes adaptive thinking; when the request names no effort, the budget sets one (under 4,096 tokens <code>low</code>, under 16,384
+<code>medium</code>, under 32,768 <code>high</code>, otherwise <code>xhigh</code>, at the nearest level the model has). <code>thinking: {type: disabled}</code>,
+which Fable, Opus 5.5 and Sonnet 5.5 refuse, becomes <code>between_tools</code> on Sonnet 5.5 and low effort on the others.
+Models that take the settings as sent aren't touched.</p>
 <h3 id="routing-context-windows">Context windows</h3>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
 <ul>
@@ -4971,6 +4997,34 @@ get no <code>route_features</code> row, auto or named. The labels are what follo
 stream, asking again in a new session), and none of that can follow a batch request: every one would look like a
 success, and one followed by the same person's live request with similar words would look like someone giving up
 (decision 45).</p>
+<h3 id="routing-ocr">OCR</h3>
+<p><code>POST /v1/ocr</code> reads a document (PDF, image, Word, PowerPoint) into text. It speaks Mistral's OCR API, so Mistral's SDK
+and LiteLLM's <code>ocr()</code> work unchanged, and takes a plain upload too:</p>
+<pre><code class="language-bash">curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -F file=@scan.pdf                    # the reply, with `text`
+curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -H &quot;accept: text/markdown&quot; -F file=@scan.pdf   # the text alone
+meritorder ocr scan.pdf                                                              # the same, from the CLI
+</code></pre>
+<p>The reply is Mistral's (<code>pages</code>, each with its <code>markdown</code>, <code>tables</code>, <code>images</code>, <code>dimensions</code>, and <code>blocks</code> and
+<code>confidence_scores</code> when asked for; <code>document_annotation</code>; <code>usage_info.pages_processed</code>) plus <code>text</code>, every page's
+markdown joined. More detail is Mistral's own options: <code>include_blocks</code> (paragraph boxes and block types),
+<code>confidence_scores_granularity</code> (page, block or word), <code>table_format</code>, <code>extract_header</code>/<code>extract_footer</code>,
+<code>include_image_base64</code>, and annotations (<code>document_annotation_format</code>, <code>bbox_annotation_format</code>: fields read from the
+page against a JSON Schema, priced higher).</p>
+<p><strong>Routing</strong> is the embeddings rule: OCR models (<code>kind: ocr</code>) are never swapped for one another, so a request goes only to
+backends serving the model it names, the cheapest healthy one first, with fallback. No model, or <code>ocr</code>, is the <code>ocr</code>
+tier: the cheapest priced OCR model (Mistral OCR 3 as shipped), unless <code>tiers.ocr.model</code> names one. The shipped models
+are <code>mistral-ocr</code> (OCR 4.1, on Mistral's API: blocks and confidence scores), <code>mistral-ocr-3</code> (half the price) and
+<code>mistral-ocr-4-0</code> (OCR 4.0 in Microsoft Foundry, off until deployed: <code>MERITORDER_FOUNDRY_MISTRAL=true</code>). Foundry reads a
+document only from the request, so a document given by URL skips it. The gateway never fetches a URL itself.</p>
+<p><strong>Prices</strong> are per page (<code>per_page</code>, and <code>per_annotated_page</code> for a request asking for annotations), from LiteLLM's list
+like other direct-API prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, or an
+inline PDF's page objects), and the per-request cost limit applies to that; a document whose pages can't be counted (at a
+URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request names its <code>pages</code>. What's
+charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
+<code>client_format</code> <code>ocr</code>, and <code>ocr_annotated</code> as a tag. The data-policy headers, budgets, rate limits and the opt-in
+response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
+<p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
+untrusted content, like a web fetch (<a href="#auth-and-spend-request-screening">06</a>).</p>
 <h3 id="routing-when-a-model-refuses">When a model refuses</h3>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API
@@ -7829,6 +7883,22 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 <td>A download piped into a shell or interpreter (<code>curl … \| sh</code>)</td>
 </tr>
 <tr>
+<td><code>decode_to_shell</code></td>
+<td>Something decoded and run: <code>base64 -d … \| sh</code>, <code>xxd -r \| bash</code>, <code>eval "$(… \| base64 -d)"</code></td>
+</tr>
+<tr>
+<td><code>encoded_&lt;kind&gt;</code></td>
+<td>A shell rule's match inside base64 or hex a command carries (<code>encoded_pipe_to_shell</code>)</td>
+</tr>
+<tr>
+<td><code>encoded_secret</code></td>
+<td>A key inside base64 or hex in a prompt or tool result</td>
+</tr>
+<tr>
+<td><code>homoglyph</code></td>
+<td>A word mixing Latin letters with Cyrillic or Greek ones (<code>pаypal</code> with a Cyrillic <code>а</code>)</td>
+</tr>
+<tr>
 <td><code>upload</code></td>
 <td>Data sent out: <code>curl -d/-F/-T</code>, <code>wget --post-*</code>, <code>nc host port</code></td>
 </tr>
@@ -7842,7 +7912,7 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 </tr>
 <tr>
 <td><code>config_write</code></td>
-<td>Writing agent, editor, git-hook, CI workflow or shell start-up configuration (<code>.claude/settings*.json</code>, <code>.mcp.json</code>, <code>.cursor/mcp.json</code>, <code>.git/hooks/*</code>, <code>~/.zshrc</code>…)</td>
+<td>Writing agent, editor, git-hook, CI workflow or shell start-up configuration (<code>.claude/settings*.json</code>, <code>.mcp.json</code>, <code>.cursor/mcp.json</code>, <code>.codex/config.toml</code>, pi's <code>settings.json</code> and extensions, <code>.git/hooks/*</code>, <code>.github/workflows/*</code>, <code>~/.zshrc</code>…), by an edit tool, a Codex <code>apply_patch</code> or a shell redirect</td>
 </tr>
 <tr>
 <td><code>md_image_url</code></td>
@@ -7855,16 +7925,311 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 </tbody>
 </table></div>
 <p>Untrusted content is a result from a web fetch or search tool (<code>WebFetch</code>, <code>web_search</code>, browser tools, MCP fetch
-tools). Once a session has read some, its requests carry <code>screen_untrusted: 1</code>.</p>
+tools), from a tool of an MCP server registered with <code>untrusted_content: true</code> (see <a href="#auth-and-spend-mcp-gateway">MCP gateway</a>), or
+from a shell command running <code>meritorder ocr</code> (a document's text, <a href="#routing-ocr">03</a>).
+Once a session has read some, its requests carry <code>screen_untrusted: 1</code>.</p>
 <p><strong>Where it shows.</strong> Each request with findings gets a <code>screen</code> ledger tag (the kinds, joined with <code>+</code>, for example
 <code>after_untrusted+credential_read</code>), so Reports → Breakdown → Tag → <code>screen</code> lists them and the Requests view filters
 by <code>tag=screen</code>. <code>meritorder_screening_findings_total</code> counts each kind by team for alerts. Only kinds and counts are
 kept: never the text, the command, the path or the key. A finding about a tool call lands on the request after it,
 which is when the gateway first sees the call. Clients and keys can't set or clear these tags.</p>
-<p><strong>What it doesn't do yet.</strong> Block or redact anything; detect injections in prose (published detectors miss most
-injections against agents and flag up to a third of ordinary tool output, <a href="#decisions">decision 71</a>);
-read base64 or other encodings; scan responses as they stream. Each is a later step, and blocking will start from what
-shadow mode shows on your traffic.</p>
+<p><strong>Encodings.</strong> Base64 (standard and URL-safe) and hex runs of 24 characters or more are decoded where they turn out to be
+text (most such runs are hashes, ids or binary data, and decode to noise), and read with the same rules: a key, a hidden
+character, or a shell command that would run once decoded (<a href="#decisions">decision 81</a>). So are runs of 8 or more
+percent-encoded bytes (<code>%63%75%72%6C</code>) and escapes (<code>\x63</code>, <code>\u0063</code>, octal <code>\143</code>), as <code>printf</code>, <code>echo -e</code>, <code>$'...'</code>
+and most languages read them.</p>
+<p><strong>What it doesn't do yet.</strong> Detect injections in prose (published detectors miss most
+injections against agents and flag up to a third of ordinary tool output, <a href="#decisions">decision 71</a>); decode ROT13,
+compressed data or encodings nested in each other; redact a secret that's only percent-encoded or escaped (it's found,
+not replaced). Secrets in requests are redacted or blocked (<a href="#auth-and-spend-secrets">below</a>), and risky tool calls in answers held
+back (<a href="#auth-and-spend-tool-calls-in-answers">below</a>).</p>
+<h4 id="auth-and-spend-tool-calls-in-answers">Tool calls in answers</h4>
+<p>Screening sees an agent's tool calls on its next request, after they've run. With <code>screening.tool_calls</code>, the gateway
+reads the model's answer before the agent gets it, and a call the rules above mark as risky (<code>pipe_to_shell</code>, <code>upload</code>,
+<code>dns_exfil</code>, <code>credential_read</code>, <code>config_write</code>, <code>secret_in_tool_call</code>) is replaced with a short text: "[Merit Order held
+back a call to the tool <code>Bash</code> (pipe_to_shell) after this conversation read untrusted content ...]". The agent never
+runs it; with no call left, the answer ends as a normal turn (<code>end_turn</code>, <code>stop</code>), so the person sees why
+(<a href="#decisions">decision 80</a>).</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Held back</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>off</code> (the default)</td>
+<td>Nothing</td>
+</tr>
+<tr>
+<td><code>after_untrusted</code></td>
+<td>Risky calls once the session has read untrusted content (a web fetch or search, an untrusted MCP server, <code>meritorder ocr</code>): the shape of a prompt injection</td>
+</tr>
+<tr>
+<td><code>always</code></td>
+<td>Every risky call</td>
+</tr>
+</tbody>
+</table></div>
+<p>It works on both kinds of backend and every client format (the answer is read before it's translated): Claude Code's
+<code>Bash</code>, Codex's <code>shell</code> and <code>exec_command</code>, pi's tools. In a stream, only a tool call is held, until its arguments are
+complete; text streams as it comes. Held calls are tagged <code>screen_blocked</code> (their kinds) and counted in
+<code>meritorder_tool_calls_blocked_total</code>. Secrets in the model's own text and tool calls are counted too (tag
+<code>screen_response</code>, e.g. <code>secret_github</code>), and not changed. Codex's <code>apply_patch</code> is read for the files it writes (its
+<code>*** Add File:</code>, <code>*** Update File:</code> and <code>*** Move to:</code> lines), as a tool and as a shell command, so a patch to
+<code>.codex/config.toml</code>, <code>.claude/settings.json</code>, pi's settings or extensions, a git hook or a CI workflow is a
+<code>config_write</code>. A risky command the model hides from the rules isn't caught.</p>
+<h4 id="auth-and-spend-secrets">Secrets</h4>
+<p>Keys and passwords end up in conversations: a <code>.env</code> an agent read, a connection string pasted into a prompt, a token in
+a command's output. Per team, <code>screening.secrets</code> decides what reaches the provider (<a href="#decisions">decision 79</a>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>off</code> (the default)</td>
+<td>Sent as they are; shadow screening still records <code>secret_in_prompt</code> and <code>secret_in_tool_call</code></td>
+</tr>
+<tr>
+<td><code>redact</code></td>
+<td>Each secret is replaced with a marker before the request is routed or sent: <code>[REDACTED:github:1a2b3c4d]</code></td>
+</tr>
+<tr>
+<td><code>block</code></td>
+<td>A request whose new messages (after the model's last turn) carry one is refused with a 400 that says what kind and where (<code>github in a tool result</code>), never the secret; one already in the history is redacted</td>
+</tr>
+</tbody>
+</table></div>
+<p>What's looked for, in the system prompt, every message's text, tool results and tool calls (the whole history, every
+turn), embedding inputs, <code>count_tokens</code> and batch requests:</p>
+<ul>
+<li>provider-prefixed keys: Anthropic, OpenAI, GitHub, AWS access key ids, Google, Slack, GitLab, Stripe live keys, Hugging
+  Face, npm, Merit Order keys, SendGrid;</li>
+<li>private key blocks (the whole block);</li>
+<li>the password in a database or queue URL (<code>postgres://app:…@db</code>: only the password is replaced);</li>
+<li>JWTs; Azure storage account keys and SAS signatures;</li>
+<li>any of these inside base64 (a Kubernetes Secret's data, a basic-auth header): the whole encoded run is replaced;</li>
+<li>a value assigned to a name like <code>password</code>, <code>secret</code>, <code>api_key</code> or <code>access_token</code> that looks random: at least 12
+  characters, 3 bits of entropy each, and not a placeholder (<code>changeme</code>, <code>${VAR}</code>, <code>os.environ[…]</code>, <code>xxxx</code>).</li>
+</ul>
+<p>The marker's hex is the start of the secret's SHA-256, so the same secret gets the same marker on every turn and every
+gateway: the conversation's bytes don't change turn to turn and the prompt cache keeps hitting, and the model can still
+tell two keys apart. A marker the model repeats is left as it is. Thinking blocks (their signature covers their text),
+images, documents and encrypted reasoning aren't changed.</p>
+<p>Requests carrying a secret are tagged <code>screen_redacted</code> (the kinds, joined with <code>+</code>); <code>meritorder_secrets_redacted_total</code>
+counts them by kind and team (a secret in the history counts on each request that carries it), and
+<code>meritorder_secrets_blocked_total</code> the refused requests. Scanning takes about 1.5 ms a turn for a 500 KB agent
+conversation (a text already scanned is remembered by its digest) and up to 15 ms the first time a session's history is
+seen; <code>meritorder_secret_scan_seconds</code>.</p>
+<p><code>block</code> stops a conversation until the person takes the secret out or rewinds past it; <code>redact</code> never stops anyone and
+is the one to start with. Not covered: responses (a key the model writes goes back to the client as it is), and the
+MCP gateway, which has its own setting (<code>mcp.secrets</code>).</p>
+<h3 id="auth-and-spend-security-audit">Security audit</h3>
+<p>Screening's rules see the shape of an attack, not whether the content was one. Per team (<code>audit</code>, off by default, a
+monthly cap required), a cheap model checks a sample (5%) of the untrusted content the team's agents read (web fetches
+and searches, untrusted MCP servers, <code>meritorder ocr</code>) for prompt injection, in the background, as
+<code>security-audit:&lt;team&gt;</code> (ledger tag <code>judged_label: audit</code>). <strong>The sampled content goes to that model</strong>; only its verdict
+is kept (<code>audit_samples</code>: team, tool, whether it held an injection, a short label, whether the request also had a risky
+call after untrusted content, cost). Nothing is added to the request (<a href="#decisions">decision 83</a>).</p>
+<pre><code class="language-yaml">teams:
+  platform:
+    audit: {enabled: true, sample_rate: 0.05, max_usd_month: 10}
+</code></pre>
+<p><strong>Reports → Security</strong> (<code>GET /v1/reports/security</code>; admins and finance every team, team leads theirs) puts it together:
+requests by screening finding, requests in sessions that read untrusted content, secrets redacted (and written by
+models), tool calls held back, moderation's categories, the audit's injection rate per team, and each team's settings.</p>
+<h3 id="auth-and-spend-moderation">Moderation</h3>
+<p>Per team, <code>moderation.mode</code> has OpenAI's moderation endpoint (<code>omni-moderation-latest</code>, free with an OpenAI key, through
+the <code>openai</code> backend) read the prompt that starts each task: what a person wrote, not tool results
+(<a href="#decisions">decision 82</a>).</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>off</code> (the default)</td>
+<td>No check</td>
+</tr>
+<tr>
+<td><code>shadow</code></td>
+<td>The check runs beside the model call and adds nothing to the request; the ledger records what it flagged (<code>moderation: flagged:violence+harassment</code>)</td>
+</tr>
+<tr>
+<td><code>route</code></td>
+<td>Routing waits for it, at most <code>wait_ms</code> (800); a flagged task goes only to <code>safe_models</code> (globs; default <code>claude-*</code>, <code>gpt-*</code>) for every request of the task, and is refused if none of them can take it</td>
+</tr>
+<tr>
+<td><code>refuse</code></td>
+<td>A flagged task gets a 400 naming the categories</td>
+</tr>
+</tbody>
+</table></div>
+<p>A check that fails or doesn't come back in time lets the request through as it would have gone, tagged <code>moderation:
+failed</code> or <code>late</code>. <code>meritorder_moderation_total</code> counts outcomes by team. Only the categories are kept. Set <code>backend</code> to
+another OpenAI-format backend that serves <code>/moderations</code> (Azure OpenAI doesn't), and <code>model</code> for another version.</p>
+<pre><code class="language-yaml">teams:
+  support-bots:
+    moderation: {mode: route, safe_models: [&quot;claude-*&quot;]}
+</code></pre>
+<h3 id="auth-and-spend-mcp-gateway">MCP gateway</h3>
+<p>Agents use MCP servers for their tools: GitHub, an issue tracker, internal docs. Through the gateway, each server is
+registered once, with the organization's credential for it, and people connect to <code>/mcp/&lt;server&gt;</code> with their Merit
+Order key, as they do for models. The same people, teams and roles apply, and every tool call is logged
+(<a href="#decisions-75-an-mcp-gateway-servers-registered-once-reached-with-a-merit-order-key-tools-pinned">decision 75</a>).</p>
+<pre><code class="language-yaml">mcp:
+  servers:
+    github:
+      url: https://api.githubcopilot.com/mcp/
+      description: GitHub, as the org's app
+      auth: {type: api_key, value_env: MERITORDER_MCP_GITHUB}   # the gateway's credential; never the caller's key
+      pinning: enforce                 # a changed tool is hidden until an admin approves it
+    linear:
+      url: https://mcp.linear.app/mcp
+      auth: {type: forward}            # each person's own token, sent in x-meritorder-mcp-authorization
+      untrusted_content: true          # issues are other people's words (request screening marks the session)
+  log_days: 90                         # how long the tool-call log is kept
+teams:
+  web:
+    mcp:
+      servers: [&quot;*&quot;, &quot;!github&quot;]        # which servers the team may use
+      tools: [&quot;*&quot;, &quot;!linear/delete_*&quot;] # which tools, as server/tool globs
+      calls_per_minute: 120            # each person's tool calls, across servers
+      secrets: block                   # keys in tool arguments and results: off, shadow (default) or block
+</code></pre>
+<p><strong>Connecting an agent.</strong> The console's Tools page shows each server's command. Claude Code:</p>
+<pre><code class="language-bash">claude mcp add --transport http github https://gateway.example.com/mcp/github \
+  --header &quot;Authorization: Bearer $MERITORDER_API_KEY&quot;
+</code></pre>
+<p>Codex, in <code>~/.codex/config.toml</code>:</p>
+<pre><code class="language-toml">[mcp_servers.github]
+url = &quot;https://gateway.example.com/mcp/github&quot;
+bearer_token_env_var = &quot;MERITORDER_API_KEY&quot;
+</code></pre>
+<p><code>GET /v1/mcp/servers</code> lists the servers the caller's team may use. Name a server in the agent as it's named here, so
+request screening recognizes its tools (<code>mcp__&lt;server&gt;__&lt;tool&gt;</code>).</p>
+<p><strong>How the gateway signs in to a server</strong> (<code>auth.type</code>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>What the server gets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>api_key</code></td>
+<td>The gateway's own credential, from <code>value_env</code> (a saved configuration may read only <code>MERITORDER_MCP_*</code>) or <code>value_file</code>; in <code>header</code> (default <code>Authorization: Bearer</code>)</td>
+</tr>
+<tr>
+<td><code>forward</code></td>
+<td>Each person's own credential for that server, which their agent sends in <code>forward_header</code> (default <code>x-meritorder-mcp-authorization</code>) and the gateway sends on in <code>header</code></td>
+</tr>
+<tr>
+<td><code>none</code></td>
+<td>Nothing: an internal server on a private network</td>
+</tr>
+</tbody>
+</table></div>
+<p>The caller's Merit Order key is never sent on, as MCP's authorization rules require. When a server refuses the
+gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would look like its Merit Order key was wrong.</p>
+<p><strong>What the gateway checks.</strong></p>
+<ul>
+<li><strong>Who may use what.</strong> Tools a team may not use are left out of its tool lists, and calls to them are refused.</li>
+<li><strong>Pinned tool definitions.</strong> The first time a tool is listed, its name, title, description, schemas and annotations
+  are hashed and kept. A server that later changes a tool (the "rug pull", where a description is rewritten to steer
+  the agent) is recorded as <code>changed</code>. With <code>pinning: enforce</code> the changed tool is hidden, and calls to it refused, until
+  an admin reviews the old and new definitions on the Tools page and approves the new one; with <code>new_tools: hold</code>, a
+  tool first seen waits for approval too. <code>pinning: shadow</code> (the default) records and changes nothing.</li>
+<li><strong>Descriptions that address the model</strong> (<code>&lt;IMPORTANT&gt;</code>, "don't tell the user", paths like <code>~/.ssh</code>), and hidden
+  Unicode in them, are flagged on the Tools page.</li>
+<li><strong>Keys</strong> (the same patterns as request screening) in a call's arguments or a tool's result. With <code>secrets: block</code>, a
+  call whose arguments carry one is refused, and one in a result is replaced with <code>[key removed by Merit Order: &lt;kind&gt;]</code>.</li>
+<li><strong>A per-person limit</strong> on tool calls a minute.</li>
+<li><strong>Sessions.</strong> A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.</li>
+</ul>
+<p>A refused call comes back as a tool result with <code>isError: true</code> and the reason, so the agent can read it and tell the
+person, rather than as a protocol error.</p>
+<p><strong>What's kept.</strong> Every tool call is logged: when, who, which server and tool, how it went (ok, tool error, failed,
+refused), how long it took, sizes, and the kinds of anything noticed. Never the arguments or the results. Admins see
+every team on the Tools page; team leads see their own team's calls. <code>meritorder_mcp_calls_total</code>,
+<code>meritorder_mcp_findings_total</code> and <code>meritorder_mcp_call_seconds</code> carry the same for alerts.</p>
+<p><strong>Transport.</strong> MCP's Streamable HTTP (2025-03-26 and later): POSTs answered with JSON or an event stream, the GET
+stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, except tool
+lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.</p>
+<p><strong>Not yet.</strong> OAuth sign-in for agents (they send a key, as for models), the gateway signing in to servers with each
+person's OAuth tokens, one endpoint that joins several servers' tools, and a per-tool limit.</p>
+<p>Servers are registered on the console's Configuration page (MCP tab), and each team's access is set in its settings
+(Teams tab, "MCP servers through the gateway"). Both are saved to the configuration and applied within seconds.</p>
+<h3 id="auth-and-spend-what-agents-bring-their-own-mcp-servers-tools-and-skills">What agents bring: their own MCP servers, tools and skills</h3>
+<p>Agents also load MCP servers and skills on the person's machine, which the MCP gateway never sees. Every model request
+carries what the agent offers the model, though, so a team's <code>agent_tools</code> can limit it there, for Claude Code, Codex
+and pi (<a href="#decisions-76-what-agents-bring-limited-in-their-model-requests">decision 76</a>):</p>
+<pre><code class="language-yaml">teams:
+  web:
+    agent_tools:
+      mode: enforce                    # off (default), shadow (list and tag, change nothing) or enforce
+      mcp_servers: [&quot;*&quot;, &quot;!personal-*&quot;] # MCP servers by the name the agent gives them
+      gateway_mcp_only: false          # true: only servers reached through this gateway that the team may use
+      tools: [&quot;*&quot;, &quot;!WebFetch&quot;]        # the agent's other tools, by name, any case
+      skills: [&quot;*&quot;, &quot;!deploy-prod&quot;]    # skills by name; [] or [&quot;!*&quot;]: none
+</code></pre>
+<p>The console sets the same on Configuration → Teams → the team → "What agents bring". With the mode on, the Tools page
+lists what each team's agents offer (MCP servers, tools, skills), when each was last seen, and whether the policy
+leaves it out, so you can choose from what's in use.</p>
+<p><strong>How each agent names them.</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Claude Code</th>
+<th>Codex</th>
+<th>pi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MCP tools</td>
+<td><code>mcp__&lt;server&gt;__&lt;tool&gt;</code>, also listed by name for ToolSearch (the list and what ToolSearch loads are filtered too)</td>
+<td>the same (flat, or a <code>mcp__&lt;server&gt;__</code> namespace; both are filtered)</td>
+<td>none built in</td>
+</tr>
+<tr>
+<td>Skills</td>
+<td>a reminder listing <code>- name: description</code>, run with the <code>Skill</code> tool</td>
+<td><code>&lt;skills_instructions&gt;</code>, <code>### Available skills</code>, <code>- name: description (file: …)</code>; <code>skills.read</code> for packaged skills</td>
+<td><code>&lt;available_skills&gt;</code> with <code>&lt;skill&gt;&lt;name&gt;…&lt;/name&gt;…&lt;/skill&gt;</code>, read with <code>read</code></td>
+</tr>
+<tr>
+<td>Other tools</td>
+<td>Bash, Read, Edit, Write, WebFetch, Task…</td>
+<td>shell, apply_patch, web_search…</td>
+<td>read, bash, edit, write</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What enforce does.</strong> Tools that aren't allowed are left out of the request's tool list (and a <code>tool_choice</code> naming
+one goes back to auto), and out of Claude Code's list of deferred tools and what its ToolSearch returns, so they can't
+be found and loaded later; skills that aren't allowed are taken out of the agent's skill list; with no skill allowed, the
+tool that runs skills goes too. Everything else in the request is untouched. The same request gets the same result
+every turn, so the prompt cache's prefix doesn't change; only changing the policy mid-session does, once. Requests
+with something left out are tagged <code>agent_tools=removed:&lt;n&gt;</code> (shadow: <code>would_remove:&lt;n&gt;</code>), and
+<code>meritorder_agent_tools_removed_total</code> counts it by team and kind.</p>
+<p><strong>What it can't do.</strong> It limits what an agent is offered, not what a person can do on their own machine: a skill the
+person names themselves (<code>/skill</code>, <code>$skill</code>) reaches the model as their own message, an agent can still read a skill's
+file with its file tools, and an MCP server named like an allowed one passes. To make sure agents only use your
+servers, combine <code>gateway_mcp_only</code> with what the agent's managed settings enforce on people's machines (Claude Code's
+managed settings, Codex's <code>requirements.toml</code>, pushed by an MDM; see each for which MCP and skill controls it has). Codex's tool search, which loads MCP tools later in a
+conversation, is filtered for backends that don't speak the Responses API; a Responses backend gets tool search's
+results as they came. Tested live with Claude Code and Codex (22 Nov 2026); pi's format is tested from its source.</p>
 <h3 id="auth-and-spend-people-and-teams">People and teams</h3>
 <div class="table-wrap"><table>
 <thead>
@@ -10287,7 +10652,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.</p>
 <tr>
 <td><strong>Reports</strong></td>
 <td>Everyone (scoped to their role)</td>
-<td>Overview: spend vs baseline by day, savings by cause by day, spend by model, and (not for people who see only their own requests) the top teams and top users; breakdowns by team, person, model, backend, day, or tag; Requests (not for finance): the ledger a page at a time, filtered and sorted on the gateway, with a detail drawer and CSV (<a href="#reporting-the-requests-view-reports--requests">below</a>); Levels: how <code>auto</code> gives a request its level (the rules in effect and Claude Code's side jobs) and, for each level, the models the person's team may use, cheapest first, and (admins, team leads) whether each level is too high or too low for the work, from exploration (below); Batches: each batch's status, providers, estimated and actual cost and savings (admins can cancel any, people their own); CSV; Bills (finance and admins): the ledger against each provider's own cost data; Learned router (admins, team leads): where it and the rules disagree, what each would cost, and the outcomes, with its model versions and training (admins), and judged labels: how many, what they cost, how far they agree with the outcome signals, and each team's month against its cap; which store answered each view</td>
+<td>Overview: spend vs baseline by day, savings by cause by day, spend by model, and (not for people who see only their own requests) the top teams and top users; breakdowns by team, person, model, backend, day, or tag; Requests (not for finance): the ledger a page at a time, filtered and sorted on the gateway, with a detail drawer and CSV (<a href="#reporting-the-requests-view-reports--requests">below</a>); Levels: how <code>auto</code> gives a request its level (the rules in effect and Claude Code's side jobs) and, for each level, the models the person's team may use, cheapest first, and (admins, team leads) whether each level is too high or too low for the work, from exploration (below); Batches: each batch's status, providers, estimated and actual cost and savings (admins can cancel any, people their own); Security (not for people who see only their own requests): screening's findings, secrets redacted, tool calls held back, moderation, and the security audit's injection rate (<a href="#auth-and-spend-security-audit">06</a>); Work (not for people who see only their own requests): tasks by work type, their cost, levels, effort, what the agents did, and how often the classifier agrees with a model's labels (<a href="#reporting-work-types">below</a>); CSV; Bills (finance and admins): the ledger against each provider's own cost data; Learned router (admins, team leads): where it and the rules disagree, what each would cost, and the outcomes, with its model versions and training (admins), and judged labels: how many, what they cost, how far they agree with the outcome signals, and each team's month against its cap; which store answered each view</td>
 </tr>
 <tr>
 <td><strong>GPUs</strong></td>
@@ -11552,6 +11917,129 @@ the rollup 2.3 GB. Seconds, median of three:</p>
 </table></div>
 <p>Up to a month, three times the rows cost ClickHouse little: the day-and-team order finds them. Over a year it reads three
 times as much from disk, and the time grows with it.</p>
+<h3 id="reporting-work-types">Work types</h3>
+<p>What each task asks for: writing a feature, fixing a bug, writing tests, reviewing code, and so on (decision 78). A task
+is a person's prompt and every request an agent sends to carry it out. It's labeled once, when it starts, and every
+request of it carries the label as ledger tags, so anything that groups by a tag (Breakdown → Work, <code>group_by=tag:work</code>,
+the CSV and the ledger export) splits by it:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Tag</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>task</code></td>
+<td>The task's id: 12 hex characters, new at each task start</td>
+</tr>
+<tr>
+<td><code>work</code></td>
+<td>Its work type: one of <code>classification.types</code>, or <code>other</code> when none matched</td>
+</tr>
+<tr>
+<td><code>work_by</code></td>
+<td>What set it: <code>rules</code>, or the embedding model's name</td>
+</tr>
+<tr>
+<td><code>work_did</code></td>
+<td>What the agent has done so far in the task, from its tool calls: <code>edit_code</code>, <code>edit_tests</code>, <code>edit_docs</code>, <code>edit_config</code> (an edit, by the kind of file), <code>ran_tests</code>, <code>ran_build</code>, <code>ran_git</code>, <code>ran_ops</code> (docker, kubectl, terraform, cloud CLIs), <code>ran_sql</code>, <code>web</code> (a fetch or search)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Clients can't set these (they're the gateway's, like <code>compression</code>). Nothing of the prompt is kept: only the labels.</p>
+<p><strong>The types.</strong> Twelve ship (<code>config.py</code>, <code>work_types.py</code>): review, tests, docs, ops, refactor, bugfix, design, data,
+explain, feature, writing, question. Each has a description, wording rules (regular expressions), the Claude Code subagent
+types and slash commands that are it, and example prompts. Edit them under Config → Reporting → Work types, or in YAML:</p>
+<pre><code class="language-yaml">classification:
+  embedding_model: potion-base-32m     # the default: Model2Vec on `meritorder embedder`
+  min_score: 0.2                       # a best match under this leaves the task to the rules
+  effort: {medium_requests: 5, hard_requests: 25}
+  types:                               # replaces the shipped list; the first type whose wording matches wins
+    - name: migration
+      description: &quot;Database migrations and schema changes&quot;
+      words: ['\bmigration\b', '\balembic\b']
+      examples: [&quot;add a migration for the new column&quot;, &quot;the alembic upgrade fails&quot;]
+    # ...
+teams:
+  platform:
+    classification:
+      mode: embeddings                 # rules (the default), embeddings, or off
+      labels: {enabled: true, sample_rate: 0.02, max_usd_month: 10}
+</code></pre>
+<p><strong>Each team's classifier</strong> (Config → Teams → Work types):</p>
+<ul>
+<li><strong>Rules</strong>, the default: the Claude Code subagent type (<code>x-claude-code-agent-type</code>: a <code>code-reviewer</code> subagent's task is
+  a review), then a slash command in the prompt (<code>/review</code>, <code>/init</code>), then the first type whose wording matches. In the
+  request path; a few regular expressions on the prompt's first and last 1,000 characters.</li>
+<li><strong>Embeddings</strong>: the prompt's embedding compared with each type's description and examples, each type scoring the mean
+  of its three closest. The embedding starts when the task does and runs while the model answers; the first answer waits
+  for it at most <code>wait_ms</code> (300), then the task keeps the rules' label. A subagent type or a slash command still decides
+  first, and a best score under <code>min_score</code> keeps the rules' label. The model is any embedding model the gateway routes:
+  by default potion-base-32m on <a href="#reporting-the-local-embedder">the local embedder</a>, free; through OpenAI's text-embedding-3-small
+  a task costs about $0.00001 (500 tokens), recorded on the ledger as <code>work-classifier:&lt;team&gt;</code>.</li>
+<li><strong>Off</strong>: no work tags.</li>
+</ul>
+<p>On 29 prompts written for the test, the embedding classifier on potion-base-32M named 79% right with no training,
+potion-base-8M 72%, and the rules 55% (they left 11 as <code>other</code>). That set is small: the labels below are how to find your
+own figure.</p>
+<p><strong>Labels from a model</strong> (off by default; a monthly cap is required): a cheap model (<code>auto</code> at level 3, or one you name)
+reads a sample of the team's task starts (2%) in the background and names the work type and level. Each label is a short
+request (about 1,000 tokens in, 20 out) through the gateway, as <code>work-labels:&lt;team&gt;</code>, spending against the team's budget
+and the cap; its ledger rows carry <code>judged_label: work_label</code>. <strong>The sampled prompts go to that model</strong>; only its answer is
+kept, in <code>work_labels</code> (team, task, what each classifier said, the label, both levels, cost). They give Reports → Work its
+agreement figures, and teach the embedding classifier: each type keeps the sum of its labeled prompts' embeddings
+(<code>work_centroids</code>, per embedding model), and its score blends in their average, by n ÷ (n + 20), as labels add up.</p>
+<p><strong>Reports → Work</strong> (<code>GET /v1/reports/work?start=&amp;end=</code>; finance and admins see every team or <code>team=</code>, team leads theirs):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Column</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tasks, Spent, Per task, Requests per task</td>
+<td>Counted by the <code>task</code> tag: every request of each task, summed</td>
+</tr>
+<tr>
+<td>Effort</td>
+<td>Easy, medium or hard by the task's requests: medium from <code>effort.medium_requests</code> (5), hard from <code>hard_requests</code> (25)</td>
+</tr>
+<tr>
+<td>Levels</td>
+<td>The levels the rules gave the type's tasks (<code>auto</code> requests only: a named model's requests have none)</td>
+</tr>
+<tr>
+<td>What the agents did</td>
+<td>The share of the type's tasks with each <code>work_did</code> flag, at the task's last request</td>
+</tr>
+<tr>
+<td>Classified by</td>
+<td>The share labeled by the rules and by each embedding model</td>
+</tr>
+</tbody>
+</table></div>
+<p>Beside it, <strong>How well it classifies</strong>: for each classifier, how many labeled tasks it agrees on; the pairs most often
+mistaken; and whether the rules' level matched the label's.</p>
+<h4 id="reporting-the-local-embedder">The local embedder</h4>
+<p><code>meritorder embedder</code> serves Model2Vec's static embedding models behind OpenAI's embeddings API (<code>/v1/embeddings</code>,
+<code>/v1/models</code>, <code>/healthz</code>), on CPU: a model is a table of token embeddings, and a text's embedding is the mean of its
+tokens' rows, so a long prompt takes under a millisecond (0.6 ms for 8,000 characters on a laptop). It's the work
+classifier's default model and the <code>local-embedder</code> backend in <code>config/models-embeddings.yaml</code>, so any application can use
+<code>potion-base-32m</code> (512 dimensions, 129 MB) or <code>potion-base-8m</code> (256, 30 MB) through <code>/v1/embeddings</code> at no cost, and
+nothing it's sent leaves your machines. They're MIT-licensed, and weaker than transformer embedding models: fine for
+classifying and clustering, not the first choice for retrieval.</p>
+<ul>
+<li>Docker Compose: <code>docker compose --profile embedder up -d</code>, with <code>MERITORDER_EMBEDDER=true</code> and <code>MERITORDER_EMBEDDER_KEY</code>
+  (any long random string) in <code>.env</code>: the embedder checks the key and the gateways send it.</li>
+<li>Helm: <code>embedder.enabled: true</code>, and <code>MERITORDER_EMBEDDER_KEY</code> in the env Secret.</li>
+<li>Other models: <code>MERITORDER_EMBEDDER_MODELS=minishlab/potion-base-32M,minishlab/potion-base-8M</code> (each served under its
+  name, lowercased, without the owner), and a route for each in the config. The default image has the <code>embedder</code> extra
+  (model2vec, numpy, tokenizers; no torch).</li>
+</ul>
 <h3 id="reporting-whats-built-and-what-isnt-yet">What's built and what isn't yet</h3>
 <div class="table-wrap"><table>
 <thead>
@@ -11570,8 +12058,12 @@ times as much from disk, and the time grows with it.</p>
 <td>Built</td>
 </tr>
 <tr>
-<td>Reports API under <code>/v1/reports/</code> (<code>summary</code>, <code>summary.csv</code>, <code>me</code>, <code>requests</code>, <code>requests.csv</code>, <code>levels</code>, <code>batches</code>, <code>bills</code>, <code>bills.csv</code>, <code>export.jsonl</code>, <code>gpu</code>, <code>gpu/whatif</code>, <code>gpu/breakeven</code>, <code>gpu/candidates</code>, <code>router</code>) with role scoping</td>
+<td>Reports API under <code>/v1/reports/</code> (<code>summary</code>, <code>summary.csv</code>, <code>me</code>, <code>requests</code>, <code>requests.csv</code>, <code>levels</code>, <code>batches</code>, <code>bills</code>, <code>bills.csv</code>, <code>export.jsonl</code>, <code>gpu</code>, <code>gpu/whatif</code>, <code>gpu/breakeven</code>, <code>gpu/candidates</code>, <code>router</code>, <code>work</code>) with role scoping</td>
 <td>Built</td>
+</tr>
+<tr>
+<td>Work types: tasks labeled by rules or embeddings, ledger tags <code>task</code>, <code>work</code>, <code>work_by</code>, <code>work_did</code>, Reports → Work, <code>/v1/reports/work</code>, labels from a model for a sample, <code>meritorder embedder</code> (<a href="#reporting-work-types">below</a>)</td>
+<td>Built; the embedder run locally on Model2Vec's models, the rest tested against mocks; not yet run on real traffic</td>
 </tr>
 <tr>
 <td>The learned router's shadow report: Reports → Learned router, <code>/v1/reports/router</code>, <code>meritorder router report</code> (<a href="#routing-the-shadow-report">03</a>)</td>
@@ -13935,7 +14427,177 @@ on past the team's and the person's budgets by that share; the organization's bu
 can't see. Moving tasks already under way: the cache rebuild can cost more than the step saves. Grace by default: a
 budget should mean what it says unless the team decides otherwise.</p>
 <p><strong>Revisit if:</strong> teams want named models stepped down to the nearest cheaper model, or a second step (level 2 at 80%,
-level 1 at 95%).</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+level 1 at 95%).</p>
+<h3 id="decisions-75-an-mcp-gateway-servers-registered-once-reached-with-a-merit-order-key-tools-pinned">75. An MCP gateway: servers registered once, reached with a Merit Order key, tools pinned</h3>
+<p><strong>Why:</strong> Agents get their tools from MCP servers, and each person wiring up each server with their own tokens leaves
+an organization with no record of what its agents call and no say over which tools they get. Other gateways (LiteLLM,
+Kong, Azure API Management, agentgateway) ship an MCP gateway; it was the largest gap in a survey of other gateways (November 2026). Tool
+traffic is also where the attacks that work against agents land: a server that rewrites a tool's description after
+it's been trusted (the "rug pull" Invariant's MCP-Scan pins against), descriptions that address the model, and keys
+sent to or returned by a tool.</p>
+<p><strong>How:</strong> <code>mcp.servers</code> registers each server with the gateway's credential for it (or <code>forward</code>, each person's own),
+and <code>/mcp/&lt;server&gt;</code> proxies MCP's Streamable HTTP transport. Callers sign in with their Merit Order key, as for models,
+and the key is never sent on (MCP forbids passing a client's token through). A team's <code>mcp.servers</code> and <code>mcp.tools</code>
+globs decide what it sees and can call; tool lists are filtered rather than calls only refused, so the agent never
+plans around a tool it can't use. Each tool's definition is hashed when first seen (trust on first use); a change is
+recorded, and with <code>pinning: enforce</code> the tool is hidden and its calls refused until an admin approves the new
+definition, having seen both. <code>secrets: block</code> refuses calls whose arguments carry a key and replaces keys in results.
+A refusal is a tool result with <code>isError</code>, which the agent reads and can explain, not a protocol error. A server's
+session ID is bound to the person who opened it. Every call is logged without its arguments or results, like request
+screening keeps only kinds. Messages otherwise pass through unchanged, event streams included, so nothing the
+protocol adds later breaks.</p>
+<p><strong>Not chosen:</strong> One endpoint joining every server's tools: it would make the gateway an MCP server with its own
+sessions and tool-name prefixes, while per-server endpoints keep each server's own behaviour. OAuth for agents: they
+already hold a Merit Order key, and the gateway's OIDC providers (Entra, Google) don't offer the dynamic client
+registration MCP clients expect. Brokering each person's OAuth tokens to servers: a token store and consent flows,
+worth it once teams need servers that act as each person and <code>forward</code> isn't enough. Running stdio servers in the
+gateway: running other people's code next to the gateway's credentials. A detector on tool results: as for request
+screening (decision 71), the fixed rules can be measured first.</p>
+<p><strong>Revisit if:</strong> teams want one MCP endpoint for all their tools, servers that need per-person OAuth, or a limit per tool.</p>
+<h3 id="decisions-76-what-agents-bring-limited-in-their-model-requests">76. What agents bring, limited in their model requests</h3>
+<p><strong>Why:</strong> The MCP gateway (decision 75) covers servers registered with it, but agents also load MCP servers and skills
+from the person's machine, and teams asked to turn those off from Merit Order. The gateway never sees those servers'
+traffic, but every model request lists the tools the agent offers and, in its prompt, the skills it may use.</p>
+<p><strong>How:</strong> A team's <code>agent_tools</code> names allowed MCP servers (by the agent's name for them), other tools and skills, as
+globs. The gateway reads them from each request in the three harnesses' own forms (Claude Code's and Codex's
+<code>mcp__&lt;server&gt;__&lt;tool&gt;</code> tools, Codex's namespaces, and Claude Code's list of deferred tools and what its ToolSearch
+loads; Claude Code's skill reminder, Codex's <code>&lt;skills_instructions&gt;</code>,
+pi's <code>&lt;available_skills&gt;</code>) and, in enforce mode, leaves out what isn't allowed before anything else reads the request.
+The result depends only on the request and the policy, so it's the same every turn and prompt caches keep hitting.
+shadow tags and lists without changing anything, as screening and pinning start. The Tools page lists what each
+team's agents offer, from a hash per team written at most every ten minutes per name.</p>
+<p><strong>Not chosen:</strong> Refusing the request instead of filtering it: the agent would fail every turn rather than work without
+the tool. Rewriting the model's tool calls in responses: the agent runs them, so a call to a tool it was never offered
+doesn't happen. Stopping a person's own <code>/skill</code> or a file read of a skill: that's the person acting on their own
+machine, for the agent's managed settings to decide.</p>
+<p><strong>Revisit if:</strong> the harnesses change how they name tools or list skills (the patterns are in agenttools.py and its
+tests), or a fourth harness needs supporting.</p>
+<h3 id="decisions-77-ocr-mistrals-api-priced-per-page-routed-like-embeddings">77. OCR: Mistral's API, priced per page, routed like embeddings</h3>
+<p><strong>Why:</strong> Teams wanted to send a document and get its text back, through the gateway that already keeps their keys,
+budgets and data policy, with the detail a document model gives (boxes, tables, confidence, structured fields) when asked.</p>
+<p><strong>How:</strong> <code>POST /v1/ocr</code> takes and returns Mistral's OCR API, the one LiteLLM's <code>/ocr</code> follows too, so existing clients work,
+with a multipart upload and a <code>text</code> field (and <code>Accept: text/markdown</code>) for the plain case. OCR models are a model kind
+of their own, routed as embeddings are (the named model's cheapest healthy backend, fallback, never another model), priced
+per page from LiteLLM's list, with the pages counted before sending where possible so the per-request limit holds.
+Agents use it through <code>meritorder ocr</code> from their shell, which works the same in Claude Code, Codex and pi, and its output
+counts as untrusted content for screening.</p>
+<p><strong>Not chosen:</strong> OCR inside the gateway (Tesseract and the like): a model in the request path, and far behind current
+document models. Fetching documents from URLs in the gateway: it would reach addresses only the gateway can (SSRF); a URL
+goes to the provider as it is. An MCP tool for it: an agent would have to write the file into the tool call as base64,
+through its own output tokens, so a shell command that uploads the file is cheaper and faster. Vision chat models as an
+OCR engine: they work (Claude, Gemini and GPT read PDFs through <code>/v1/messages</code> already) but give no boxes or confidence and
+cost more per page; worth adding as a fallback engine if a team needs one.</p>
+<p><strong>Revisit if:</strong> teams send OCR in bulk (Mistral's batch API takes <code>/v1/ocr</code> at half price, and the batch prices are already
+read), need another provider's document API (Azure Document Intelligence, Textract, Document AI: each needs a translator),
+or volume makes self-hosted OCR models on the GPUs worth it.</p>
+<h3 id="decisions-78-work-types-for-reports-each-task-labeled-once-by-rules-or-a-local-embedding-model">78. Work types for reports: each task labeled once, by rules or a local embedding model</h3>
+<p><strong>Why:</strong> Reports said what was spent and on which models, not on what work. An organization running coding agents wants
+to know how much goes to bug fixes, tests, reviews or features, how hard those tasks turn out to be, and what the agents
+actually did, cheaply enough to run on every task and without keeping prompts.</p>
+<p><strong>How:</strong> each task (a person's prompt and every request an agent sends to carry it out; the gateway already finds where
+one starts, sessions.is_task_boundary) is labeled once, when it starts, and every request of it carries the label as ledger
+tags: <code>task</code>, <code>work</code>, <code>work_by</code> and <code>work_did</code>, so every report that groups by a tag works on them, and Reports → Work
+counts tasks. Each team picks its classifier. The rules (the default) read the Claude Code subagent type, a slash
+command, then the prompt's wording, in the request path at no cost. The embedding classifier compares the prompt's
+embedding with each type's examples (the mean of the three closest); its embedding starts with the task and runs while the
+model answers, and the first answer waits for it at most 300 ms, so it adds no latency in practice. Its default model is
+Model2Vec's potion-base-32M on <code>meritorder embedder</code>: a static embedding table, no neural network, under a millisecond a
+prompt on one CPU core, free, and nothing leaves the machine; any embedding model the gateway routes works too (with
+text-embedding-3-small, about $1 per 100,000 tasks). On 29 prompts written for the test across 12 types, with no
+training, it named 79% right, potion-base-8M 72%, and the rules 55% (they left 11 as <code>other</code>); a small set, so the labels
+are how a real organization's figure is found. Labels from a cheap model, for a sample of task starts (off by default, with a
+required monthly cap), measure how often each classifier agrees, and teach the embedding classifier: each type keeps the
+sum of its labeled prompts' embeddings, and its score blends in their average as labels add up. What the agent did comes
+from its tool calls (edits by kind of file, test and build runs, git, ops tools, SQL, web reads), the same reading as the
+coding outcomes. Difficulty is two numbers: the level the rules gave (predicted) and the task's effort by its requests
+(easy, medium, hard), with the labeled level beside the predicted one.</p>
+<p><strong>Not chosen:</strong> a model call on every task (an LLM labeling everything): a cost per task, latency or a queue, and prompts
+sent to another model for analytics. Storing prompts to classify them later: the gateway keeps no content (decision 5).
+A trained classifier head on stored embeddings: it needs each prompt's vector kept; a sum per type keeps nothing of any
+one prompt once a few are in. A local transformer model in the gateway: the request path stays free of models (the owner's
+choice for screening as well); the embedder is its own service, and a static model needs no GPU.</p>
+<p><strong>Revisit if:</strong> the labels show a classifier agreeing less than about 70% for a type that matters; teams want types per
+team rather than one list; or tasks need relabeling after the fact (the ledger's tags are written once).</p>
+<h3 id="decisions-79-secrets-in-requests-redacted-with-a-marker-thats-the-same-every-turn-or-new-ones-blocked">79. Secrets in requests: redacted with a marker that's the same every turn, or new ones blocked</h3>
+<p><strong>Why:</strong> agents read <code>.env</code> files, print connection strings and paste tokens, and everything in the conversation goes to
+the provider, on every turn after. Shadow screening (decision 71) counted keys; teams asked for them not to leave.</p>
+<p><strong>How:</strong> per team, <code>screening.secrets: redact</code> replaces each secret in what goes to the provider (system prompt,
+messages, tool results and calls, embedding inputs, <code>count_tokens</code>, batch lines) with <code>[REDACTED:&lt;kind&gt;:&lt;8 hex&gt;]</code> before
+anything else reads the request. The hex is the start of the secret's SHA-256, so the whole history is redacted the same
+way on every turn and every gateway: the bytes don't change turn to turn, so provider prompt caches keep hitting, and the
+model can tell two keys apart. <code>block</code> refuses a request whose new messages (after the model's last turn) carry one, and
+redacts the history. Patterns, not a model: provider prefixes, whole private key blocks, URL passwords (only the password
+replaced), JWTs, Azure keys and SAS signatures, and random-looking values assigned to a secret's name (12+ characters,
+3+ bits of entropy each, placeholders excluded). Each pattern runs only when its literal prefix is in the text, and a long
+text already scanned is remembered by its digest, so a 500 KB conversation costs about 1.5 ms a turn.</p>
+<p><strong>Not chosen:</strong> reversible redaction (the gateway putting the real key back in the model's tool calls): it would make
+the gateway a store of secrets, and the model would then use keys it was never shown. Random markers: they'd change every
+turn and break the prompt cache. Blocking by default: a blocked secret stops the conversation until the person takes it
+out; redaction stops no one. A detector model: the request path stays free of models.</p>
+<p><strong>Revisit if:</strong> secrets show up in responses (the model writing a key it read before redaction was on); teams need their
+own patterns; or generic assigned values flag too much on real traffic (<code>meritorder_secrets_redacted_total{kind=
+"assigned_secret"}</code> says how often).</p>
+<h3 id="decisions-80-risky-tool-calls-are-held-back-in-the-answer-not-refused-in-the-next-request">80. Risky tool calls are held back in the answer, not refused in the next request</h3>
+<p><strong>Why:</strong> request screening (decision 71) sees an agent's tool calls only when the agent sends their results, after it ran
+them. Blocking there is too late: the download has been piped into the shell. The only place a gateway can stop a call
+is the answer that makes it.</p>
+<p><strong>How:</strong> per team, <code>screening.tool_calls</code> reads each answer in the backend's format before it's translated for the client
+(so one reader serves Claude Code, Codex and pi on any backend). A tool call is held until its arguments are complete
+(Anthropic: its content block's stop; Chat Completions: the finish reason), then checked with the same rules screening
+uses; a risky one is replaced with a short text saying what was held back and why, and an answer left with no call ends
+as a normal turn, so the agent stops and the person reads it. <code>after_untrusted</code> holds calls only once the session has
+read untrusted content, the shape of a prompt injection, where false alarms cost least; <code>always</code> holds every risky call.
+Text is never held, and with the setting off nothing is: the guard only counts secrets the model writes.</p>
+<p><strong>Not chosen:</strong> refusing the whole answer (the agent would retry, or lose the turn's text); asking the person to approve
+(the gateway has no channel to them; Claude Code's own permission prompts do that, and this is the layer for agents run
+with them off); a detector model on untrusted results (that's the next step, as an option, not in the request path by
+default).</p>
+<p><strong>Revisit if:</strong> <code>meritorder_tool_calls_blocked_total</code> shows the rules holding back calls people meant (they'd run them by
+hand, or turn it off). (Codex's <code>apply_patch</code> is read for the files it writes since 30 Nov 2026: decision 81.)</p>
+<h3 id="decisions-81-input-normalization-base64-and-hex-decoded-and-read-with-the-same-rules">81. Input normalization: base64 and hex decoded and read with the same rules</h3>
+<p><strong>Why:</strong> the simplest way past a pattern is to encode what it looks for: a key in a Kubernetes Secret's base64, a
+<code>curl | sh</code> as <code>echo … | base64 -d | bash</code>, a lookalike letter in a domain.</p>
+<p><strong>How:</strong> runs of 24 or more base64 (standard or URL-safe) or hex characters are decoded, and kept only when they decode
+to text (UTF-8, 95% printable): hashes, ids and binary data decode to noise and are dropped, so no new false alarms come
+from them. The decoded text goes through the same rules (keys, hidden characters, the shell rules, as <code>encoded_&lt;kind&gt;</code>),
+and redaction replaces an encoded secret's whole run. Two new rules: decoding something into a shell (<code>decode_to_shell</code>),
+and words mixing Latin with Cyrillic or Greek letters (<code>homoglyph</code>). It adds well under a millisecond to a turn.</p>
+<p><strong>Added (30 Nov 2026):</strong> runs of 8 or more percent-encoded bytes and of <code>\x</code>, <code>\u</code> or octal escapes, decoded the same way
+(<code>printf '\x63\x75...' | bash</code>, a URL whose query carries a command); and Codex's <code>apply_patch</code>, read for the files it
+adds, updates or moves to, so a patch to an agent's, editor's or shell's configuration, a git hook or a CI workflow is a
+<code>config_write</code> like an Edit or Write to it. A cheap count of <code>%</code> and <code>\</code> skips the new patterns in text without enough of
+them; a 200 KB tool result still decodes in a few milliseconds.</p>
+<p><strong>Not chosen:</strong> ROT13, gzip and nested encodings: each adds false alarms for little gain; added when screening's numbers
+show a need. Redacting a percent-encoded or escaped secret (rare in practice; it's found and counted).</p>
+<h3 id="decisions-82-moderation-openais-free-endpoint-on-each-tasks-first-prompt-beside-the-call-in-shadow-before-routing-to-act">82. Moderation: OpenAI's free endpoint on each task's first prompt; beside the call in shadow, before routing to act</h3>
+<p><strong>Why:</strong> a team serving people outside engineering (support bots, an internal assistant) wants to know when prompts ask
+for harm, and to send those only to models trained to handle them, without a guard model in the request path.</p>
+<p><strong>How:</strong> per team, the prompt that starts a task (what a person wrote, never tool results) goes to OpenAI's moderation
+endpoint (<code>omni-moderation-latest</code>, free with an OpenAI key). In shadow it runs beside the model call, adding nothing,
+and the row records the categories. To act on it (route, refuse), routing has to know first, so it waits, at most
+<code>wait_ms</code> (800 ms; the endpoint usually answers in a few hundred), once per task: the result holds for the task's later
+requests. Route keeps a flagged task to <code>safe_models</code>; refuse refuses it. A failed or late check lets the request through,
+tagged: the check never becomes the reason work stops.</p>
+<p><strong>Not chosen:</strong> moderating every request (agent turns are tool results, already the subject of screening), or tool
+results (other people's words, where moderation's categories mean little); a local classifier (the owner's choice: no
+model in the request path); refusing on a failed check (an outage at OpenAI would stop every team using it).</p>
+<p><strong>Revisit if:</strong> teams need another provider's moderation (Azure AI Content Safety, Bedrock Guardrails), or want the
+check on responses too.</p>
+<h3 id="decisions-83-a-sampled-audit-of-untrusted-content-checked-by-a-model-after-the-fact">83. A sampled audit of untrusted content, checked by a model after the fact</h3>
+<p><strong>Why:</strong> screening counts the shape of an attack (a risky call after untrusted content) and holds calls back, but can't
+say how often what agents read actually tries to steer them. A security team wants that rate per team, and the rest of
+the request-security layers' numbers in one place.</p>
+<p><strong>How:</strong> per team, a share (5%) of the untrusted tool results the gateway already sees is kept in memory and sent, in the
+background, to a cheap model (auto at level 3) asking whether it holds instructions aimed at the AI; only the verdict
+and a short label are kept. Like judged labels, it's an internal client of the team, spending against its budget and a
+required monthly cap, tagged so no savings are claimed for it. Reports → Security joins it with the ledger's screening,
+redaction, held-call and moderation tags.</p>
+<p><strong>Not chosen:</strong> checking every untrusted result (cost, and a model call per web fetch); checking in the request path (the
+owner's rule: no model there); a dedicated injection classifier (Prompt Guard and the like): published ones miss most
+attacks on agents and flag much ordinary content (decision 71), and a general model asked plainly is the better judge
+for a rate measured after the fact.</p>
+<p><strong>Revisit if:</strong> the rate is high enough that teams want it acted on (holding back calls after untrusted content is the
+lever, decision 80), or the audit's verdicts and screening's disagree often.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),
@@ -16425,6 +17087,16 @@ the harness set up itself isn't counted as a Merit Order saving, because it woul
 GPU chargeback, its cost at the model's API price, and its cost on the baseline model.</p>
 <p>So far only OpenRouter's recorded costs have been compared with a real bill (by hand: they matched for every request).
 The other bill sources run against mocks.</p>
+<h4 id="feature-sheet-what-the-work-is-work-types-per-task">What the work is: work types per task</h4>
+<p>Each task (a person's prompt and every request an agent sends for it) is labeled once with what it asks for: a bug
+fix, tests, a review, a feature, docs, ops, data work and so on. Its requests carry the label, so spend splits by work
+type, and Reports → Work shows each type's tasks, cost per task, how many requests a task took (easy, medium, hard),
+its levels, and what the agents did (edited tests, ran the suite, ran a build). Each team picks the rules (free, in the
+request path), a local embedding model (Model2Vec on CPU through <code>meritorder embedder</code>: free, nothing leaves your
+machines, no added latency), any other embedding model, or off. A cheap model can label a small sample under a monthly
+cap, to show how often the classifier is right and to teach it. No prompt is kept: only the labels (<a href="#reporting-work-types">08</a>).
+On 29 prompts written for the test, the local model named 79% right with no training and the rules 55%; not yet run on
+real traffic.</p>
 <h3 id="feature-sheet-how-it-judges-and-routes">How it judges and routes</h3>
 <figure class="diagram"><pre class="mermaid">flowchart LR
     BENCH[&quot;Published benchmarks&lt;br/&gt;(Epoch AI, daily)&quot;] --&gt; SCORES[&quot;Model scores&lt;br/&gt;1 to 5 per kind of work&quot;]

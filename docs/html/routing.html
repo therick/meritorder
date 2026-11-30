@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 03</div>
   <h1>Routing</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -2053,6 +2053,19 @@ gets the strong model at ~zero cost. Three guardrails keep this from backfiring:
 </ul>
 <p>And one move happens even mid-task, because staying would fail: the conversation has outgrown the
 model's context window (below).</p>
+<h2 id="older-model-names">Older model names</h2>
+<p>A request that names another version of a configured model, such as <code>claude-sonnet-4-5</code> from a settings file, a script
+or an older client, matches the model through its aliases (<code>claude-sonnet-*</code>) and gets the model's current version
+(<code>claude-sonnet-5-5</code>). The response says so: <code>x-meritorder-upgraded-from: claude-sonnet-4-5</code>. <code>routing.upgrade_versions</code>
+(on by default; Configuration → Routing) turns it off: then only the model's name, aliases without a version
+(<code>sonnet</code>) and the version its routes serve are accepted, and another version gets a 404 that names the current one.
+To serve an older version on purpose, configure it as its own model.</p>
+<p>Settings the current version refuses are fitted to it on the way out (formats/thinking.py). An old thinking budget
+(<code>thinking: {type: enabled, budget_tokens}</code>), which Fable, Opus 4.7 and later, Sonnet 5 and later and Haiku 5.5 refuse,
+becomes adaptive thinking; when the request names no effort, the budget sets one (under 4,096 tokens <code>low</code>, under 16,384
+<code>medium</code>, under 32,768 <code>high</code>, otherwise <code>xhigh</code>, at the nearest level the model has). <code>thinking: {type: disabled}</code>,
+which Fable, Opus 5.5 and Sonnet 5.5 refuse, becomes <code>between_tools</code> on Sonnet 5.5 and low effort on the others.
+Models that take the settings as sent aren't touched.</p>
 <h2 id="context-windows">Context windows</h2>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
 <ul>
@@ -2179,6 +2192,34 @@ get no <code>route_features</code> row, auto or named. The labels are what follo
 stream, asking again in a new session), and none of that can follow a batch request: every one would look like a
 success, and one followed by the same person's live request with similar words would look like someone giving up
 (decision 45).</p>
+<h2 id="ocr">OCR</h2>
+<p><code>POST /v1/ocr</code> reads a document (PDF, image, Word, PowerPoint) into text. It speaks Mistral's OCR API, so Mistral's SDK
+and LiteLLM's <code>ocr()</code> work unchanged, and takes a plain upload too:</p>
+<pre><code class="language-bash">curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -F file=@scan.pdf                    # the reply, with `text`
+curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -H &quot;accept: text/markdown&quot; -F file=@scan.pdf   # the text alone
+meritorder ocr scan.pdf                                                              # the same, from the CLI
+</code></pre>
+<p>The reply is Mistral's (<code>pages</code>, each with its <code>markdown</code>, <code>tables</code>, <code>images</code>, <code>dimensions</code>, and <code>blocks</code> and
+<code>confidence_scores</code> when asked for; <code>document_annotation</code>; <code>usage_info.pages_processed</code>) plus <code>text</code>, every page's
+markdown joined. More detail is Mistral's own options: <code>include_blocks</code> (paragraph boxes and block types),
+<code>confidence_scores_granularity</code> (page, block or word), <code>table_format</code>, <code>extract_header</code>/<code>extract_footer</code>,
+<code>include_image_base64</code>, and annotations (<code>document_annotation_format</code>, <code>bbox_annotation_format</code>: fields read from the
+page against a JSON Schema, priced higher).</p>
+<p><strong>Routing</strong> is the embeddings rule: OCR models (<code>kind: ocr</code>) are never swapped for one another, so a request goes only to
+backends serving the model it names, the cheapest healthy one first, with fallback. No model, or <code>ocr</code>, is the <code>ocr</code>
+tier: the cheapest priced OCR model (Mistral OCR 3 as shipped), unless <code>tiers.ocr.model</code> names one. The shipped models
+are <code>mistral-ocr</code> (OCR 4.1, on Mistral's API: blocks and confidence scores), <code>mistral-ocr-3</code> (half the price) and
+<code>mistral-ocr-4-0</code> (OCR 4.0 in Microsoft Foundry, off until deployed: <code>MERITORDER_FOUNDRY_MISTRAL=true</code>). Foundry reads a
+document only from the request, so a document given by URL skips it. The gateway never fetches a URL itself.</p>
+<p><strong>Prices</strong> are per page (<code>per_page</code>, and <code>per_annotated_page</code> for a request asking for annotations), from LiteLLM's list
+like other direct-API prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, or an
+inline PDF's page objects), and the per-request cost limit applies to that; a document whose pages can't be counted (at a
+URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request names its <code>pages</code>. What's
+charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
+<code>client_format</code> <code>ocr</code>, and <code>ocr_annotated</code> as a tag. The data-policy headers, budgets, rate limits and the opt-in
+response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
+<p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
+untrusted content, like a web fetch (<a href="auth-and-spend.html#request-screening">06</a>).</p>
 <h2 id="when-a-model-refuses">When a model refuses</h2>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API

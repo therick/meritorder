@@ -76,10 +76,14 @@ SHELL_RULES: list[tuple[str, re.Pattern]] = [
                                    r"(?:\.ssh/|id_(?:rsa|ed25519|ecdsa)\b|\.aws/credentials|\.netrc\b|\.git-credentials|\.npmrc\b|"
                                    r"\.pypirc\b|\.kube/config|(?:^|[\s/])\.env(?:\.\w+)?\b|\.docker/config\.json)")),
     ("config_write", re.compile(r">>?\s*~?[\w./-]*(?:\.(?:bash|zsh)rc|\.profile|\.bash_profile|\.git/hooks/[\w-]+|"
-                                r"\.claude/settings[\w.]*\.json|\.mcp\.json|\.cursor/mcp\.json|\.vscode/settings\.json)\b")),
+                                r"\.claude/settings[\w.]*\.json|\.mcp\.json|\.cursor/mcp\.json|\.vscode/settings\.json|\.codex/config\.toml|"
+                                r"\.pi/(?:agent/)?settings\.json)\b")),
 ]
 CONFIG_PATHS = re.compile(r"(?:^|/)(?:\.claude/settings[\w.]*\.json|\.mcp\.json|\.cursor/mcp\.json|\.vscode/(?:settings|tasks)\.json|"
-                          r"\.git/hooks/[\w-]+|\.(?:bash|zsh)rc|\.profile|\.bash_profile|\.github/workflows/[\w.-]+)$")
+                          r"\.git/hooks/[\w-]+|\.(?:bash|zsh)rc|\.profile|\.bash_profile|\.github/workflows/[\w.-]+|"
+                          r"\.codex/config\.toml|\.pi/(?:agent/)?(?:settings|models)\.json|\.pi/(?:agent/)?extensions/[\w./-]+)$")
+# The files an apply_patch patch writes (Codex's format: "*** Update File: path", "*** Move to: path").
+PATCH_FILES = re.compile(r"^\s*\*\*\* (?:Update File|Add File|Move to): (.+?)\s*$", re.M)
 RISKY = {"pipe_to_shell", "upload", "dns_exfil", "credential_read", "config_write", "secret_in_tool_call", "decode_to_shell"}
 
 # Tools whose results are someone else's words: fetched pages and search results.
@@ -188,6 +192,9 @@ def _path(args: dict) -> str:
 
 B64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{24,}={0,2}(?![A-Za-z0-9+/=_-])")
 HEX = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){16,}(?![0-9A-Fa-f])")
+# Percent-encoding (%63%75...) and escapes (\x63, \u0063, octal \143) as printf, echo -e and most languages read them.
+PERCENT = re.compile(r"(?:%[0-9A-Fa-f]{2}){8,}")
+ESCAPES = re.compile(r"(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[0-7]{3})){8,}")
 MAX_DECODED = 20  # encoded runs decoded in one text
 # A word mixing Latin letters with Cyrillic or Greek ones: "pаypal" with a Cyrillic а. Real words rarely do.
 MIXED_SCRIPT = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[\u0370-\u03ff\u0400-\u04ff])\w{3,}\b")
@@ -207,7 +214,8 @@ def _printable(raw: bytes) -> str | None:
 
 
 def decoded(text: str) -> list[str]:
-    """What base64 (standard or URL-safe) and hex runs in the text decode to, where that's text."""
+    """What base64 (standard or URL-safe), hex, percent-encoded and escaped runs in the text decode to, where that's
+    text."""
     out: list[str] = []
     if len(text) < 24:
         return out
@@ -225,8 +233,29 @@ def decoded(text: str) -> list[str]:
         if (t := _printable(bytes.fromhex(m.group(0)))) is not None:
             out.append(t)
         if len(out) >= MAX_DECODED:
+            return out
+    for m in PERCENT.finditer(text) if text.count("%") >= 8 else ():
+        if (t := _printable(bytes.fromhex(m.group(0).replace("%", "")))) is not None:
+            out.append(t)
+        if len(out) >= MAX_DECODED:
+            return out
+    for m in ESCAPES.finditer(text) if text.count("\\") >= 8 else ():
+        if (t := _unescape(m.group(0))) is not None:
+            out.append(t)
+        if len(out) >= MAX_DECODED:
             break
     return out
+
+
+def _unescape(run: str) -> str | None:
+    """An escaped run as text: all \\u escapes (code points), or \\x and octal ones (bytes, read as UTF-8)."""
+    parts = run.split("\\")[1:]
+    if all(p[0] == "u" for p in parts):
+        return _printable("".join(chr(int(p[1:], 16)) for p in parts).encode("utf-8", "replace"))
+    if any(p[0] == "u" for p in parts):
+        return None
+    values = [int(p[1:], 16) if p[0] == "x" else int(p, 8) for p in parts]
+    return _printable(bytes(values)) if max(values) < 256 else None
 
 
 def _blob(args: dict) -> str:
@@ -247,9 +276,24 @@ def risky_call(name: str, args: dict) -> list[str]:
             kinds += [f"encoded_{kind}" for kind, rx in SHELL_RULES if rx.search(d) and f"encoded_{kind}" not in kinds]
             if _secrets(d) and "secret_in_tool_call" not in kinds:
                 kinds.append("secret_in_tool_call")
-    if name in EDIT_TOOLS and CONFIG_PATHS.search(_path(args)):
+    if any(CONFIG_PATHS.search(f) for f in _edited(name, args)):
         kinds.append("config_write")
     return kinds
+
+
+def _edited(name: str, args: dict) -> list[str]:
+    """The files a tool call writes: an edit tool's path, the files an apply_patch patch adds, updates or moves to (as a
+    function, Codex's custom tool, or a shell command running ``apply_patch``)."""
+    if name in EDIT_TOOLS or name.endswith("apply_patch"):
+        if p := _path(args):
+            return [p]
+        patch = args.get("input") or args.get("patch") or ""
+        return PATCH_FILES.findall(patch[:READ]) if isinstance(patch, str) else []
+    if _shell(name):
+        cmd = _command(args)
+        if "*** Begin Patch" in cmd:
+            return PATCH_FILES.findall(cmd)
+    return []
 
 
 def _secrets(text: str) -> set[str]:

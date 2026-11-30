@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 08</div>
   <h1>Reporting</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#data-flow">Data flow</a></li><li><a href="#savings-numbers-have-to-stand-up-to-scrutiny">Savings numbers have to stand up to scrutiny</a></li><li><a href="#gpu-time-in-spend">GPU time in spend</a></li><li><a href="#whats-tracked">What&#x27;s tracked</a></li><li><a href="#views-console-pages">Views (console pages)</a></li><li><a href="#who-sees-what">Who sees what</a></li><li><a href="#ways-to-get-reports">Ways to get reports</a></li><li><a href="#exporting-the-ledger">Exporting the ledger</a></li><li><a href="#checking-costs-against-the-bills">Checking costs against the bills</a></li><li><a href="#prometheus-and-grafana">Prometheus and Grafana</a></li><li><a href="#cost-allocation-tags">Cost allocation tags</a></li><li><a href="#storage-and-scale">Storage and scale</a></li><li><a href="#whats-built-and-what-isnt-yet">What&#x27;s built and what isn&#x27;t yet</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#data-flow">Data flow</a></li><li><a href="#savings-numbers-have-to-stand-up-to-scrutiny">Savings numbers have to stand up to scrutiny</a></li><li><a href="#gpu-time-in-spend">GPU time in spend</a></li><li><a href="#whats-tracked">What&#x27;s tracked</a></li><li><a href="#views-console-pages">Views (console pages)</a></li><li><a href="#who-sees-what">Who sees what</a></li><li><a href="#ways-to-get-reports">Ways to get reports</a></li><li><a href="#exporting-the-ledger">Exporting the ledger</a></li><li><a href="#checking-costs-against-the-bills">Checking costs against the bills</a></li><li><a href="#prometheus-and-grafana">Prometheus and Grafana</a></li><li><a href="#cost-allocation-tags">Cost allocation tags</a></li><li><a href="#storage-and-scale">Storage and scale</a></li><li><a href="#work-types">Work types</a></li><li><a href="#whats-built-and-what-isnt-yet">What&#x27;s built and what isn&#x27;t yet</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -391,7 +391,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.</p>
 <tr>
 <td><strong>Reports</strong></td>
 <td>Everyone (scoped to their role)</td>
-<td>Overview: spend vs baseline by day, savings by cause by day, spend by model, and (not for people who see only their own requests) the top teams and top users; breakdowns by team, person, model, backend, day, or tag; Requests (not for finance): the ledger a page at a time, filtered and sorted on the gateway, with a detail drawer and CSV (<a href="#the-requests-view-reports--requests">below</a>); Levels: how <code>auto</code> gives a request its level (the rules in effect and Claude Code's side jobs) and, for each level, the models the person's team may use, cheapest first, and (admins, team leads) whether each level is too high or too low for the work, from exploration (below); Batches: each batch's status, providers, estimated and actual cost and savings (admins can cancel any, people their own); CSV; Bills (finance and admins): the ledger against each provider's own cost data; Learned router (admins, team leads): where it and the rules disagree, what each would cost, and the outcomes, with its model versions and training (admins), and judged labels: how many, what they cost, how far they agree with the outcome signals, and each team's month against its cap; which store answered each view</td>
+<td>Overview: spend vs baseline by day, savings by cause by day, spend by model, and (not for people who see only their own requests) the top teams and top users; breakdowns by team, person, model, backend, day, or tag; Requests (not for finance): the ledger a page at a time, filtered and sorted on the gateway, with a detail drawer and CSV (<a href="#the-requests-view-reports--requests">below</a>); Levels: how <code>auto</code> gives a request its level (the rules in effect and Claude Code's side jobs) and, for each level, the models the person's team may use, cheapest first, and (admins, team leads) whether each level is too high or too low for the work, from exploration (below); Batches: each batch's status, providers, estimated and actual cost and savings (admins can cancel any, people their own); Security (not for people who see only their own requests): screening's findings, secrets redacted, tool calls held back, moderation, and the security audit's injection rate (<a href="auth-and-spend.html#security-audit">06</a>); Work (not for people who see only their own requests): tasks by work type, their cost, levels, effort, what the agents did, and how often the classifier agrees with a model's labels (<a href="#work-types">below</a>); CSV; Bills (finance and admins): the ledger against each provider's own cost data; Learned router (admins, team leads): where it and the rules disagree, what each would cost, and the outcomes, with its model versions and training (admins), and judged labels: how many, what they cost, how far they agree with the outcome signals, and each team's month against its cap; which store answered each view</td>
 </tr>
 <tr>
 <td><strong>GPUs</strong></td>
@@ -1656,6 +1656,129 @@ the rollup 2.3 GB. Seconds, median of three:</p>
 </table></div>
 <p>Up to a month, three times the rows cost ClickHouse little: the day-and-team order finds them. Over a year it reads three
 times as much from disk, and the time grows with it.</p>
+<h2 id="work-types">Work types</h2>
+<p>What each task asks for: writing a feature, fixing a bug, writing tests, reviewing code, and so on (decision 78). A task
+is a person's prompt and every request an agent sends to carry it out. It's labeled once, when it starts, and every
+request of it carries the label as ledger tags, so anything that groups by a tag (Breakdown → Work, <code>group_by=tag:work</code>,
+the CSV and the ledger export) splits by it:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Tag</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>task</code></td>
+<td>The task's id: 12 hex characters, new at each task start</td>
+</tr>
+<tr>
+<td><code>work</code></td>
+<td>Its work type: one of <code>classification.types</code>, or <code>other</code> when none matched</td>
+</tr>
+<tr>
+<td><code>work_by</code></td>
+<td>What set it: <code>rules</code>, or the embedding model's name</td>
+</tr>
+<tr>
+<td><code>work_did</code></td>
+<td>What the agent has done so far in the task, from its tool calls: <code>edit_code</code>, <code>edit_tests</code>, <code>edit_docs</code>, <code>edit_config</code> (an edit, by the kind of file), <code>ran_tests</code>, <code>ran_build</code>, <code>ran_git</code>, <code>ran_ops</code> (docker, kubectl, terraform, cloud CLIs), <code>ran_sql</code>, <code>web</code> (a fetch or search)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Clients can't set these (they're the gateway's, like <code>compression</code>). Nothing of the prompt is kept: only the labels.</p>
+<p><strong>The types.</strong> Twelve ship (<code>config.py</code>, <code>work_types.py</code>): review, tests, docs, ops, refactor, bugfix, design, data,
+explain, feature, writing, question. Each has a description, wording rules (regular expressions), the Claude Code subagent
+types and slash commands that are it, and example prompts. Edit them under Config → Reporting → Work types, or in YAML:</p>
+<pre><code class="language-yaml">classification:
+  embedding_model: potion-base-32m     # the default: Model2Vec on `meritorder embedder`
+  min_score: 0.2                       # a best match under this leaves the task to the rules
+  effort: {medium_requests: 5, hard_requests: 25}
+  types:                               # replaces the shipped list; the first type whose wording matches wins
+    - name: migration
+      description: &quot;Database migrations and schema changes&quot;
+      words: ['\bmigration\b', '\balembic\b']
+      examples: [&quot;add a migration for the new column&quot;, &quot;the alembic upgrade fails&quot;]
+    # ...
+teams:
+  platform:
+    classification:
+      mode: embeddings                 # rules (the default), embeddings, or off
+      labels: {enabled: true, sample_rate: 0.02, max_usd_month: 10}
+</code></pre>
+<p><strong>Each team's classifier</strong> (Config → Teams → Work types):</p>
+<ul>
+<li><strong>Rules</strong>, the default: the Claude Code subagent type (<code>x-claude-code-agent-type</code>: a <code>code-reviewer</code> subagent's task is
+  a review), then a slash command in the prompt (<code>/review</code>, <code>/init</code>), then the first type whose wording matches. In the
+  request path; a few regular expressions on the prompt's first and last 1,000 characters.</li>
+<li><strong>Embeddings</strong>: the prompt's embedding compared with each type's description and examples, each type scoring the mean
+  of its three closest. The embedding starts when the task does and runs while the model answers; the first answer waits
+  for it at most <code>wait_ms</code> (300), then the task keeps the rules' label. A subagent type or a slash command still decides
+  first, and a best score under <code>min_score</code> keeps the rules' label. The model is any embedding model the gateway routes:
+  by default potion-base-32m on <a href="#the-local-embedder">the local embedder</a>, free; through OpenAI's text-embedding-3-small
+  a task costs about $0.00001 (500 tokens), recorded on the ledger as <code>work-classifier:&lt;team&gt;</code>.</li>
+<li><strong>Off</strong>: no work tags.</li>
+</ul>
+<p>On 29 prompts written for the test, the embedding classifier on potion-base-32M named 79% right with no training,
+potion-base-8M 72%, and the rules 55% (they left 11 as <code>other</code>). That set is small: the labels below are how to find your
+own figure.</p>
+<p><strong>Labels from a model</strong> (off by default; a monthly cap is required): a cheap model (<code>auto</code> at level 3, or one you name)
+reads a sample of the team's task starts (2%) in the background and names the work type and level. Each label is a short
+request (about 1,000 tokens in, 20 out) through the gateway, as <code>work-labels:&lt;team&gt;</code>, spending against the team's budget
+and the cap; its ledger rows carry <code>judged_label: work_label</code>. <strong>The sampled prompts go to that model</strong>; only its answer is
+kept, in <code>work_labels</code> (team, task, what each classifier said, the label, both levels, cost). They give Reports → Work its
+agreement figures, and teach the embedding classifier: each type keeps the sum of its labeled prompts' embeddings
+(<code>work_centroids</code>, per embedding model), and its score blends in their average, by n ÷ (n + 20), as labels add up.</p>
+<p><strong>Reports → Work</strong> (<code>GET /v1/reports/work?start=&amp;end=</code>; finance and admins see every team or <code>team=</code>, team leads theirs):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Column</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tasks, Spent, Per task, Requests per task</td>
+<td>Counted by the <code>task</code> tag: every request of each task, summed</td>
+</tr>
+<tr>
+<td>Effort</td>
+<td>Easy, medium or hard by the task's requests: medium from <code>effort.medium_requests</code> (5), hard from <code>hard_requests</code> (25)</td>
+</tr>
+<tr>
+<td>Levels</td>
+<td>The levels the rules gave the type's tasks (<code>auto</code> requests only: a named model's requests have none)</td>
+</tr>
+<tr>
+<td>What the agents did</td>
+<td>The share of the type's tasks with each <code>work_did</code> flag, at the task's last request</td>
+</tr>
+<tr>
+<td>Classified by</td>
+<td>The share labeled by the rules and by each embedding model</td>
+</tr>
+</tbody>
+</table></div>
+<p>Beside it, <strong>How well it classifies</strong>: for each classifier, how many labeled tasks it agrees on; the pairs most often
+mistaken; and whether the rules' level matched the label's.</p>
+<h3 id="the-local-embedder">The local embedder</h3>
+<p><code>meritorder embedder</code> serves Model2Vec's static embedding models behind OpenAI's embeddings API (<code>/v1/embeddings</code>,
+<code>/v1/models</code>, <code>/healthz</code>), on CPU: a model is a table of token embeddings, and a text's embedding is the mean of its
+tokens' rows, so a long prompt takes under a millisecond (0.6 ms for 8,000 characters on a laptop). It's the work
+classifier's default model and the <code>local-embedder</code> backend in <code>config/models-embeddings.yaml</code>, so any application can use
+<code>potion-base-32m</code> (512 dimensions, 129 MB) or <code>potion-base-8m</code> (256, 30 MB) through <code>/v1/embeddings</code> at no cost, and
+nothing it's sent leaves your machines. They're MIT-licensed, and weaker than transformer embedding models: fine for
+classifying and clustering, not the first choice for retrieval.</p>
+<ul>
+<li>Docker Compose: <code>docker compose --profile embedder up -d</code>, with <code>MERITORDER_EMBEDDER=true</code> and <code>MERITORDER_EMBEDDER_KEY</code>
+  (any long random string) in <code>.env</code>: the embedder checks the key and the gateways send it.</li>
+<li>Helm: <code>embedder.enabled: true</code>, and <code>MERITORDER_EMBEDDER_KEY</code> in the env Secret.</li>
+<li>Other models: <code>MERITORDER_EMBEDDER_MODELS=minishlab/potion-base-32M,minishlab/potion-base-8M</code> (each served under its
+  name, lowercased, without the owner), and a route for each in the config. The default image has the <code>embedder</code> extra
+  (model2vec, numpy, tokenizers; no torch).</li>
+</ul>
 <h2 id="whats-built-and-what-isnt-yet">What's built and what isn't yet</h2>
 <div class="table-wrap"><table>
 <thead>
@@ -1674,8 +1797,12 @@ times as much from disk, and the time grows with it.</p>
 <td>Built</td>
 </tr>
 <tr>
-<td>Reports API under <code>/v1/reports/</code> (<code>summary</code>, <code>summary.csv</code>, <code>me</code>, <code>requests</code>, <code>requests.csv</code>, <code>levels</code>, <code>batches</code>, <code>bills</code>, <code>bills.csv</code>, <code>export.jsonl</code>, <code>gpu</code>, <code>gpu/whatif</code>, <code>gpu/breakeven</code>, <code>gpu/candidates</code>, <code>router</code>) with role scoping</td>
+<td>Reports API under <code>/v1/reports/</code> (<code>summary</code>, <code>summary.csv</code>, <code>me</code>, <code>requests</code>, <code>requests.csv</code>, <code>levels</code>, <code>batches</code>, <code>bills</code>, <code>bills.csv</code>, <code>export.jsonl</code>, <code>gpu</code>, <code>gpu/whatif</code>, <code>gpu/breakeven</code>, <code>gpu/candidates</code>, <code>router</code>, <code>work</code>) with role scoping</td>
 <td>Built</td>
+</tr>
+<tr>
+<td>Work types: tasks labeled by rules or embeddings, ledger tags <code>task</code>, <code>work</code>, <code>work_by</code>, <code>work_did</code>, Reports → Work, <code>/v1/reports/work</code>, labels from a model for a sample, <code>meritorder embedder</code> (<a href="#work-types">below</a>)</td>
+<td>Built; the embedder run locally on Model2Vec's models, the rest tested against mocks; not yet run on real traffic</td>
 </tr>
 <tr>
 <td>The learned router's shadow report: Reports → Learned router, <code>/v1/reports/router</code>, <code>meritorder router report</code> (<a href="routing.html#the-shadow-report">03</a>)</td>
