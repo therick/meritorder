@@ -205,3 +205,25 @@ async def test_schema_changes_on_a_real_engine(reporting):
     cols = await rep.client.query("SELECT name FROM system.columns WHERE database = {db:String} AND table = 'usage_hourly'",
                                   {"db": rep.cfg.database})
     assert {c["name"] for c in cols} >= set(SUM_FIELDS)
+
+
+async def test_work_tasks_match(reporting):
+    """The Work report's query (decision 78): each task's rows grouped, its type from its latest row. Every row carries
+    the work tags here, where the in-memory ledger and Postgres agree; test_clickhouse_live.py covers missing ones."""
+    src, rep = reporting
+    data = rows(300, seed=13)
+    rnd = random.Random(13)
+    for r in data:
+        r["tags"] = {**r["tags"], "task": f"t{rnd.randint(0, 40)}", "work": rnd.choice(["review", "tests", "bugfix"]),
+                     "work_by": rnd.choice(["rules", "embedding"]), "work_did": rnd.choice(["edit_code", "edit_code+ran_tests", "web"])}
+    await load(src, rep, data)
+
+    def norm(rs):
+        return sorted(({k: round(v, 6) if isinstance(v, float) else v for k, v in r.items()} for r in rs),
+                      key=lambda r: (r["work"], r["by"], r["level"] or 0, r["effort"], r["did"]))
+
+    for days in (3, 30):
+        start, end = NOW - timedelta(days=days), NOW + timedelta(hours=1)
+        for team in (None, "eng"):
+            got = await rep.ledger.work_tasks(start, end, 3, 6, team)
+            assert got and norm(got) == norm(await src.work_tasks(start, end, 3, 6, team)), (days, team)

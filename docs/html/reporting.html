@@ -1426,6 +1426,10 @@ reads ClickHouse.</p>
 <td>Ranges over 7 days</td>
 </tr>
 <tr>
+<td>Work (<code>/v1/reports/work</code>): tasks by work type</td>
+<td>Any range (a breakdown by the <code>task</code> tag, from its rows); the labeling model's labels stay in Postgres</td>
+</tr>
+<tr>
 <td>The Requests view (<code>/v1/reports/requests</code>, <code>requests.csv</code>), budgets and spend caps, the controller's demand</td>
 <td>Never: Postgres has every row the moment it's written</td>
 </tr>
