@@ -524,6 +524,7 @@ auth:
   # with SSO (docs/06-auth-and-spend.md#signing-in-to-the-console). enabled: false leaves SSO and keys only.
   # local: {enabled: true, min_password_length: 12, invite_hours: 72}
   # session_hours: 12        # how long a console sign-in lasts
+  # agent_sign_in_days: 30   # how long an agent's sign-in to the MCP gateway lasts (decision 85)
   # Entra ID, Google, or any OIDC provider. Switched off while MERITORDER_OIDC_ISSUER is empty.
   # Entra issuer: https://login.microsoftonline.com/<tenant-id>/v2.0. Google: https://accounts.google.com.
   oidc:

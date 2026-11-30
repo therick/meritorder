@@ -35,7 +35,7 @@ const SSO_NAME = { entra: "Microsoft", google: "Google", oidc: "your organizatio
 
 /** The console's sign-in page: the organization's SSO, email and password (local accounts), or an API key, which the
  * gateway trades for a session so the browser never keeps it. */
-export function SignIn({ onSignedIn, notice }: { onSignedIn: () => void; notice?: string | null }) {
+export function SignIn({ onSignedIn, notice, intro }: { onSignedIn: () => void; notice?: string | null; intro?: string }) {
   const cfg = useData(() => auth.config(), []);
   const local = cfg.data ? cfg.data.local?.enabled !== false : true;
   const sso = cfg.data?.sso ?? null;
@@ -69,7 +69,7 @@ export function SignIn({ onSignedIn, notice }: { onSignedIn: () => void; notice?
     }
   };
   return (
-    <Frame title="Sign in to the console" intro="The control panel for your organization's LLM traffic."
+    <Frame title="Sign in to the console" intro={intro ?? "The control panel for your organization's LLM traffic."}
       footer={<Text size="xs" c="dimmed" ta="center">{useKey
         ? <>Run <Code>meritorder token</Code> to print your key, or <Code>meritorder login</Code> to get one.</>
         : "No account yet? Ask your Merit Order admin for an invite link."}</Text>}>
@@ -278,5 +278,76 @@ export function TwoFactor({ opened, on, onClose }: { opened: boolean; on: boolea
         {error && <Alert color="red" icon={<Icon name="bad" size={16} />}>{error}</Alert>}
       </Stack>
     </Modal>
+  );
+}
+
+/** Where the gateway sends the browser when an agent asks to sign in: /ui/#agent-sign-in=<id>. The id is kept for this
+ * tab (sessionStorage) so signing in first, by SSO's round trip too, comes back to it. */
+const AGENT_KEY = "meritorder.agent-sign-in";
+
+export function takeAgentRequest(): string | null {
+  if (location.hash.startsWith("#agent-sign-in=")) {
+    const id = decodeURIComponent(location.hash.slice(15));
+    history.replaceState(null, "", location.pathname);
+    try { sessionStorage.setItem(AGENT_KEY, id); } catch { /* still shown in this page load */ }
+    return id;
+  }
+  try { return sessionStorage.getItem(AGENT_KEY); } catch { return null; }
+}
+
+function forgetAgentRequest() {
+  try { sessionStorage.removeItem(AGENT_KEY); } catch { /* nothing kept */ }
+}
+
+/** An agent (Claude Code, Codex) asks to use this gateway's MCP servers as the person signed in: allow or deny, then the
+ * browser goes back to the agent, which listens on this computer. */
+export function AgentSignIn({ id, onDone }: { id: string; onDone: () => void }) {
+  const info = useData(() => auth.agentRequest(id), [id]);
+  const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const answer = async (allow: boolean) => {
+    setBusy(allow ? "allow" : "deny");
+    setError(null);
+    try {
+      const { redirect } = await auth.agentDecide(id, allow);
+      forgetAgentRequest();
+      setDone(allow ? `${info.data?.client ?? "The agent"} is signed in. You can close this tab and go back to it.`
+        : "Denied. You can close this tab.");
+      location.href = redirect;
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const leave = () => { forgetAgentRequest(); onDone(); };
+  if (info.error) {
+    return (
+      <Frame title="This sign-in request doesn't work" intro={info.error}>
+        <Button variant="default" onClick={leave}>Go to the console</Button>
+      </Frame>
+    );
+  }
+  if (done) {
+    return (
+      <Frame title="Done" intro={done}>
+        <Button variant="default" onClick={leave}>Go to the console</Button>
+      </Frame>
+    );
+  }
+  const d = info.data;
+  return (
+    <Frame title={d ? `${d.client} wants to sign in as you` : "An agent wants to sign in"}
+      intro={d ? <>It will be able to use the MCP servers and tools team <b>{d.team}</b> may use through this gateway, as{" "}
+        <b>{d.user}</b>, for {d.days} days or until you sign it out (My usage). It can't call models with this sign-in.</> : "Checking the request…"}>
+      {d && <Text size="sm">Only allow it if you just started this from {d.client} on this computer. It returns to{" "}
+        <Code>{d.returns_to}</Code>.</Text>}
+      <Group justify="flex-end">
+        <Button variant="default" loading={busy === "deny"} disabled={!d || !!busy} onClick={() => void answer(false)}>Deny</Button>
+        <Button loading={busy === "allow"} disabled={!d || !!busy} onClick={() => void answer(true)}>Allow</Button>
+      </Group>
+      {error && <Alert color="red" icon={<Icon name="bad" size={16} />}>{error}</Alert>}
+    </Frame>
   );
 }

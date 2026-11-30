@@ -154,7 +154,51 @@ export function Keys({ api, me }: { api: Api; me: Me }) {
 
 // ------------------------------------------------------------------ My usage & sign in
 
-export function MyUsage({ me }: { me: Me }) {
+/** Agents signed in to the MCP gateway as you (oauth.py, decision 85), each with a way to sign it out. */
+function MyAgents({ api }: { api: Api }) {
+  const agents = useData(() => api.myAgents(), [api]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const signOut = async (id: string) => {
+    setBusy(id);
+    try {
+      await api.signOutAgent(id);
+      agents.reload();
+    } catch (e) {
+      notifications.show({ color: "red", title: "Couldn't sign it out", message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const rows = agents.data?.agents ?? [];
+  return (
+    <Panel title="Agents signed in to MCP servers">
+      {agents.error ? <Text size="sm" c="red">{agents.error}</Text> : !agents.data ? <Loading loading error={null} /> : rows.length === 0 ? (
+        <Text size="sm" c="dimmed">None. An agent such as Claude Code or Codex signs in the first time it connects to an MCP server through
+          this gateway without a key (<Code>claude mcp login &lt;server&gt;</Code>, <Code>codex mcp login &lt;server&gt;</Code>), and you
+          approve it here. A sign-in lasts {agents.data.days} days.</Text>
+      ) : (
+        <Table fz="sm">
+          <Table.Thead><Table.Tr><Table.Th>Agent</Table.Th><Table.Th>Signed in</Table.Th><Table.Th>Last used</Table.Th><Table.Th>Ends</Table.Th>
+            <Table.Th /></Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {rows.map((a) => (
+              <Table.Tr key={a.id}>
+                <Table.Td>{a.client}</Table.Td>
+                <Table.Td>{new Date(a.created_at).toLocaleDateString()}</Table.Td>
+                <Table.Td>{a.last_used_at ? new Date(a.last_used_at).toLocaleString() : "–"}</Table.Td>
+                <Table.Td>{new Date(a.expires_at).toLocaleDateString()}</Table.Td>
+                <Table.Td ta="right"><Button size="compact-xs" variant="subtle" color="red" loading={busy === a.id}
+                  onClick={() => void signOut(a.id)}>Sign out</Button></Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      )}
+    </Panel>
+  );
+}
+
+export function MyUsage({ me, api }: { me: Me; api: Api }) {
   return (
     <>
       <PageTitle title="My usage" />
@@ -176,6 +220,7 @@ export function MyUsage({ me }: { me: Me }) {
         <Panel title="Models this month">
           <HBars items={me.by_model.map((r) => ({ label: String(r.key), value: r.actual_cost, note: `${num(r.requests)}` }))} />
         </Panel>
+        <MyAgents api={api} />
       </Stack>
     </>
   );

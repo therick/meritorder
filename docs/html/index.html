@@ -7788,6 +7788,11 @@ the proxy's own APIs (<code>/v1/chat/completions</code>, <code>/v1/messages</cod
 <td>How long a console sign-in lasts</td>
 </tr>
 <tr>
+<td><code>auth.agent_sign_in_days</code></td>
+<td><code>30</code></td>
+<td>How long an agent's sign-in to the MCP gateway lasts (<a href="#auth-and-spend-signing-agents-in">Signing agents in</a>)</td>
+</tr>
+<tr>
 <td><code>auth.oidc.browser</code></td>
 <td><code>true</code></td>
 <td>The console's SSO button</td>
@@ -8124,11 +8129,17 @@ teams:
         - {tools: &quot;linear/create_*&quot;, calls: 20, per: hour}   # per: minute, hour (default) or day
       secrets: block                   # keys in tool arguments and results: off, shadow (default) or block
 </code></pre>
-<p><strong>Connecting an agent.</strong> The console's Tools page shows each server's command. Claude Code:</p>
-<pre><code class="language-bash">claude mcp add --transport http github https://gateway.example.com/mcp/github \
-  --header &quot;Authorization: Bearer $MERITORDER_API_KEY&quot;
+<p><strong>Connecting an agent.</strong> The console's Tools page shows each server's commands. Agents sign in in the browser, as the
+person, so nobody pastes a key (<a href="#auth-and-spend-signing-agents-in">Signing agents in</a>). Claude Code:</p>
+<pre><code class="language-bash">claude mcp add --transport http github https://gateway.example.com/mcp/github
+claude mcp login github        # or /mcp in a session
 </code></pre>
-<p>Codex, in <code>~/.codex/config.toml</code>:</p>
+<p>Codex:</p>
+<pre><code class="language-bash">codex mcp add github --url https://gateway.example.com/mcp/github   # signs in when it finds the gateway asks for it
+codex mcp login github
+</code></pre>
+<p>Scripts and CI send a Merit Order key instead: <code>--header "Authorization: Bearer $MERITORDER_API_KEY"</code> for Claude Code, or
+in <code>~/.codex/config.toml</code>:</p>
 <pre><code class="language-toml">[mcp_servers.github]
 url = &quot;https://gateway.example.com/mcp/github&quot;
 bearer_token_env_var = &quot;MERITORDER_API_KEY&quot;
@@ -8184,8 +8195,33 @@ every team on the Tools page; team leads see their own team's calls. <code>merit
 <p><strong>Transport.</strong> MCP's Streamable HTTP (2025-03-26 and later): POSTs answered with JSON or an event stream, the GET
 stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, except tool
 lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.</p>
-<p><strong>Not yet.</strong> OAuth sign-in for agents (they send a key, as for models), the gateway signing in to servers with each
-person's OAuth tokens, and one endpoint that joins several servers' tools.</p>
+<h4 id="auth-and-spend-signing-agents-in">Signing agents in</h4>
+<p>An agent that connects without a key gets a 401 whose <code>WWW-Authenticate</code> names the gateway's protected-resource metadata
+(RFC 9728), and signs in with OAuth 2.1, as MCP's authorization rules describe (<a href="#decisions">decision 85</a>):</p>
+<ol>
+<li>It reads <code>/.well-known/oauth-protected-resource/mcp/&lt;server&gt;</code> and <code>/.well-known/oauth-authorization-server</code>, and
+   registers itself at <code>/oauth/register</code> (dynamic client registration). Nothing is stored: the registration (the
+   agent's name and redirect URIs) is the <code>client_id</code> itself.</li>
+<li>It opens the person's browser at <code>/oauth/authorize</code>, which sends it to the console. The person signs in there as
+   usual (password or SSO) and sees which agent is asking, for which team, and where it returns to; <strong>Allow</strong> or
+   <strong>Deny</strong>.</li>
+<li>The agent trades the code for tokens at <code>/oauth/token</code> (PKCE with S256, required): an access token that lasts an hour
+   and a refresh token, replaced on each use. The sign-in ends <code>auth.agent_sign_in_days</code> (30) after it was approved; the
+   agent then asks the person to sign in again.</li>
+</ol>
+<p>What a sign-in may do: call every MCP server and tool the person's team may use, as the person, with the same checks
+and logs as a key. It acts as the person's record does now (moving them to another team moves it), at most with the
+role they had when they approved it. It can't call models: the tokens (<code>mo-mcp-…</code>) work only on <code>/mcp/&lt;server&gt;</code>.</p>
+<p>What ends it: <strong>Sign out</strong> under My usage (Agents signed in to MCP servers), <code>claude mcp logout</code> (which revokes it at
+<code>/oauth/revoke</code>), disabling the person, a new password or two-factor change, or an admin's reset. <code>codex mcp logout</code>
+only deletes Codex's own copy of the tokens; the sign-in stays listed under My usage until it's signed out there or
+ends. Tokens are stored only as hashes.</p>
+<p>Limits: redirect URIs must be loopback (<code>http://localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code>, any port), so the code only ever
+reaches a program on the person's own computer; Claude Code and Codex both listen there. Web clients that need an
+<code>https</code> redirect (claude.ai's connectors) aren't accepted. A console opened with an API key can't approve a sign-in; the
+person signs in with their password or SSO.</p>
+<p><strong>Not yet.</strong> The gateway signing in to servers with each person's OAuth tokens, and one endpoint that joins several
+servers' tools.</p>
 <p>Servers are registered on the console's Configuration page (MCP tab), and each team's access is set in its settings
 (Teams tab, "MCP servers through the gateway"). Both are saved to the configuration and applied within seconds.</p>
 <h3 id="auth-and-spend-what-agents-bring-their-own-mcp-servers-tools-and-skills">What agents bring: their own MCP servers, tools and skills</h3>
@@ -14654,7 +14690,29 @@ happens); a robustness score per model in the catalogue (no benchmark covers cur
 names the models); re-appending the person's task after untrusted results ("sandwich"): it changes every request's
 tail, and gains little on the models this list would hold.</p>
 <p><strong>Revisit if:</strong> <code>untrusted_route: unavailable</code> is common for a team (its list misses a level it needs), or a benchmark
-measures current models' injection robustness comparably enough to rank them in the catalogue.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+measures current models' injection robustness comparably enough to rank them in the catalogue.</p>
+<h3 id="decisions-85-agents-sign-in-to-the-mcp-gateway-with-oauth-approved-in-the-console">85. Agents sign in to the MCP gateway with OAuth, approved in the console</h3>
+<p><strong>Why:</strong> people sign in, they don't paste keys (decision 69), but MCP servers through the gateway took a Merit Order key
+in the agent's config: a long-lived secret that reaches models too, copied into a file. Claude Code and Codex both speak
+MCP's OAuth: on a 401 that names protected-resource metadata they register, open the browser, and refresh on their own.</p>
+<p><strong>How:</strong> the gateway is its own authorization server for <code>/mcp/&lt;server&gt;</code> (<code>oauth.py</code>). Discovery per RFC 9728 and 8414,
+dynamic client registration (RFC 7591), authorization code with PKCE (S256 only), refresh, revocation (RFC 7009), and
+<code>iss</code> in the response (RFC 9207). The person approves in the console, signed in with a password or SSO. A sign-in is one
+row (<code>oauth_grants</code>): its access token (an hour) and refresh token (replaced on each use) as hashes, the person, and the
+role they had when they approved it. It acts like a key issued then: the person's record decides the team, may lower the
+role, and disabling them ends it. Its tokens work only on <code>/mcp/&lt;server&gt;</code>, never for models. It lasts
+<code>auth.agent_sign_in_days</code> (30) from approval, and ending a person's sessions (a new password, two-factor, a reset) ends
+it.</p>
+<p><strong>Not chosen:</strong> a Merit Order key as the access token (one key row an hour per person, and a key reaches models);
+signed, stateless tokens (no key to sign with is always configured, and revoking one would need a list anyway); stored
+client registrations (open registration would let anyone fill a table; the name and loopback redirect URIs fit in the
+<code>client_id</code>); <code>https</code> redirect URIs (with loopback only, a code reaches only a program on the person's computer, so a
+link someone else made can't hand them the code); Client ID Metadata Documents (both agents fall back to registration;
+fetching a URL the client names is a server-side request to guard); a sliding lifetime (a stolen refresh token would
+never expire).</p>
+<p><strong>Revisit if:</strong> teams want web clients (claude.ai's connectors) through the gateway, which need <code>https</code> redirects and an
+allow-list of them; or the per-person OAuth tokens for upstream servers (decision 75's next step) are built, which this
+sign-in would carry.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Agents sign in to the MCP gateway in the browser (OAuth 2.1): `claude mcp login <server>` or `codex mcp login <server>`
+  opens the console, the person approves it, and the agent gets an hour's access token and a refresh token that work
+  only on `/mcp/<server>`. No key in the agent's config. A sign-in lasts `auth.agent_sign_in_days` (30); My usage lists
+  them, with Sign out; disabling the person or a new password ends them. Loopback redirects only. The Tools page shows
+  the new commands (decision 85). Needs migration 28.
 - Limits on particular MCP tools, per team (`mcp.tool_limits`): each person's calls of a server/tool glob a minute, an
   hour or a day (`{tools: "github/create_*", calls: 20, per: hour}`). Over a limit, the call gets an error result and
   never reaches the server. Edited under Config → Teams (decision 75).

@@ -204,6 +204,7 @@ the proxy's own APIs (`/v1/chat/completions`, `/v1/messages`, …) never accept 
 | `auth.local.min_password_length` | `12` | 8 to 128 |
 | `auth.local.invite_hours` | `72` | How long an invite or reset link works |
 | `auth.session_hours` | `12` | How long a console sign-in lasts |
+| `auth.agent_sign_in_days` | `30` | How long an agent's sign-in to the MCP gateway lasts ([Signing agents in](#signing-agents-in)) |
 | `auth.oidc.browser` | `true` | The console's SSO button |
 | `auth.oidc.browser_client_id` | `client_id` | The client the browser signs in with (Google: the Web application client) |
 | `auth.oidc.browser_client_secret_env` | | The environment variable holding that client's secret (`MERITORDER_OIDC_BROWSER_CLIENT_SECRET` in the shipped config) |
@@ -446,14 +447,23 @@ teams:
       secrets: block                   # keys in tool arguments and results: off, shadow (default) or block
 ```
 
-**Connecting an agent.** The console's Tools page shows each server's command. Claude Code:
+**Connecting an agent.** The console's Tools page shows each server's commands. Agents sign in in the browser, as the
+person, so nobody pastes a key ([Signing agents in](#signing-agents-in)). Claude Code:
 
 ```bash
-claude mcp add --transport http github https://gateway.example.com/mcp/github \
-  --header "Authorization: Bearer $MERITORDER_API_KEY"
+claude mcp add --transport http github https://gateway.example.com/mcp/github
+claude mcp login github        # or /mcp in a session
 ```
 
-Codex, in `~/.codex/config.toml`:
+Codex:
+
+```bash
+codex mcp add github --url https://gateway.example.com/mcp/github   # signs in when it finds the gateway asks for it
+codex mcp login github
+```
+
+Scripts and CI send a Merit Order key instead: `--header "Authorization: Bearer $MERITORDER_API_KEY"` for Claude Code, or
+in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.github]
@@ -502,8 +512,37 @@ every team on the Tools page; team leads see their own team's calls. `meritorder
 stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, except tool
 lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.
 
-**Not yet.** OAuth sign-in for agents (they send a key, as for models), the gateway signing in to servers with each
-person's OAuth tokens, and one endpoint that joins several servers' tools.
+#### Signing agents in
+
+An agent that connects without a key gets a 401 whose `WWW-Authenticate` names the gateway's protected-resource metadata
+(RFC 9728), and signs in with OAuth 2.1, as MCP's authorization rules describe ([decision 85](09-decisions.md)):
+
+1. It reads `/.well-known/oauth-protected-resource/mcp/<server>` and `/.well-known/oauth-authorization-server`, and
+   registers itself at `/oauth/register` (dynamic client registration). Nothing is stored: the registration (the
+   agent's name and redirect URIs) is the `client_id` itself.
+2. It opens the person's browser at `/oauth/authorize`, which sends it to the console. The person signs in there as
+   usual (password or SSO) and sees which agent is asking, for which team, and where it returns to; **Allow** or
+   **Deny**.
+3. The agent trades the code for tokens at `/oauth/token` (PKCE with S256, required): an access token that lasts an hour
+   and a refresh token, replaced on each use. The sign-in ends `auth.agent_sign_in_days` (30) after it was approved; the
+   agent then asks the person to sign in again.
+
+What a sign-in may do: call every MCP server and tool the person's team may use, as the person, with the same checks
+and logs as a key. It acts as the person's record does now (moving them to another team moves it), at most with the
+role they had when they approved it. It can't call models: the tokens (`mo-mcp-…`) work only on `/mcp/<server>`.
+
+What ends it: **Sign out** under My usage (Agents signed in to MCP servers), `claude mcp logout` (which revokes it at
+`/oauth/revoke`), disabling the person, a new password or two-factor change, or an admin's reset. `codex mcp logout`
+only deletes Codex's own copy of the tokens; the sign-in stays listed under My usage until it's signed out there or
+ends. Tokens are stored only as hashes.
+
+Limits: redirect URIs must be loopback (`http://localhost`, `127.0.0.1` or `[::1]`, any port), so the code only ever
+reaches a program on the person's own computer; Claude Code and Codex both listen there. Web clients that need an
+`https` redirect (claude.ai's connectors) aren't accepted. A console opened with an API key can't approve a sign-in; the
+person signs in with their password or SSO.
+
+**Not yet.** The gateway signing in to servers with each person's OAuth tokens, and one endpoint that joins several
+servers' tools.
 
 Servers are registered on the console's Configuration page (MCP tab), and each team's access is set in its settings
 (Teams tab, "MCP servers through the gateway"). Both are saved to the configuration and applied within seconds.

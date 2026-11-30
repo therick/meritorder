@@ -83,6 +83,9 @@ you send it real traffic.
 - [ ] A real coding session through pi.
 - [ ] A real Codex CLI session through the gateway over WebSocket, and `meritorder setup codex` against
   Codex's real config.
+- [ ] Claude Code signing in to the MCP gateway with OAuth (`claude mcp login`), refreshing, and signing out; and both
+  agents on a deployed gateway over HTTPS. Checked so far against a local gateway: Codex 0.167 (`codex mcp login`) and
+  the MCP TypeScript SDK 1.32's OAuth client.
 - [ ] A real Codex `apply_patch` session on Claude or Kimi: whether the models follow the grammar from the tool's
   description.
 
@@ -99,9 +102,9 @@ data, and untrusted content (web fetches) marking a session, all recorded as tag
 built; what's left is running them on real traffic, and the next steps noted in each.
 
 The MCP gateway (decision 75) applies the same rules to tool traffic: tool definitions pinned, with changes held for
-an admin; keys in tool arguments and results recorded or blocked; per-team tool allow-lists. Next there: OAuth sign-in
-for agents, per-person OAuth tokens for servers that act as each person, one endpoint joining several servers' tools,
-and limits per tool.
+an admin; keys in tool arguments and results recorded or blocked; per-team tool allow-lists and per-tool limits; agents
+signing in with OAuth, approved in the console (decision 85). Next there: per-person OAuth tokens for servers that act
+as each person, and one endpoint joining several servers' tools.
 
 1. **Secret scanning on prompts.** Built (decision 79, `screening.secrets`): keys, tokens, private keys, database
    passwords and random-looking assigned values redacted with stable markers, or new ones blocked, per team. Next:

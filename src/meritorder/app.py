@@ -33,6 +33,7 @@ from .scim import build_router as build_scim_router
 from .stored.api import build_router as build_stored_router
 from .controls import build_router as build_controls_router
 from .mcp import build_mcp_router
+from .oauth import build_oauth_router
 from .google_groups import follow as follow_google_groups
 from .guards import BodyLimit, SecurityHeaders, max_body_bytes
 from .telemetry import setup_tracing
@@ -370,6 +371,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.include_router(build_scim_router(gw))
     app.include_router(build_controls_router(gw))
     app.include_router(build_mcp_router(gw))
+    app.include_router(build_oauth_router(gw))
 
     if (UI_DIR / "index.html").exists():
         app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")

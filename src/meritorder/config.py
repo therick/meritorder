@@ -1253,6 +1253,9 @@ class AuthConfig(BaseModel):
     # How long a console sign-in lasts before the person signs in again. Signing out, being disabled or (for a session
     # opened with a key) the key's revocation ends it sooner.
     session_hours: int = Field(default=12, ge=1, le=24 * 30)
+    # How long an agent's sign-in to the MCP gateway (oauth.py, decision 85) lasts after the person approved it. Its access
+    # tokens last an hour and are refreshed; disabling the person, a new password or signing them out ends it sooner.
+    agent_sign_in_days: int = Field(default=30, ge=1, le=365)
 
 
 # Wording that gives a request its level (LevelRules). Python regular expressions, matched ignoring case.

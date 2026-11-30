@@ -690,7 +690,15 @@ export const auth = {
   twoFactorSetup: () => post<{ secret: string; uri: string }>("/auth/two-factor/setup"),
   twoFactorEnable: (code: string) => post<{ enabled: boolean; recovery_codes: string[] }>("/auth/two-factor/enable", { code }),
   twoFactorDisable: (password: string) => post<{ enabled: boolean }>("/auth/two-factor/disable", { password }),
+  // An agent asking to sign in to the MCP gateway (oauth.py, decision 85): what's asking, then the person's answer.
+  agentRequest: (id: string) => post<AgentRequest>("/auth/oauth/request", { id }),
+  agentDecide: (id: string, allow: boolean) => post<{ redirect: string }>("/auth/oauth/decide", { id, allow }),
 };
+
+/** An agent asking to sign in to the MCP gateway as you. */
+export type AgentRequest = { client: string; returns_to: string; user: string; team: string; days: number };
+/** An agent signed in to the MCP gateway as you (GET /v1/me/agents). */
+export type AgentSignIn = { id: string; client: string; created_at: string; last_used_at: string | null; expires_at: string };
 
 export class Api {
   /** `key`: only the demo passes one. The console itself is signed in by its session cookie. */
@@ -706,6 +714,15 @@ export class Api {
 
   me() {
     return this.get<Me>("/v1/reports/me");
+  }
+
+  /** Agents signed in to the MCP gateway as you (oauth.py). */
+  myAgents() {
+    return this.get<{ agents: AgentSignIn[]; days: number }>("/v1/me/agents");
+  }
+
+  async signOutAgent(id: string) {
+    return (await this.request(`/v1/me/agents/${encodeURIComponent(id)}`, { method: "DELETE" })).json();
   }
 
   mcp(days = 7) {
