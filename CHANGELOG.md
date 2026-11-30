@@ -4,6 +4,9 @@
 
 - The Work report reads ClickHouse when it's set up (`reporting.clickhouse`), like other tag breakdowns: tasks are
   grouped there instead of in Postgres, with the same answers (compared against Postgres in CI). Labels stay in Postgres.
+- Compose: Postgres, Redis, ClickHouse and Caddy restart with Docker (`restart: unless-stopped`), so the stack comes back
+  whole after Docker or the machine restarts; before, the gateway, worker and controller restarted against a stopped
+  Postgres until it was started by hand.
 - Screening also decodes percent-encoding and `\x`, `\u` and octal escapes (`printf '\x63\x75...' | bash`), and reads
   Codex's `apply_patch` for the files it writes: a patch to `.codex/config.toml`, `.claude/settings.json`, pi's settings
   or extensions, a git hook or a CI workflow is a `config_write`, held back by `screening.tool_calls` like an Edit to

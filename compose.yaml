@@ -32,6 +32,7 @@ x-meritorder: &meritorder
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped  # back after a Docker or machine restart, like the services that need it
     environment:
       POSTGRES_USER: meritorder
       POSTGRES_PASSWORD: meritorder
@@ -46,6 +47,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     # No persistence: a Redis that restarts empty has its spend counters seeded again from the ledger, while one restored
     # from an old snapshot would have counters behind it (docs/07-deployment.md). Nothing else in it needs to outlive it.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
@@ -180,6 +182,7 @@ services:
   # the worker copies new rows here, and long-range reports read them. Turn it on with MERITORDER_CLICKHOUSE_URL in .env.
   clickhouse:
     image: clickhouse/clickhouse-server:26.3
+    restart: unless-stopped
     profiles: ["clickhouse"]
     environment:
       CLICKHOUSE_USER: ${MERITORDER_CLICKHOUSE_USER:-meritorder}
@@ -196,6 +199,7 @@ services:
 
   caddy:
     image: caddy:2-alpine
+    restart: unless-stopped
     profiles: ["tls"]
     command: ["caddy", "reverse-proxy", "--from", "${MERITORDER_DOMAIN:-localhost}", "--to", "gateway:8080"]
     ports:
