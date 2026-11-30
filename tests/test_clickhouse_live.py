@@ -87,6 +87,10 @@ def seeded_rows(n: int = 600, seed: int = 47) -> list[dict]:
             **{f: rnd.random() * rnd.choice([0.001, 0.1, 3.0])
                for f in ("actual_cost", "served_api_cost", "baseline_cost", "list_cost", *SAVINGS_FIELDS)},  # every cause
         }))
+        if rnd.random() < 0.6:  # a task's rows (decision 78), with work tags missing or empty on some, as the latest row may have
+            rows[-1]["tags"] = {**rows[-1]["tags"], "task": f"task{rnd.randint(0, 60)}",
+                                **rnd.choice([{}, {"work": "review", "work_by": "rules"}, {"work": "tests", "work_by": "embedding", "work_did": "edit_tests"},
+                                              {"work": "", "work_did": ""}, {"work_by": "rules", "work_did": "edit_code+ran_tests"}])}
     return rows
 
 
@@ -149,6 +153,9 @@ async def test_every_ledger_query_matches_postgres(pg, ch_cfg):
         problems += same(sorted_rows(await ledger.ledger_costs(start, end, backends)), sorted_rows(await pg.ledger_costs(start, end, backends)),
                          f"ledger_costs {days}d")
         problems += same(sorted_rows(await ledger.demand_by_hour(start)), sorted_rows(await pg.demand_by_hour(start)), f"demand_by_hour {days}d")
+        for team in (None, "default", "ops"):
+            problems += same(sorted_rows(await ledger.work_tasks(start, end, 3, 8, team)), sorted_rows(await pg.work_tasks(start, end, 3, 8, team)),
+                             f"work_tasks {days}d {team}")
         for team in (None, "default"):
             want = [r async for r in pg.export_rows(start, end, team)]
             got = [r async for r in ledger.export_rows(start, end, team)]
@@ -197,6 +204,7 @@ async def test_every_report_the_api_serves_matches_postgres(pg, ch_cfg, cfg, mon
             calls.append(("/v1/reports/summary.csv", key, {**dates, "group_by": "tag:project"}))
             calls.append(("/v1/reports/export.jsonl", key, dates))
             calls.append(("/v1/reports/bills", key, {**dates, "by": "month"}))
+            calls.append(("/v1/reports/work", key, dates))
         calls += [("/v1/reports/me", key, {}), ("/v1/reports/requests", key, {"limit": 1000}), ("/v1/reports/levels", key, {}),
                   ("/v1/reports/gpu", key, {}), ("/v1/reports/gpu/whatif", key, {"model": "small", "gpu_usd_per_hour": 2, "days": 30}),
                   ("/v1/reports/gpu/breakeven", key, {"days": 30}), ("/v1/reports/router", key, {})]
@@ -228,7 +236,7 @@ async def test_every_report_the_api_serves_matches_postgres(pg, ch_cfg, cfg, mon
     assert all(any(r[f] for r in summary["rows"]) for f in SUM_FIELDS), summary["rows"][:1]
     # Everything that reads ledger rows read them from ClickHouse; the newest rows and budgets come from Postgres.
     assert read_ch >= {"/v1/reports/summary", "/v1/reports/summary.csv", "/v1/reports/export.jsonl", "/v1/reports/bills",
-                       "/v1/reports/me", "/v1/reports/gpu/whatif", "/v1/reports/gpu/breakeven"}
+                       "/v1/reports/me", "/v1/reports/gpu/whatif", "/v1/reports/gpu/breakeven", "/v1/reports/work"}
     assert "/v1/reports/requests" not in read_ch
     assert "/v1/reports/router" not in read_ch  # the learned router's request features stay in Postgres only
     await gw.drain()

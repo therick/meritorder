@@ -755,6 +755,7 @@ reads ClickHouse.
 | Ledger export (`export.jsonl`, `meritorder export`) | Ranges over 7 days, a day at a time in time order |
 | GPU what-if and break-even (`/v1/reports/gpu/whatif`, `gpu/breakeven`) | Windows over 7 days |
 | Bills (`/v1/reports/bills`): the ledger's side | Ranges over 7 days |
+| Work (`/v1/reports/work`): tasks by work type | Any range (a breakdown by the `task` tag, from its rows); the labeling model's labels stay in Postgres |
 | The Requests view (`/v1/reports/requests`, `requests.csv`), budgets and spend caps, the controller's demand | Never: Postgres has every row the moment it's written |
 | The learned router's shadow report (`/v1/reports/router`) and its training | Never: its request features and models aren't ledger rows, and they stay in Postgres only |
 

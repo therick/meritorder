@@ -1973,7 +1973,11 @@ class PostgresStore(PostgresBatches, PostgresStored):
         return [{"day": r["day"], "floor": r["floor"], "arm": r["arm"], "requests": int(r["requests"]), "cost": float(r["cost"])} for r in rows]
 
     async def work_tasks(self, start: datetime, end: datetime, medium: int, hard: int, team: str | None = None) -> list[dict]:
-        """See MemoryStore.work_tasks. From Postgres, by time (the ledger's index), grouping each task's rows first."""
+        """See MemoryStore.work_tasks. From ClickHouse when it holds the range (a tag breakdown, like summary's), else from
+        Postgres, by time (the ledger's index), grouping each task's rows first."""
+        got = await self._from_clickhouse(start, True, True, lambda ch: ch.work_tasks(start, end, medium, hard, team))
+        if got is not None:
+            return got
         note_answer("postgres")
         where, args = ["ts >= $1", "ts < $2", "tags ? 'task'"], [start, end, medium, hard]
         if team is not None:

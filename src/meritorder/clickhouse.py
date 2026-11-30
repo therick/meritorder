@@ -491,6 +491,35 @@ class Ledger:
             r["actual_cost"] = float(r["actual_cost"])
         return rows
 
+    async def work_tasks(self, start: datetime, end: datetime, medium: int, hard: int, team: str | None = None) -> list[dict]:
+        """Tasks by work type, as PostgresStore.work_tasks: each task's rows grouped first, its type, classifier and what
+        the agent did from its latest row (a missing tag as Postgres has it: NULL for work_by, 'other' and '')."""
+        params: dict[str, Any] = {"start": start, "end": end, "medium": medium, "hard": hard}
+        where = [f"ts >= {{start:{TS}}}", f"ts < {{end:{TS}}}", "mapContains(tags, 'task')"]
+        if team is not None:
+            params["team"] = team
+            where.append("team = {team:String}")
+
+        def latest(tag: str) -> str:  # (has the tag, its value) on the task's latest row
+            return f"argMax(tuple(mapContains(tags, '{tag}'), tags['{tag}']), ts)"
+
+        rows = await self.ch.query(f"""
+            SELECT work, by, level, multiIf(n >= {{hard:Int64}}, 'hard', n >= {{medium:Int64}}, 'medium', 'easy') AS effort,
+                   did, count() AS tasks, sum(n) AS requests, sum(c) AS cost, sum(input) AS input_tokens,
+                   sum(output) AS output_tokens
+            FROM (
+                SELECT tags['task'] AS task,
+                       if(w.1, w.2, 'other') AS work, if(b.1, b.2, NULL) AS by, if(d.1, d.2, '') AS did,
+                       {latest('work')} AS w, {latest('work_by')} AS b, {latest('work_did')} AS d,
+                       maxOrNullIf(toInt32OrZero(right(ifNull(floor, ''), 1)), match(ifNull(floor, ''), ':[1-5]$')) AS level,
+                       count() AS n, sum(actual_cost) AS c,
+                       sum(input_tokens + cache_read_tokens + cache_write_tokens) AS input, sum(output_tokens) AS output
+                FROM {self.requests} WHERE {' AND '.join(where)} GROUP BY task)
+            GROUP BY work, by, level, effort, did""", params)
+        return [{"work": r["work"], "by": r["by"], "level": None if r["level"] is None else int(r["level"]), "effort": r["effort"],
+                 "did": r["did"], "tasks": int(r["tasks"]), "requests": int(r["requests"]), "cost": float(r["cost"]),
+                 "input_tokens": int(r["input_tokens"]), "output_tokens": int(r["output_tokens"])} for r in rows]
+
     # ------------------------------------------------------------ what the copy needs
 
     async def minute_counts(self, start: datetime, end: datetime) -> dict[datetime, tuple[int, int]]:
