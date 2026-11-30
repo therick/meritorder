@@ -1111,7 +1111,8 @@ export interface SecurityReport {
   blocked: Record<string, number>;
   response: Record<string, number>;
   moderation: Record<string, number>;
+  untrusted_route?: Record<string, number>;
   audit: { team: string; samples: number; injections: number; risky_after: number; cost: number; kinds: Record<string, number>; share: number | null }[];
-  settings: Record<string, { screening: string; secrets: string; tool_calls: string; moderation: string; audit: boolean }>;
+  settings: Record<string, { screening: string; secrets: string; tool_calls: string; untrusted_models?: string[]; moderation: string; audit: boolean }>;
   answered_by?: string;
 }

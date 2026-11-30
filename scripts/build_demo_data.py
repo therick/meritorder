@@ -78,7 +78,7 @@ TEAMS = {
                  "judged_labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 150,
                                    "judges": ["gpt-sol", "claude-sonnet"]},
                  "classification": {"mode": "embeddings", "labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 20}},
-                 "screening": {"mode": "shadow", "secrets": "redact", "tool_calls": "after_untrusted"},
+                 "screening": {"mode": "shadow", "secrets": "redact", "tool_calls": "after_untrusted", "untrusted_models": ["claude-*"]},
                  "audit": {"enabled": True, "sample_rate": 0.05, "max_usd_month": 10}},
     "mobile": {"budget_usd_month": 2500, "user_budget_usd_month": 800, "exploration": {"enabled": True, "share": 0.3},
                "stored_responses": {"enabled": True, "retention_days": 30}},
@@ -410,11 +410,13 @@ class Demo:
                 kind, by = EMBEDDED.get(name, kind), "potion-base-32m"
             did = [d for d in DID.get(name, []) if n > 1 or d.startswith("edit")][: 1 + min(n, 4)]
             work_tags = {"task": task, "work": kind, "work_by": by, **({"work_did": ",".join(did)} if did and n > 1 else {})}
-            # What request security saw (decisions 71, 79-83), at the rates a team of agents might see it.
+            # What request security saw (decisions 71, 79-84), at the rates a team of agents might see it.
             sec: dict[str, str] = {}
             if team.screening.mode == "shadow" and agent:
                 if rng.random() < 0.12:
                     sec["screen_untrusted"] = "1"
+                    if team.screening.untrusted_models:
+                        sec["untrusted_route"] = "routed" if rng.random() < 0.97 else "unavailable"
                     if rng.random() < 0.05:
                         self.audits.append({"ts": p["ts"], "team": p["team"], "tool": "webfetch", "injection": rng.random() < 0.06,
                                             "kind": rng.choice(["run commands", "send data", "ignore instructions"]),

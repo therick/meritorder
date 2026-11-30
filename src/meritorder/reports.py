@@ -674,13 +674,14 @@ def build_router(gateway) -> APIRouter:
             t["share"] = round(t["injections"] / t["samples"], 4) if t["samples"] else None
             t["cost"] = round(t["cost"], 6)
         settings = {t.name: {"screening": t.screening.mode, "secrets": t.screening.secrets, "tool_calls": t.screening.tool_calls,
-                             "moderation": t.moderation.mode, "audit": t.audit.enabled}
+                             "untrusted_models": t.screening.untrusted_models, "moderation": t.moderation.mode, "audit": t.audit.enabled}
                     for t in gateway.cfg.teams if scope is None or t.name == scope}
         findings = await kinds("screen")
         return {"start": s.isoformat(), "end": e.isoformat(), "team": scope, "requests": counted["total"],
                 "findings": findings, "untrusted": sum((await kinds("screen_untrusted")).values()),
                 "redacted": await kinds("screen_redacted"), "blocked": await kinds("screen_blocked"),
                 "response": await kinds("screen_response"), "moderation": await kinds("moderation", "flagged:"),
+                "untrusted_route": await kinds("untrusted_route"),
                 "audit": sorted(by_team.values(), key=lambda t: t["team"]), "settings": settings, "answered_by": answered_by()}
 
     async def bills_report(request: Request, start: str | None, end: str | None, by: str) -> dict:

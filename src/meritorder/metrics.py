@@ -102,6 +102,8 @@ class Metrics:
                                            "(teams[].moderation; decision 82).",
             "meritorder_tool_calls_blocked_total": "Tool calls in models' answers replaced with a notice before the client got "
                                                    "them, by kind and team (screening.tool_calls; decision 80).",
+            "meritorder_untrusted_routes_total": "Requests of sessions that had read untrusted content, by team and outcome: routed "
+                                                 "(to screening.untrusted_models) or unavailable (none could take it; decision 84).",
             "meritorder_secrets_blocked_total": "Requests refused because their new messages carried a secret, by team "
                                                 "(screening.secrets: block).",
             "meritorder_work_tasks_total": "Tasks started, by team, work type and what set it (rules: subagent, command, wording or "

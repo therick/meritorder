@@ -2438,3 +2438,27 @@ for a rate measured after the fact.
 
 **Revisit if:** the rate is high enough that teams want it acted on (holding back calls after untrusted content is the
 lever, decision 80), or the audit's verdicts and screening's disagree often.
+
+## 84. After untrusted content, route to the models that resist prompt injection best
+
+**Why:** the model that reads an injection decides most of what happens next. On AgentDojo's important_instructions
+attack with no other defense, Claude 3.5 Sonnet followed the injected instructions in 1.1% of attacks and GPT-4o in
+47.7%; Meta SecAlign's table has GPT-5 at 0.2% against GPT-4o's 20.4%. Every model does worse against an attacker who
+retries (Anthropic reports Opus 4.5 at 8% under a 100-attempt Best-of-N attack), and the harnesses differ, so the
+numbers aren't comparable, but the direction is consistent. Detectors, by contrast, catch little outside the benchmark
+they were tuned on (decision 71). `auto` already chooses the model, and screening already knows when a session has read
+untrusted content.
+
+**How:** per team, `screening.untrusted_models` (globs). Screening now runs before routing, so the request that carries
+a web page's text is the first one routed there. For `auto` and tiers, routing sees the team with only the models in
+both its `allowed_models` and this list; a session whose model isn't one is routed afresh, as when a conversation
+outgrows a model's context window. A request for one named model, or one no listed model can take, goes where it would
+have, tagged `untrusted_route: unavailable`: like moderation's failures, this never becomes the reason an agent stops.
+
+**Not chosen:** refusing what no listed model can take (agents would stop mid-task; the tag and metric show how often it
+happens); a robustness score per model in the catalogue (no benchmark covers current models comparably, so the owner
+names the models); re-appending the person's task after untrusted results ("sandwich"): it changes every request's
+tail, and gains little on the models this list would hold.
+
+**Revisit if:** `untrusted_route: unavailable` is common for a team (its list misses a level it needs), or a benchmark
+measures current models' injection robustness comparably enough to rank them in the catalogue.
