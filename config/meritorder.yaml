@@ -92,6 +92,8 @@ backends:
     auth: {type: api_key, header: x-api-key, value_env: ANTHROPIC_API_KEY}
 
   bedrock:                      # Claude in Amazon Bedrock (Messages API, SigV4 or bearer token)
+    # Its Messages API endpoint serves only some models: claude-opus-5-5 in us-east-1, not Haiku, Sonnet 5.5 or
+    # Fable 5.2 (2 Dec 2026: GET /v1/models on bedrock-mantle). Add a route when /v1/models lists the model.
     enabled: ${MERITORDER_BEDROCK:-true}   # false until the account can use the models (quotas, model access)
     format: anthropic
     base_url: https://bedrock-mantle.${AWS_REGION:-us-east-1}.api.aws/anthropic
@@ -282,7 +284,6 @@ models:
     quality: {coding: 5, general: 5}
     routes:
       - {backend: anthropic, model: claude-fable-5-2}
-      - {backend: bedrock, model: anthropic.claude-fable-5-2}
       - {backend: foundry-claude, model: claude-fable-5-2}
       - {backend: vertex, model: claude-fable-5-2}
       - {backend: openrouter, model: anthropic/claude-fable-5.2}
@@ -304,7 +305,6 @@ models:
     quality: {coding: 5, general: 4}
     routes:
       - {backend: anthropic, model: claude-sonnet-5-5}
-      - {backend: bedrock, model: anthropic.claude-sonnet-5-5}
       - {backend: foundry-claude, model: claude-sonnet-5-5}
       - {backend: vertex, model: claude-sonnet-5-5}
       - {backend: openrouter, model: anthropic/claude-sonnet-5.5}
@@ -319,7 +319,6 @@ models:
     quality_override: {coding: 3.0}
     routes:
       - {backend: anthropic, model: claude-haiku-5-5}
-      - {backend: bedrock, model: anthropic.claude-haiku-5-5}
       - {backend: foundry-claude, model: claude-haiku-5-5}
       - {backend: vertex, model: claude-haiku-5-5}
       - {backend: openrouter, model: anthropic/claude-haiku-5.5}

@@ -31,7 +31,8 @@ you send it real traffic.
 **Providers**
 - [ ] `scripts/smoke_providers.py` (plain, streaming, tool calls, embeddings, both formats) on every provider
   not yet checked: Bedrock, Foundry, Claude on Vertex AI (quota), the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and
-  MiniMax. Passed on 19 Nov: Mistral, Azure OpenAI, Gemini on Vertex AI.
+  MiniMax. Passed on 19 Nov: Mistral, Azure OpenAI, Gemini on Vertex AI. Bedrock (2 Dec): the account has model access but
+  no Marketplace agreement for Claude yet, so every Claude model is refused; Foundry needs the Claude deployments.
 - [ ] Gemini with a key and on Vertex AI: `thinkingLevel`, thought signatures, mid-stream errors.
 - [ ] Anthropic prompt-caching savings checked against an invoice.
 - [ ] The Responses API's stored mode on OpenAI: an expired `previous_response_id`, earlier turns in

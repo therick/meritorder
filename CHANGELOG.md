@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Bedrock routes only for models its Messages API serves: Claude Opus 5.5 stays; Haiku 5.5, Sonnet 5.5 and Fable
+  5.2 are gone, since `bedrock-mantle` answered "does not exist" for them in every region checked (2 Dec). They still
+  go to Anthropic, Foundry, Vertex AI and OpenRouter.
 - Agents sign in to the MCP gateway in the browser (OAuth 2.1): `claude mcp login <server>` or `codex mcp login <server>`
   opens the console, the person approves it, and the agent gets an hour's access token and a refresh token that work
   only on `/mcp/<server>`. No key in the agent's config. A sign-in lasts `auth.agent_sign_in_days` (30); My usage lists

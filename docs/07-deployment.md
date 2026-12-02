@@ -494,12 +494,12 @@ backends:
     auth: {type: aws_sigv4, service: bedrock-mantle, region: "${AWS_REGION:-us-east-1}"}
 
 models:
-  claude-sonnet:
-    aliases: ["claude-sonnet-*"]
-    quality: {coding: 5, general: 4}   # used with quality.source: config, or until a source is fetched
+  claude-opus:
+    aliases: ["claude-opus-*"]
+    quality: {coding: 5, general: 5}   # used with quality.source: config, or until a source is fetched
     routes:
-      - {backend: anthropic, model: claude-sonnet-5-5}           # price from the live list
-      - {backend: bedrock, model: anthropic.claude-sonnet-5-5}
+      - {backend: anthropic, model: claude-opus-5-5}             # price from the live list
+      - {backend: bedrock, model: anthropic.claude-opus-5-5}     # Bedrock's Messages API serves only some models
 
 teams:
   platform:

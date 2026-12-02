@@ -280,8 +280,9 @@ async def test_limits_on_particular_tools(client, mcp, gateway, fake):
     assert [bool(r["isError"]) for r in out] == [False, False, True]
     assert "limited to 2 calls of docs/sea* an hour (team 'default')" in out[2]["content"][0]["text"]
     assert fake.seen[-1]["body"]["id"] == 1  # the refused call never reached the server
-    row = (await calls(gateway))[0]  # newest first
-    assert (row["status"], row["reason"]) == ("refused", "rate_limited")
+    # The three calls can share a timestamp, so their order in the log isn't fixed.
+    rows = sorted((r["status"], r["reason"] or "") for r in await calls(gateway))
+    assert rows == [("ok", ""), ("ok", ""), ("refused", "rate_limited")]
     with pytest.raises(ValueError):
         ToolLimit(tools="docs/*", calls=0)
 
