@@ -78,6 +78,16 @@
       "cache_write": 5.0,
       "source": "litellm"
     },
+    "cohere:rerank-v5.0-fast": {
+      "input": 0.02,
+      "output": 0.0,
+      "source": "litellm"
+    },
+    "cohere:rerank-v5.0-pro": {
+      "input": 0.05,
+      "output": 0.0,
+      "source": "litellm"
+    },
     "foundry-claude:claude-fable-5-2": {
       "input": 8.0,
       "output": 40.0,
@@ -428,6 +438,16 @@
       "output": 0.0,
       "source": "openrouter"
     },
+    "openrouter:cohere/rerank-5-fast": {
+      "input": 0.02,
+      "output": 0.0,
+      "source": "openrouter"
+    },
+    "openrouter:cohere/rerank-5-pro": {
+      "input": 0.05,
+      "output": 0.0,
+      "source": "openrouter"
+    },
     "openrouter:deepseek/deepseek-v4-pro": {
       "input": 0.95526,
       "output": 1.91052,
@@ -550,6 +570,11 @@
       "cache_read": 0.015,
       "source": "openrouter"
     },
+    "openrouter:mongodb/rerank-3": {
+      "input": 0.05,
+      "output": 0.0,
+      "source": "openrouter"
+    },
     "openrouter:mongodb/voyage-4": {
       "input": 0.06,
       "output": 0.0,
@@ -653,6 +678,11 @@
     },
     "openrouter:qwen/qwen3-embedding-8b": {
       "input": 0.01,
+      "output": 0.0,
+      "source": "openrouter"
+    },
+    "openrouter:qwen/qwen3-reranker-8b": {
+      "input": 0.2,
       "output": 0.0,
       "source": "openrouter"
     },
@@ -803,6 +833,11 @@
       "output": 10.0,
       "cache_read": 0.1,
       "cache_write": 2.5,
+      "source": "litellm"
+    },
+    "voyage:rerank-3": {
+      "input": 0.05,
+      "output": 0.0,
       "source": "litellm"
     },
     "xai:grok-4.7": {

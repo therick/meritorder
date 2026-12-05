@@ -23,13 +23,14 @@ from .config import BackendConfig, Config
 
 OPENROUTER_MODELS = "https://openrouter.ai/api/v1/models"
 OPENROUTER_EMBEDDINGS = "https://openrouter.ai/api/v1/embeddings/models"
+OPENROUTER_RERANK = "https://openrouter.ai/api/v1/rerank/models"
 OPENROUTER_IMAGE_ENDPOINTS = "https://openrouter.ai/api/v1/images/models/{id}/endpoints"  # an image model's providers and prices
 LITELLM_PRICES = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 DISAGREE = 0.02  # first-party list prices that differ from OpenRouter's by more than this are flagged
 # LiteLLM's key prefix for each provider API, by the backend's host (Anthropic, OpenAI and Bedrock use bare ids).
 _PREFIXES = [("anthropic.com", ""), ("bedrock", ""), ("api.openai.com", ""), ("mistral.ai", "mistral/"), ("deepseek.com", "deepseek/"),
              ("moonshot", "moonshot/"), ("z.ai", "zai/"), ("minimax", "minimax/"), ("x.ai", "xai/"), ("groq.com", "groq/"),
-             ("generativelanguage.googleapis.com", "gemini/")]
+             ("generativelanguage.googleapis.com", "gemini/"), ("api.cohere.com", ""), ("voyageai.com", "voyage/"), ("jina.ai", "")]
 _TIER = re.compile(r"(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost_above_1hr"
                    r"|cache_creation_input_token_cost)_above_(\d+)k_tokens")
 _TIER_FIELD = {"input_cost_per_token": "input", "output_cost_per_token": "output", "cache_read_input_token_cost": "cache_read",
@@ -209,7 +210,7 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
     if catalog is None:
         try:
             catalog = {"data": []}
-            for url in (OPENROUTER_MODELS, OPENROUTER_EMBEDDINGS):
+            for url in (OPENROUTER_MODELS, OPENROUTER_EMBEDDINGS, OPENROUTER_RERANK):
                 resp = httpx.get(url, timeout=60)
                 resp.raise_for_status()
                 catalog["data"] += resp.json().get("data", [])
@@ -278,6 +279,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                 price["cache_read"] = _per_million(p.get("input_cache_read"))
             if _per_million(p.get("input_cache_write")):
                 price["cache_write"] = _per_million(p.get("input_cache_write"))
+            if m.kind == "rerank" and _non_negative(p.get("request")):  # a rerank model priced per search
+                price["per_query"] = _non_negative(p.get("request"))
             prices[f"{r.backend}:{r.model}"] = {**price, "source": "openrouter"}
             if entry.get("context_length") and m.name not in contexts:
                 contexts[m.name] = int(entry["context_length"])

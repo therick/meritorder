@@ -202,7 +202,7 @@ def test_prices_refresh_writes_openrouter_prices(tmp_path, monkeypatch, capsys):
     cli.main(["prices", "refresh", "--config", str(write_config(tmp_path, raw))])
     out = capsys.readouterr().out
     assert "Wrote 1 route prices" in out and "ghost@openrouter (nobody/ghost)" in out
-    assert fetched == [catalog.OPENROUTER_MODELS, catalog.OPENROUTER_EMBEDDINGS]
+    assert fetched == [catalog.OPENROUTER_MODELS, catalog.OPENROUTER_EMBEDDINGS, catalog.OPENROUTER_RERANK]
     data = json.loads((tmp_path / "prices.json").read_text())
     assert data["prices"] == {"openrouter:z-ai/glm-4.6": {"input": 0.6, "output": 2.2, "cache_read": 0.11, "source": "openrouter"}}
     assert data["context"] == {"glm": 200000} and data["reasoning"] == ["glm"]

@@ -23,7 +23,7 @@ from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
 from .accounts import build_router as build_accounts_router
-from . import datapolicy, images, media, speech, transcription
+from . import datapolicy, images, media, rerank, speech, transcription
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
@@ -212,6 +212,14 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     async def image_edits(request: Request):
         return await media.serve(gw, request, images.build_edit)
 
+    @app.post("/v1/rerank")
+    async def rerank_v1(request: Request):
+        return await media.serve(gw, request, rerank.build)
+
+    @app.post("/v2/rerank")  # Cohere's SDKs' path
+    async def rerank_v2(request: Request):
+        return await media.serve(gw, request, rerank.build)
+
     @app.post("/v1/messages")
     async def messages(request: Request):
         return await gw.handle(request, "anthropic")
@@ -328,6 +336,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                                                    unit="second"),
                 "speech_route": media_route("speech", "/v1/audio/speech", api="openai", reply="audio", unit="character"),
                 "image_route": media_route("image", "/v1/images/generations", api="openai", edits="/v1/images/edits", unit="image"),
+                "rerank_route": media_route("rerank", "/v1/rerank", api="cohere", also="/v2/rerank", unit="document"),
                 "route_listing": {"path": "/v1/routes", "tiers": sorted(n for n in gw.cfg.tiers if gw.cfg.tier(n) is not None)},
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
                                             "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},
