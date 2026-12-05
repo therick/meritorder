@@ -285,7 +285,12 @@ async def _read(request, edit: bool) -> dict:
 
 
 async def _build(gw, request, headers: dict, team, edit: bool) -> Job:
-    body = await _read(request, edit)
+    return job_for(gw, await _read(request, edit), team, edit)
+
+
+def job_for(gw, body: dict, team, edit: bool) -> Job:
+    """An image request (OpenAI's images API, as JSON) as a media Job: /v1/images/*, and chat requests asking for an
+    image (chat_images.py)."""
     check(body, edit)
     from .media import take_provider_options
 

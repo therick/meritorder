@@ -113,6 +113,20 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
         return gw.reject("openai", e.status, e.message, e.kind)
     except GatewayError as e:
         return gw.reject("openai", e.status, e.message, e.kind, e.headers)
+    return await run(gw, principal, headers, job, t0)
+
+
+async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "openai") -> Response:
+    """A media Job for a caller already signed in, from its model to the ledger (``serve``, and chat requests that ask
+    for an image: chat_images.py). ``fmt``: the client format errors are written in."""
+    from . import alerts, capabilities, datapolicy
+    from .backends import BackendError
+    from .config import needs_price, other_version, unpriced_message
+    from .proxy import NEXT_BACKEND_ON, GatewayError, error_response, kind_for_status, request_tags
+    from .response_cache import cache_key, wanted
+    from .store import SAVINGS_FIELDS
+
+    team = gw.cfg.team(principal.team)
     model = tier_or_model(gw, job.kind, job.requested)
     noun = {"image": "image generation", "ocr": "OCR"}.get(job.kind, job.kind)
     try:
@@ -124,7 +138,7 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
             job.on_model(model)
         await gw.admit(principal, team, 0)
     except GatewayError as e:
-        return gw.reject("openai", e.status, e.message, e.kind, e.headers)
+        return gw.reject(fmt, e.status, e.message, e.kind, e.headers)
 
     now = time.time()
     usable = [r for r in model.routes if r.backend in gw.backends and job.serves(gw.backends[r.backend])
@@ -137,26 +151,26 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
             reasons = "; ".join(f"{b}: {no}" for b, no in why_not.items())
             others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name] if job.asks else []
             hint = f". Models that can: {', '.join(others)}" if others else ""
-            return gw.reject("openai", 400, f"'{model.name}' can't take this request as asked ({reasons}){hint}", "invalid_request_error")
+            return gw.reject(fmt, 400, f"'{model.name}' can't take this request as asked ({reasons}){hint}", "invalid_request_error")
     if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
         why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
         usable = [r for r in usable if r.backend not in why]
         if why and not usable:
-            return gw.reject("openai", 403, datapolicy.refusal(policy, why), "permission_error")
+            return gw.reject(fmt, 403, datapolicy.refusal(policy, why), "permission_error")
     unpriced = [r for r in usable if needs_price(r, gw.backends[r.backend].kind)]
     usable = [r for r in usable if r not in unpriced]
     if unpriced and not usable:
-        return gw.reject("openai", 503, unpriced_message(model.name, unpriced), "overloaded_error")
+        return gw.reject(fmt, 503, unpriced_message(model.name, unpriced), "overloaded_error")
     worst = {id(r): job.worst(r) for r in usable}
     if (max_usd := gw.cfg.safeguards.max_request_usd) is not None and usable:
         within = [r for r in usable if (w := worst[id(r)]) is not None and w <= max_usd]
         if not within:
             known = [w for r in usable if (w := worst[id(r)]) is not None]
             if not known:
-                return gw.reject("openai", 400, f"this request's cost can't be bounded before it's sent ({job.why_worst_unknown}), and "
+                return gw.reject(fmt, 400, f"this request's cost can't be bounded before it's sent ({job.why_worst_unknown}), and "
                                                 f"there's a ${max_usd:,.2f} per-request limit", "invalid_request_error")
             hint = f"; {job.why_worst_unknown}" if job.why_worst_unknown else ""
-            return gw.reject("openai", 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit{hint}",
+            return gw.reject(fmt, 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit{hint}",
                              "invalid_request_error")
         usable = within
     routes = sorted(usable, key=lambda r: (not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
@@ -231,10 +245,10 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
                                    "x-meritorder-request-id": str(r["id"]), "x-meritorder-cost-usd": f"{cost:.8f}"})
         return done.reply
     if last is None and refused is not None:
-        return gw.reject("openai", refused.status, refused.message, refused.kind)
+        return gw.reject(fmt, refused.status, refused.message, refused.kind)
     if last is None:
-        return gw.reject("openai", 503, f"no healthy backend serves '{model.name}'", "overloaded_error")
-    return error_response("openai", last.status, last.message, kind_for_status(last.status))
+        return gw.reject(fmt, 503, f"no healthy backend serves '{model.name}'", "overloaded_error")
+    return error_response(fmt, last.status, last.message, kind_for_status(last.status))
 
 
 def json_reply(data: Any) -> Response:

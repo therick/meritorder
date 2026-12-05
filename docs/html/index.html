@@ -5570,6 +5570,46 @@ applies. An OpenRouter image model's price is read from its endpoints list (<cod
 are refreshed. An option a provider doesn't take (a mask, <code>background</code>, JPEG on Gemini) is refused by name. With secret
 scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (<code>units</code>), and an edit is
 tagged <code>image_edit</code>.</p>
+<h4 id="routing-images-in-a-chat">Images in a chat</h4>
+<p>A chat request that asks for an image gets one, in the client's own format: its model is an image model (<code>nano-banana</code>,
+<code>gpt-image</code>, <code>flux</code>, ..., or the <code>image</code> tier), or it asks with OpenAI's <code>modalities: ["image", "text"]</code> and names no chat
+model (<code>auto</code> or a tier: the image tier serves it; a chat model named is refused, since it makes no images). It's made by
+the images path above, so every image model works in a chat, image-only ones (GPT Image, FLUX) included, with the same
+prices, standard options, checks and ledger (<code>client_format</code> <code>image</code>, tagged <code>chat_image</code>;
+<a href="#decisions-89-an-image-in-a-chat-is-made-by-the-images-path-and-answered-in-the-clients-format">decision 89</a>).</p>
+<pre><code class="language-bash">curl $GW/v1/chat/completions -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
+  -d '{&quot;model&quot;: &quot;nano-banana&quot;, &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;a red bicycle, flat illustration&quot;}]}'
+meritorder image &quot;a red bicycle, flat illustration&quot; -o bike.png        # the same, as a file
+meritorder image &quot;make it blue&quot; --edit bike.png -o blue.png
+</code></pre>
+<p>The prompt is the latest user message's text. The images it changes are those in that message, or else the last image
+the assistant returned, so a thread refines one picture turn by turn ("make the bicycle blue, keep everything else");
+with none, it's a new image. <code>image_config</code> takes the images API's options (<code>size</code>, <code>quality</code>, <code>n</code>, <code>aspect_ratio</code>,
+<code>output_format</code>, <code>background</code>, ...; the standard options above, checked the same way). The reply:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Client format</th>
+<th>The image</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI Chat Completions</td>
+<td><code>choices[0].message.images</code>: <code>[{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}]</code> (as OpenRouter and LiteLLM return a model's images), <code>content</code> empty</td>
+</tr>
+<tr>
+<td>Anthropic Messages</td>
+<td><code>image</code> content blocks, base64</td>
+</tr>
+<tr>
+<td>Responses API</td>
+<td><code>image_generation_call</code> output items, the image in <code>result</code> (as OpenAI's image tool returns it)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Streamed requests get the same as events (a chunk with the images; <code>content_block_start</code> with each image;
+<code>response.output_item.done</code> with each). A stored-mode Responses chain doesn't record an image turn yet.</p>
 <h4 id="routing-rerank">Rerank</h4>
 <pre><code class="language-bash">curl $GW/v1/rerank -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
   -d '{&quot;model&quot;: &quot;rerank-fast&quot;, &quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}'
@@ -15336,7 +15376,23 @@ any chat model that reads images and PDFs. The shipped models' features are what
 caller learns only that one provider refused, not which model would serve it, and a provider that ignores an option
 answers without it); best effort with a warning (a reply missing what was asked for looks like a complete one).</p>
 <p><strong>Revisit if:</strong> a kind's providers converge on a different API, or a provider's model list says what each model takes
-reliably enough (OpenRouter's image endpoints list does) to fill <code>features</code> from it when prices refresh.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+reliably enough (OpenRouter's image endpoints list does) to fill <code>features</code> from it when prices refresh.</p>
+<h3 id="decisions-89-an-image-in-a-chat-is-made-by-the-images-path-and-answered-in-the-clients-format">89. An image in a chat is made by the images path, and answered in the client's format</h3>
+<p><strong>Why:</strong> people want to send a picture and get it changed, or a prompt and get a picture, inside the chat they already
+use, and keep refining it there. Chat replies were text only: an image a provider returned in a chat was dropped in
+translation, and image-only models (GPT Image, FLUX) have no chat API at all.</p>
+<p><strong>How:</strong> a chat request whose model is an image model, or that asks for one (<code>modalities</code> with <code>image</code>) without naming
+a chat model, is turned into an images request (the latest user message's text as the prompt, its images or else the
+assistant's last image as the ones to change, <code>image_config</code> as the options) and made by the images path (decision 86),
+so every image model works the same way, with its declared options checked (decision 88), priced and on the ledger. The
+reply is written in the client's format: OpenAI's <code>message.images</code>, Anthropic <code>image</code> blocks, Responses
+<code>image_generation_call</code> items, streamed or not. <code>meritorder image</code> does the same from a shell, for any harness.</p>
+<p><strong>Not chosen:</strong> passing image output through from the providers whose chat APIs return it (Gemini, OpenRouter's image
+models): it would work only for them, each with its own shape, and image-only models would still be missing; sending
+the whole conversation to the image model (most image APIs take a prompt and images, not a conversation; the latest
+instruction and the last image are what an edit needs).</p>
+<p><strong>Revisit if:</strong> image models take whole conversations through their image APIs, or clients want text and images mixed in
+one reply (a caption with the picture), which a chat model's reply and an image model's could be combined into.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),

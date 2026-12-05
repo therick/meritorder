@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Images in a chat: a chat request whose model is an image model, or that asks with `modalities: ["image"]`, gets an
+  image back in its own format (OpenAI's `message.images`, Anthropic `image` blocks, Responses `image_generation_call`),
+  streamed or not. The latest user message is the prompt; its images, or else the assistant's last image, are changed,
+  so a thread refines one picture turn by turn. Every image model works, image-only ones included; `image_config` takes
+  the images API's options (decision 89).
+- `meritorder image PROMPT [--edit FILE ...] -o out.png`: an image from a prompt, or images changed by one, from a shell.
 - Every endpoint is provider-neutral (decision 88; docs/01-architecture.md#provider-neutral-by-design). Each kind's
   standard options are declared per provider and per model (`capabilities.py`, a model's `features`); a request asking
   for one a model can't honor goes to a route that can, or is refused naming the option and the models that can, never
