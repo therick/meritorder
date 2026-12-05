@@ -616,6 +616,49 @@ def cmd_transcribe(args) -> None:
         print(out)
 
 
+def cmd_image(args) -> None:
+    """An image from a prompt (/v1/images/generations), or images changed by one (/v1/images/edits), saved to files."""
+    import base64
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    gateway, key = _gateway(args), _key(args)
+    fields: dict = {"prompt": args.prompt}
+    for name in ("model", "size", "quality", "background", "output_format", "aspect_ratio"):
+        if getattr(args, name, None):
+            fields[name] = getattr(args, name)
+    if args.n:
+        fields["n"] = args.n
+    headers = {"authorization": f"Bearer {key}"}
+    if args.edit:
+        files = []
+        for p in args.edit:
+            path = Path(p)
+            if not path.is_file():
+                raise SystemExit(f"no such file: {path}")
+            files.append(("image[]", (path.name, path.read_bytes())))
+        if args.mask:
+            files.append(("mask", (Path(args.mask).name, Path(args.mask).read_bytes())))
+        resp = httpx.post(f"{gateway}/v1/images/edits", headers=headers, data={k: str(v) for k, v in fields.items()}, files=files, timeout=600)
+    else:
+        resp = httpx.post(f"{gateway}/v1/images/generations", headers=headers, json=fields, timeout=600)
+    if resp.status_code != 200:
+        try:
+            message = resp.json()["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            message = resp.text[:500]
+        raise SystemExit(f"{resp.status_code}: {message}")
+    images = [d.get("b64_json") for d in resp.json().get("data") or [] if d.get("b64_json")]
+    out = Path(args.out)
+    written = []
+    for i, b64 in enumerate(images):
+        target = out if len(images) == 1 else out.with_name(f"{out.stem}-{i + 1}{out.suffix}")
+        target.write_bytes(base64.b64decode(b64))
+        written.append(str(target))
+    print("\n".join(written))
+    print(f"{resp.headers.get('x-meritorder-model', '?')}: {len(images)} image{'' if len(images) == 1 else 's'}, "
+          f"${float(resp.headers.get('x-meritorder-cost-usd') or 0):.4f}", file=sys.stderr)
+
+
 def _anthropic_batch(batch_id: str) -> bool:
     return batch_id.startswith("msgbatch_")
 
@@ -1301,6 +1344,25 @@ def main(argv: list[str] | None = None) -> None:
     tr.add_argument("--gateway")
     tr.add_argument("--key")
     tr.set_defaults(func=cmd_transcribe)
+
+    im = sub.add_parser("image", help="an image from a prompt, or images changed by one (--edit), through /v1/images",
+                        description="Makes an image from the prompt and saves it (--out); with --edit, changes the given images "
+                                    "as the prompt says. Prints the files written. Any image model: /v1/capabilities lists "
+                                    "them and what each takes.")
+    im.add_argument("prompt", help="what to make, or what to change")
+    im.add_argument("--edit", action="append", metavar="FILE", help="an image to change (repeatable: several are combined)")
+    im.add_argument("--mask", metavar="FILE", help="--edit: where to change (transparent areas), on models that take a mask")
+    im.add_argument("--model", help="an image model (default: the image tier, the cheapest)")
+    im.add_argument("--size", help="WIDTHxHEIGHT, e.g. 1024x1024")
+    im.add_argument("--quality", help="low, medium, high (where the model takes it)")
+    im.add_argument("--background", help="transparent or opaque (where the model takes it)")
+    im.add_argument("--output-format", dest="output_format", help="png, jpeg, webp (where the model takes it)")
+    im.add_argument("--aspect-ratio", dest="aspect_ratio", help="e.g. 16:9 (where the model takes it)")
+    im.add_argument("-n", type=int, help="how many images")
+    im.add_argument("--out", "-o", default="image.png", help="file to write (several: image-1.png, image-2.png, ...)")
+    im.add_argument("--gateway")
+    im.add_argument("--key")
+    im.set_defaults(func=cmd_image)
 
     bt = sub.add_parser("batch", help="send work that can wait to the providers' batch APIs (about half price), and get the results")
     bsub = bt.add_subparsers(dest="batch_cmd", required=True)

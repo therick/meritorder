@@ -2572,3 +2572,24 @@ answers without it); best effort with a warning (a reply missing what was asked 
 
 **Revisit if:** a kind's providers converge on a different API, or a provider's model list says what each model takes
 reliably enough (OpenRouter's image endpoints list does) to fill `features` from it when prices refresh.
+
+## 89. An image in a chat is made by the images path, and answered in the client's format
+
+**Why:** people want to send a picture and get it changed, or a prompt and get a picture, inside the chat they already
+use, and keep refining it there. Chat replies were text only: an image a provider returned in a chat was dropped in
+translation, and image-only models (GPT Image, FLUX) have no chat API at all.
+
+**How:** a chat request whose model is an image model, or that asks for one (`modalities` with `image`) without naming
+a chat model, is turned into an images request (the latest user message's text as the prompt, its images or else the
+assistant's last image as the ones to change, `image_config` as the options) and made by the images path (decision 86),
+so every image model works the same way, with its declared options checked (decision 88), priced and on the ledger. The
+reply is written in the client's format: OpenAI's `message.images`, Anthropic `image` blocks, Responses
+`image_generation_call` items, streamed or not. `meritorder image` does the same from a shell, for any harness.
+
+**Not chosen:** passing image output through from the providers whose chat APIs return it (Gemini, OpenRouter's image
+models): it would work only for them, each with its own shape, and image-only models would still be missing; sending
+the whole conversation to the image model (most image APIs take a prompt and images, not a conversation; the latest
+instruction and the last image are what an edit needs).
+
+**Revisit if:** image models take whole conversations through their image APIs, or clients want text and images mixed in
+one reply (a caption with the picture), which a chat model's reply and an image model's could be combined into.

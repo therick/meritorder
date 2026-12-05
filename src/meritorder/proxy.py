@@ -188,7 +188,7 @@ def parse_tags(value: str) -> dict[str, str]:
 # API's compaction (responses_compact.py), and the exploration arm of a task start and the level it would have had
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
-                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "provider_options", "image_edit", "screen_redacted", "screen_blocked", "screen_response",
+                 "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "provider_options", "image_edit", "chat_image", "screen_redacted", "screen_blocked", "screen_response",
                  "moderation", "untrusted_route", *worktypes.TAGS)
 
 
@@ -798,7 +798,9 @@ class Gateway:
                 # history and its own input (stored/service.py). Everything after this sees only that.
                 turn = await self.stored.begin(principal, body)
                 echo = request_echo(body)
+                kept = {k: body[k] for k in ("image_config", "modalities") if k in body}  # for an image in a chat (chat_images.py)
                 body = self.stored.rebuilt(turn, body) if turn is not None else responses_to_chat(body)
+                body = {**body, **kept} if kept and isinstance(body, dict) else body
             except StoredError as e:
                 return self.reject(client_fmt, e.status, e.message, e.kind)
             except ResponsesError as e:
@@ -807,6 +809,17 @@ class Gateway:
                 headers["x-meritorder-session"] = turn.session_id  # the chain's or conversation's: it stays on its route
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return self.reject(client_fmt, 400, "request body must be a JSON object with a 'messages' list", "invalid_request_error")
+        # A chat request asking for an image (an image model, or modalities with "image") is made by the images path and
+        # answered in the client's format (chat_images.py, decision 89).
+        from . import chat_images
+        from .media import MediaError
+
+        try:
+            image_model = chat_images.target(self, body)
+        except MediaError as e:
+            return self.reject(client_fmt, e.status, e.message, e.kind)
+        if image_model is not None:
+            return await chat_images.serve(self, principal, body, headers, client_fmt, wire, image_model, t0)
 
         async def run() -> Response:
             try:

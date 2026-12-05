@@ -1711,6 +1711,36 @@ are refreshed. An option a provider doesn't take (a mask, `background`, JPEG on 
 scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (`units`), and an edit is
 tagged `image_edit`.
 
+### Images in a chat
+
+A chat request that asks for an image gets one, in the client's own format: its model is an image model (`nano-banana`,
+`gpt-image`, `flux`, ..., or the `image` tier), or it asks with OpenAI's `modalities: ["image", "text"]` and names no chat
+model (`auto` or a tier: the image tier serves it; a chat model named is refused, since it makes no images). It's made by
+the images path above, so every image model works in a chat, image-only ones (GPT Image, FLUX) included, with the same
+prices, standard options, checks and ledger (`client_format` `image`, tagged `chat_image`;
+[decision 89](09-decisions.md#89-an-image-in-a-chat-is-made-by-the-images-path-and-answered-in-the-clients-format)).
+
+```bash
+curl $GW/v1/chat/completions -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -d '{"model": "nano-banana", "messages": [{"role": "user", "content": "a red bicycle, flat illustration"}]}'
+meritorder image "a red bicycle, flat illustration" -o bike.png        # the same, as a file
+meritorder image "make it blue" --edit bike.png -o blue.png
+```
+
+The prompt is the latest user message's text. The images it changes are those in that message, or else the last image
+the assistant returned, so a thread refines one picture turn by turn ("make the bicycle blue, keep everything else");
+with none, it's a new image. `image_config` takes the images API's options (`size`, `quality`, `n`, `aspect_ratio`,
+`output_format`, `background`, ...; the standard options above, checked the same way). The reply:
+
+| Client format | The image |
+|---|---|
+| OpenAI Chat Completions | `choices[0].message.images`: `[{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}]` (as OpenRouter and LiteLLM return a model's images), `content` empty |
+| Anthropic Messages | `image` content blocks, base64 |
+| Responses API | `image_generation_call` output items, the image in `result` (as OpenAI's image tool returns it) |
+
+Streamed requests get the same as events (a chunk with the images; `content_block_start` with each image;
+`response.output_item.done` with each). A stored-mode Responses chain doesn't record an image turn yet.
+
 ### Rerank
 
 ```bash
