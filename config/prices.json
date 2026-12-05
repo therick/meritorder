@@ -1788,5 +1788,197 @@
       "qwen3-coder-next",
       "qwen3.8-flash"
     ]
+  },
+  "inputs": {
+    "claude-fable": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "claude-haiku": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "claude-opus": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "claude-sonnet": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "deepseek-v4-pro": [
+      "text"
+    ],
+    "deepseek-v4.1-flash": [
+      "image",
+      "text"
+    ],
+    "deepseek-v4.1-flash-1017": [
+      "image",
+      "text"
+    ],
+    "devstral-2": [
+      "pdf",
+      "text"
+    ],
+    "gemini-argon": [
+      "audio",
+      "image",
+      "pdf",
+      "text",
+      "video"
+    ],
+    "gemini-carbon": [
+      "audio",
+      "image",
+      "pdf",
+      "text",
+      "video"
+    ],
+    "gemini-flash": [
+      "audio",
+      "image",
+      "pdf",
+      "text",
+      "video"
+    ],
+    "gemini-flash-lite": [
+      "audio",
+      "image",
+      "pdf",
+      "text",
+      "video"
+    ],
+    "gemma-4-31b": [
+      "image",
+      "text",
+      "video"
+    ],
+    "glm-5.3": [
+      "text"
+    ],
+    "glm-5.3-flash": [
+      "image",
+      "text",
+      "video"
+    ],
+    "gpt-astra": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "gpt-luna": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "gpt-oss-120b": [
+      "text"
+    ],
+    "gpt-oss-20b": [
+      "text"
+    ],
+    "gpt-sol": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "gpt-terra": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "grok": [
+      "image",
+      "pdf",
+      "text"
+    ],
+    "kimi-k3": [
+      "image",
+      "text",
+      "video"
+    ],
+    "kimi-k3.1": [
+      "image",
+      "text",
+      "video"
+    ],
+    "llama-4-maverick": [
+      "image",
+      "text"
+    ],
+    "mimo-v2.6-flash": [
+      "audio",
+      "image",
+      "text",
+      "video"
+    ],
+    "mimo-v2.6-pro": [
+      "audio",
+      "image",
+      "text",
+      "video"
+    ],
+    "minimax-m3": [
+      "image",
+      "text",
+      "video"
+    ],
+    "minimax-m3.1-flash": [
+      "image",
+      "text",
+      "video"
+    ],
+    "ministral-14b": [
+      "image",
+      "text"
+    ],
+    "mistral-large-4": [
+      "image",
+      "text"
+    ],
+    "mistral-small-4": [
+      "image",
+      "text"
+    ],
+    "muse-spark": [
+      "image",
+      "pdf",
+      "text",
+      "video"
+    ],
+    "muse-spark-open": [
+      "audio",
+      "image",
+      "pdf",
+      "text",
+      "video"
+    ],
+    "nemotron-3-ultra": [
+      "text"
+    ],
+    "nemotron-3.5-super": [
+      "image",
+      "text",
+      "video"
+    ],
+    "qwen3-coder": [
+      "text"
+    ],
+    "qwen3-coder-30b": [
+      "text"
+    ],
+    "qwen3-coder-next": [
+      "text"
+    ],
+    "qwen3.8-flash": [
+      "image",
+      "text",
+      "video"
+    ]
   }
 }

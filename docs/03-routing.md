@@ -1358,6 +1358,21 @@ becomes adaptive thinking; when the request names no effort, the budget sets one
 which Fable, Opus 5.5 and Sonnet 5.5 refuse, becomes `between_tools` on Sonnet 5.5 and low effort on the others.
 Models that take the settings as sent aren't touched.
 
+## Images, PDFs and audio in a chat
+
+A chat request can carry more than text: images (Anthropic's `image`, OpenAI's `image_url`, the Responses API's
+`input_image`), PDFs (`document`, `file`, `input_file`), audio (`input_audio`) or video, anywhere in the conversation,
+tool results included. When `auto` or a tier chooses, the models known not to read what the request carries are ruled
+out, as a model whose window is too small is, and the route reason says so ("ruled out qwen3-coder (no image input)").
+When no model at the level reads it, the best model the team may use that does is taken, as when nothing meets the
+floor. A model the client names is sent the request anyway, with a note in the route reason: the provider decides
+([decision 87](09-decisions.md#87-a-chat-request-with-images-pdfs-or-audio-goes-to-a-model-that-reads-them)).
+
+What each model reads (`inputs`: text, image, pdf, audio, video) comes from OpenRouter's list (`input_modalities`) and
+LiteLLM's (`supports_vision`, `supports_pdf_input`, `supports_audio_input`, `supports_video_input`) when prices are
+refreshed, any route's list counting; it can be set per model. A model neither list knows isn't ruled out. `/v1/models`
+and `/v1/routes` show it, and so does the Models page.
+
 ## Context windows
 
 Each model's context window comes from the live price data (`context_window`, overridable per model).

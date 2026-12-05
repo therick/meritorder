@@ -319,7 +319,7 @@ def build_router(gateway) -> APIRouter:
         formats = {b.name: b.format for b in gateway.cfg.backends}
         return {m.name: {"name": m.name, "kind": m.kind, "quality": m.quality, "quality_sources": m.quality_sources,
                          "chances": m.chances, "context_window": m.context_window, "hf_id": m.hf_id,
-                         "max_output_tokens": m.max_output_tokens, "effort_levels": m.effort_levels,
+                         "max_output_tokens": m.max_output_tokens, "effort_levels": m.effort_levels, "inputs": m.inputs,
                          "routes": [{"backend": r.backend, "model": r.model, "format": formats.get(r.backend),
                                      "live": r.backend in gateway.backends and gateway.backends[r.backend].available,
                                      "price": resolved_price(r.price) if r.price else None} for r in m.routes]}

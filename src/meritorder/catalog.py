@@ -180,6 +180,21 @@ def fetch_openrouter_image_endpoints(model_id: str) -> list:
     return (data.get("endpoints") if isinstance(data, dict) else data) or []
 
 
+# What a model reads besides text (decision 87), in the gateway's words: LiteLLM's flags, OpenRouter's modalities.
+_LITELLM_INPUTS = (("supports_vision", "image"), ("supports_pdf_input", "pdf"), ("supports_audio_input", "audio"),
+                   ("supports_video_input", "video"))
+_OPENROUTER_INPUTS = {"image": "image", "file": "pdf", "audio": "audio", "video": "video"}
+
+
+def litellm_inputs(entry: dict) -> set[str]:
+    return {kind for flag, kind in _LITELLM_INPUTS if entry.get(flag) is True}
+
+
+def openrouter_inputs(entry: dict) -> set[str]:
+    mods = (entry.get("architecture") or {}).get("input_modalities") or []
+    return {_OPENROUTER_INPUTS[m] for m in mods if m in _OPENROUTER_INPUTS}
+
+
 def fetch_litellm() -> dict:
     resp = httpx.get(LITELLM_PRICES, timeout=60)
     resp.raise_for_status()
@@ -237,6 +252,7 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
     contexts: dict[str, int] = {}
     outputs: dict[str, int] = {}
     reasoning: set[str] = set()
+    inputs: dict[str, set[str]] = {}  # a chat model's inputs beyond text, from any of its routes' lists
     missing: list[str] = []
     for m in cfg.models:
         for r in m.routes:
@@ -250,6 +266,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                         missing.append(f"{m.name}@{r.backend} ({key})")
                     continue
                 prices[f"{r.backend}:{r.model}"] = {**price, "source": "litellm"}
+                if m.kind == "chat":  # "text" marks the model as known, so one that reads only text is known to
+                    inputs.setdefault(m.name, {"text"}).update(litellm_inputs(entry))
                 if entry.get("max_output_tokens") and m.name not in outputs:
                     outputs[m.name] = int(entry["max_output_tokens"])
                 if entry.get("max_input_tokens") and m.name not in contexts:
@@ -289,6 +307,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                 outputs[m.name] = int(most)
             if "reasoning" in (entry.get("supported_parameters") or []):
                 reasoning.add(m.name)
+            if m.kind == "chat":
+                inputs.setdefault(m.name, {"text"}).update(openrouter_inputs(entry))
 
     data = {
         "source": OPENROUTER_MODELS,
@@ -299,6 +319,7 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
         "context": dict(sorted(contexts.items())),
         "max_output": dict(sorted(outputs.items())),  # most output tokens per response
         "reasoning": sorted(reasoning),  # models that accept a reasoning effort setting
+        "inputs": {name: sorted(kinds) for name, kinds in sorted(inputs.items())},  # what each chat model reads besides text
     }
     path = Path(cfg.config_dir) / cfg.prices_file
     if write:

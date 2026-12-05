@@ -2519,3 +2519,22 @@ the gateway never fetches what a caller points at).
 
 **Revisit if:** streaming transcription or realtime speech is needed (OpenAI's text-to-speech models move to the Realtime
 API in January 2027), or a kind's providers converge on another API.
+
+## 87. A chat request with images, PDFs or audio goes to a model that reads them
+
+**Why:** `auto` chose by quality and price alone, so a request carrying a screenshot could go to a model that reads
+only text (DeepSeek V4 Pro, Qwen3 Coder, GPT-OSS), and fail there or answer without seeing it. Services that describe
+attachments through a tier (Blackstart's vision descriptions of screenshots and mockups) rely on the tier reading them.
+
+**How:** the request's inputs beyond text are found in any client format, anywhere in the conversation
+(`modalities.py`). Each chat model has `inputs`, from OpenRouter's and LiteLLM's lists when prices refresh (any route's
+list counting) or from the config. Under `auto` and tiers the models known not to read them are ruled out, beside the
+context-window check; with none left at the level, the best the team may use that reads them is taken. A named model
+gets the request anyway, with a note: the client chose it.
+
+**Not chosen:** refusing what no model is known to read (a model neither list knows isn't ruled out, so unknown never
+blocks); per-route inputs (the lists describe models, and a route that differs is rare enough to set by hand);
+stripping the image for a text model (silently answering about a picture it never saw).
+
+**Revisit if:** providers start differing per route for the same model, or the lists get a model's inputs wrong often
+enough to need checking live.

@@ -609,6 +609,8 @@ export type AdminConfig = {
   backends: { name: string; kind: string; format: string; enabled: boolean; live: boolean; base_url: string | null }[];
   models: { name: string; kind?: string; quality: Record<string, number>; quality_sources?: Record<string, string>;
     quality_detail?: Record<string, QualityDetail>; context_window: number | null; hf_id: string | null; tokens?: TokenCalibration;
+    /** What a chat model reads (text, image, pdf, audio, video); empty: unknown. Requests with more go only to models that read it. */
+    inputs?: string[];
     /** Per task type, the chance of solving work at each level 1–5, used when routing by cost per success. */
     chances?: Record<string, Record<string, number>>;
     routes: { backend: string; model: string; live: boolean; price: Price | null }[] }[];

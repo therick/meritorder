@@ -614,6 +614,10 @@ class ModelConfig(BaseModel):
     max_output_tokens: int | None = None
     effort_levels: list[str] = []  # reasoning effort levels the model accepts; empty = don't set effort
     license: str | None = None
+    # What a chat model reads (text, image, pdf, audio, video), so routing sends a request carrying more than text only to
+    # models that read it (decision 87). Empty: from prices.json's `inputs` (OpenRouter's and LiteLLM's lists), else
+    # unknown, and an unknown model isn't ruled out. [text] is a model known to read only text.
+    inputs: list[Literal["text", "image", "pdf", "audio", "video"]] = []
     # Media models (media.py): fields a request gets when it leaves them out, e.g. a speech model's `voice` (Mistral's
     # speech API needs one; OpenAI's voice names count as left out where the provider doesn't have them).
     defaults: dict[str, Any] = {}
@@ -2310,6 +2314,8 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
             m.max_output_tokens = outputs.get(m.name)
         if not m.effort_levels and m.name in reasoning and m.kind == "chat":
             m.effort_levels = ["low", "medium", "high"]
+        if not m.inputs and m.kind == "chat":
+            m.inputs = [k for k in (catalog.get("inputs") or {}).get(m.name) or [] if k in ("text", "image", "pdf", "audio", "video")]
         for r in m.routes:
             if r.price is None:
                 r.price = prices.get(f"{r.backend}:{r.model}")

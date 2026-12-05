@@ -90,6 +90,8 @@ function ModelForm({ model, backends, onChange }: { model: Doc; backends: string
           </SimpleGrid>
           <MultiSelect {...lbl("Reasoning effort levels it accepts", H.effort_levels)} description="Blank: detected from the catalog. Lets auto lower effort on simple tasks."
             data={EFFORT_LEVELS} value={model.effort_levels ?? []} onChange={(v) => set(["effort_levels"], v.length ? v : undefined)} clearable />
+          <MultiSelect {...lbl("What it reads", H.inputs)} description="Blank: from the catalog. A request with images, PDFs, audio or video goes only to models that read them."
+            data={["text", "image", "pdf", "audio", "video"]} value={model.inputs ?? []} onChange={(v) => set(["inputs"], v.length ? v : undefined)} clearable />
         </>
       )}
       {!isOcr && <Txt label="Hugging Face repository (open weights)" value={model.hf_id} onChange={(v) => set(["hf_id"], v)} placeholder="e.g. Qwen/Qwen3-Coder-Next" mono

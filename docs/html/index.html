@@ -4873,6 +4873,18 @@ becomes adaptive thinking; when the request names no effort, the budget sets one
 <code>medium</code>, under 32,768 <code>high</code>, otherwise <code>xhigh</code>, at the nearest level the model has). <code>thinking: {type: disabled}</code>,
 which Fable, Opus 5.5 and Sonnet 5.5 refuse, becomes <code>between_tools</code> on Sonnet 5.5 and low effort on the others.
 Models that take the settings as sent aren't touched.</p>
+<h3 id="routing-images-pdfs-and-audio-in-a-chat">Images, PDFs and audio in a chat</h3>
+<p>A chat request can carry more than text: images (Anthropic's <code>image</code>, OpenAI's <code>image_url</code>, the Responses API's
+<code>input_image</code>), PDFs (<code>document</code>, <code>file</code>, <code>input_file</code>), audio (<code>input_audio</code>) or video, anywhere in the conversation,
+tool results included. When <code>auto</code> or a tier chooses, the models known not to read what the request carries are ruled
+out, as a model whose window is too small is, and the route reason says so ("ruled out qwen3-coder (no image input)").
+When no model at the level reads it, the best model the team may use that does is taken, as when nothing meets the
+floor. A model the client names is sent the request anyway, with a note in the route reason: the provider decides
+(<a href="#decisions-87-a-chat-request-with-images-pdfs-or-audio-goes-to-a-model-that-reads-them">decision 87</a>).</p>
+<p>What each model reads (<code>inputs</code>: text, image, pdf, audio, video) comes from OpenRouter's list (<code>input_modalities</code>) and
+LiteLLM's (<code>supports_vision</code>, <code>supports_pdf_input</code>, <code>supports_audio_input</code>, <code>supports_video_input</code>) when prices are
+refreshed, any route's list counting; it can be set per model. A model neither list knows isn't ruled out. <code>/v1/models</code>
+and <code>/v1/routes</code> show it, and so does the Models page.</p>
 <h3 id="routing-context-windows">Context windows</h3>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
 <ul>
@@ -14914,7 +14926,21 @@ generic endpoint with a <code>kind</code> field (no client speaks it); convertin
 that way, and a price per minute or per image is what people compare); fetching audio or images from URLs (as for OCR,
 the gateway never fetches what a caller points at).</p>
 <p><strong>Revisit if:</strong> streaming transcription or realtime speech is needed (OpenAI's text-to-speech models move to the Realtime
-API in January 2027), or a kind's providers converge on another API.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+API in January 2027), or a kind's providers converge on another API.</p>
+<h3 id="decisions-87-a-chat-request-with-images-pdfs-or-audio-goes-to-a-model-that-reads-them">87. A chat request with images, PDFs or audio goes to a model that reads them</h3>
+<p><strong>Why:</strong> <code>auto</code> chose by quality and price alone, so a request carrying a screenshot could go to a model that reads
+only text (DeepSeek V4 Pro, Qwen3 Coder, GPT-OSS), and fail there or answer without seeing it. Services that describe
+attachments through a tier (Blackstart's vision descriptions of screenshots and mockups) rely on the tier reading them.</p>
+<p><strong>How:</strong> the request's inputs beyond text are found in any client format, anywhere in the conversation
+(<code>modalities.py</code>). Each chat model has <code>inputs</code>, from OpenRouter's and LiteLLM's lists when prices refresh (any route's
+list counting) or from the config. Under <code>auto</code> and tiers the models known not to read them are ruled out, beside the
+context-window check; with none left at the level, the best the team may use that reads them is taken. A named model
+gets the request anyway, with a note: the client chose it.</p>
+<p><strong>Not chosen:</strong> refusing what no model is known to read (a model neither list knows isn't ruled out, so unknown never
+blocks); per-route inputs (the lists describe models, and a route that differs is rare enough to set by hand);
+stripping the image for a text model (silently answering about a picture it never saw).</p>
+<p><strong>Revisit if:</strong> providers start differing per route for the same model, or the lists get a model's inputs wrong often
+enough to need checking live.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),

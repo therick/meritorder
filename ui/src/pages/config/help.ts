@@ -153,6 +153,7 @@ export const MODEL = {
   cache_write: "Dollars per million tokens written to the prompt cache (Anthropic charges 1.25× input for 5-minute caching). Blank: the input price.",
   cache_write_1h: "Dollars per million tokens written to Claude's 1-hour prompt cache (Anthropic charges 2× input). Blank: twice the input price.",
   per_page: "OCR: dollars for each page read (Mistral OCR 4.1 lists $0.004). The pages the provider says it processed are what's charged.",
+  inputs: "What the model reads: text, image, pdf, audio, video. A request carrying images, PDFs, audio or video goes only to models that read them when `auto` or a tier chooses; a model you name is sent it anyway. Blank: from OpenRouter's and LiteLLM's lists when prices are refreshed; a model they don't know isn't ruled out.",
   per_second: "Dollars a second of audio: heard, for speech to text (GPT Transcribe lists $0.000075); spoken, for text to speech. What the provider reports is charged, else the audio's own length.",
   per_character: "Text to speech: dollars a character of the text spoken (Voxtral TTS lists $0.000013).",
   per_image: "Images: dollars for each image made, where the provider prices by the image rather than by token.",

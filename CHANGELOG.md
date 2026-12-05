@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A chat request carrying images, PDFs, audio or video goes, under `auto` and tiers, only to models that read them:
+  the others are ruled out as a too-small window is, and with none at the level the best that does is taken. What each
+  model reads (`inputs`) comes from OpenRouter's and LiteLLM's lists, or the config; `/v1/models`, `/v1/routes`, the
+  Models page and the config editor show it (decision 87). A media model named on a chat endpoint now gets an error
+  naming its endpoint, not "an embedding model".
 - Rerank: `POST /v1/rerank` (and `/v2/rerank`), Cohere's API, which Jina, vLLM, OpenRouter and LiteLLM share. Cohere Rerank
   5 Pro and Fast, Voyage Rerank 3 and Qwen3 Reranker through OpenRouter (prices from its rerank list, cost as reported),
   and Cohere's, Voyage's and Jina's own APIs once their keys are set. Priced by token or per search. No model means the
