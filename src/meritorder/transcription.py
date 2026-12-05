@@ -30,7 +30,7 @@ from .media import Job, MediaError, Outcome
 FORMATS = ("json", "text", "srt", "verbose_json", "vtt", "diarized_json")
 # OpenAI's fields, beside ``file``; a list field may come as ``name[]`` or ``name``.
 FIELDS = {"model", "language", "prompt", "response_format", "temperature", "timestamp_granularities", "include", "chunking_strategy",
-          "known_speaker_names", "known_speaker_references", "keywords", "languages", "stream"}
+          "known_speaker_names", "known_speaker_references", "keywords", "languages", "stream", "provider_options"}
 LISTS = {"timestamp_granularities", "include", "known_speaker_names", "known_speaker_references", "keywords", "languages"}
 # Mistral's transcription API takes these (after translation); any other option is refused for a Mistral model, not dropped.
 MISTRAL_TAKES = {"model", "language", "temperature", "timestamp_granularities", "keywords", "known_speaker_names",
@@ -214,6 +214,14 @@ def tokens_of(usage: dict | None) -> tuple[int, int]:
 
 async def build(gw, request, headers: dict, team) -> Job:
     fields, (filename, data, mime) = await read_form(request)
+    if "provider_options" in fields:  # a form field holding a JSON object
+        try:
+            fields["provider_options"] = json.loads(fields["provider_options"])
+        except json.JSONDecodeError:
+            raise MediaError(400, "'provider_options' must be a JSON object")
+    from .media import take_provider_options
+
+    extra = take_provider_options(fields)
     check(fields)
     fmt = fields.get("response_format") or "json"
     measured = await asyncio.to_thread(duration, data)
@@ -225,6 +233,7 @@ async def build(gw, request, headers: dict, team) -> Job:
             upstream = mistral_request(fields)
         else:  # OpenAI's API names a list field with brackets (timestamp_granularities[]), as its SDKs send it
             upstream = {f"{k}[]" if k in LISTS else k: v for k, v in fields.items() if k != "model"}
+        upstream.update(extra)
         return await backend.post_media("audio/transcriptions", {"model": route.model, **upstream}, files={"file": (filename, data, mime)})
 
     def settle(backend, route, answer) -> Outcome:
@@ -255,9 +264,12 @@ async def build(gw, request, headers: dict, team) -> Job:
         audio_price = p.audio_input if p.audio_input is not None else p.input
         return bound * (AUDIO_TOKENS_PER_SECOND * audio_price + TEXT_TOKENS_PER_SECOND * p.output) / 1e6
 
-    return Job(kind="transcription", requested=requested, serves=serves, send=send, settle=settle, worst=worst,
-               cache_body={**{k: v for k, v in fields.items() if k != "model"}, "file_sha256": hashlib.sha256(data).hexdigest()},
-               replay=replay, why_worst_unknown="")
+    from .capabilities import asked
+
+    return Job(kind="transcription", requested=requested, serves=serves, send=send, settle=settle, worst=worst, asks=asked("transcription", fields),
+               cache_body={**{k: v for k, v in fields.items() if k != "model"}, "file_sha256": hashlib.sha256(data).hexdigest(),
+                           "provider_options": extra},
+               replay=replay, why_worst_unknown="", tags={"provider_options": "1"} if extra else {})
 
 
 def replay(cached: dict) -> Response:

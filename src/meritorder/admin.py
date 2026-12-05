@@ -316,10 +316,17 @@ def build_router(gateway) -> APIRouter:
 
     def models_view() -> dict[str, dict]:
         """Each model with its routes, whether they're live, and their prices (what estimates and the CLI use)."""
+        from . import capabilities
+        from .ocr import model_features as ocr_features
+
+        def features_of(m) -> list[str]:  # which of its kind's standard options it honors (decision 88)
+            return ocr_features(m, gateway.backends) if m.kind == "ocr" else capabilities.model_features(m.kind, m, gateway.backends)
+
         formats = {b.name: b.format for b in gateway.cfg.backends}
         return {m.name: {"name": m.name, "kind": m.kind, "quality": m.quality, "quality_sources": m.quality_sources,
                          "chances": m.chances, "context_window": m.context_window, "hf_id": m.hf_id,
                          "max_output_tokens": m.max_output_tokens, "effort_levels": m.effort_levels, "inputs": m.inputs,
+                         **({"features": features_of(m)} if m.kind not in ("chat", "embedding") else {}),
                          "routes": [{"backend": r.backend, "model": r.model, "format": formats.get(r.backend),
                                      "live": r.backend in gateway.backends and gateway.backends[r.backend].available,
                                      "price": resolved_price(r.price) if r.price else None} for r in m.routes]}

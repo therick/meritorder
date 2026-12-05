@@ -130,7 +130,8 @@ async def test_mistral_formats(client, gateway):
                           data={"model": "voxtral", "response_format": "diarized_json"})
     assert r.json()["segments"][0]["speaker"] == "speaker_1"
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(5), data={"model": "voxtral", "prompt": "names: Ann"})
-    assert r.status_code == 400 and "Mistral" in r.text
+    # Refused by name, before sending, with the models that can take a prompt (capabilities.py)
+    assert r.status_code == 400 and "no prompt on mistral" in r.text and "Models that can: listener" in r.text
 
 
 async def test_no_model_is_the_tier(client):

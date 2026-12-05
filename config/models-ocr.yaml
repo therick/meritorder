@@ -1,4 +1,7 @@
-# OCR models (served at /v1/ocr; docs/03-routing.md#ocr), priced per page.
+# OCR models (served at /v1/ocr; docs/03-routing.md#ocr): Mistral's OCR API, Azure Document Intelligence, and chat
+# models that read images and PDFs. One request and one reply for all of them (decision 88): what each model can do
+# (blocks with coordinates, words, confidence, tables, headers and footers, images, annotations) is its provider's,
+# unless `features` says otherwise, and a request asking for something a model can't do skips it.
 #
 # Like embedding models, never substituted for one another: a request goes only to backends serving the model it
 # names, the cheapest healthy one first, with fallback. `model: ocr` (or no model) is the `ocr` tier: the cheapest
@@ -18,6 +21,17 @@ backends:
     auth: {type: api_key, value_env: AZURE_FOUNDRY_API_KEY}
     price_prefix: azure_ai/
 
+  # Azure Document Intelligence, on the same Foundry resource (its FormRecognizer endpoint takes the Foundry key), or a
+  # Document Intelligence resource of your own (point AZURE_FOUNDRY_ENDPOINT/KEY at it, or copy this backend). Off until
+  # MERITORDER_AZURE_DOCINTEL=true: it's billed per page ($1.50 per 1,000 for read, $10 for layout).
+  azure-docintel:
+    enabled: ${MERITORDER_AZURE_DOCINTEL:-false}
+    format: openai
+    base_url: ${AZURE_FOUNDRY_ENDPOINT}/documentintelligence
+    auth: {type: api_key, header: Ocp-Apim-Subscription-Key, value_env: AZURE_FOUNDRY_API_KEY}
+    price_prefix: azure_ai/doc-intelligence/
+    timeout_seconds: 600
+
 models:
   mistral-ocr:                   # Mistral OCR 4.1: paragraph boxes (include_blocks), confidence scores, block types
     kind: ocr
@@ -31,5 +45,30 @@ models:
   mistral-ocr-3:                 # Mistral OCR 3 (2512): half the price of 4, without blocks or confidence scores
     kind: ocr
     aliases: ["mistral-ocr-2512", "mistral-ocr-3-0"]
+    features: [pages, urls, tables, header_footer, images, annotations]
     routes:
       - {backend: mistral, model: mistral-ocr-2512}
+  azure-read:                    # Azure Document Intelligence Read: every word with its box and confidence; the cheapest
+    kind: ocr
+    aliases: ["prebuilt-read", "document-intelligence-read"]
+    routes:
+      - {backend: azure-docintel, model: prebuilt-read}
+  azure-layout:                  # Azure Document Intelligence Layout: paragraphs with their roles, tables, words with boxes
+    kind: ocr
+    aliases: ["prebuilt-layout", "document-intelligence-layout"]
+    routes:
+      - {backend: azure-docintel, model: prebuilt-layout}
+  # A chat model that reads images and PDFs, asked to write the document out as markdown: text only (no boxes or
+  # confidence), priced by its tokens. Another model works the same way (an OCR model on your own vLLM: olmOCR, dots.ocr,
+  # PaddleOCR-VL); `defaults: {prompt: ...}` replaces the instructions it's given.
+  gemini-ocr:                    # Gemini 3.8 Flash, reading the document
+    kind: ocr
+    routes:
+      - {backend: vertex-gemini, model: google/gemini-3.8-flash}
+      - {backend: gemini, model: gemini-3.8-flash}
+      - {backend: openrouter, model: google/gemini-3.8-flash}
+  claude-ocr:                    # Claude Haiku 5.5, reading the document
+    kind: ocr
+    routes:
+      - {backend: anthropic, model: claude-haiku-5-5}
+      - {backend: openrouter, model: anthropic/claude-haiku-5.5}

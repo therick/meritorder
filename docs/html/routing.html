@@ -2205,26 +2205,160 @@ stream, asking again in a new session), and none of that can follow a batch requ
 success, and one followed by the same person's live request with similar words would look like someone giving up
 (decision 45).</p>
 <h2 id="ocr">OCR</h2>
-<p><code>POST /v1/ocr</code> reads a document (PDF, image, Word, PowerPoint) into text. It speaks Mistral's OCR API, so Mistral's SDK
-and LiteLLM's <code>ocr()</code> work unchanged, and takes a plain upload too:</p>
+<p><code>POST /v1/ocr</code> reads a document (PDF, image, Word, PowerPoint) into text, on any OCR provider: Mistral's OCR models,
+Azure Document Intelligence, or any chat model that reads images and PDFs. One request and one reply for all of them
+(<a href="decisions.html#88-every-endpoint-is-provider-neutral-one-contract-declared-capabilities">decision 88</a>): the wire
+format is Mistral's OCR API, so Mistral's SDK and LiteLLM's <code>ocr()</code> work unchanged, and a plain upload works too:</p>
 <pre><code class="language-bash">curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -F file=@scan.pdf                    # the reply, with `text`
 curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -H &quot;accept: text/markdown&quot; -F file=@scan.pdf   # the text alone
-meritorder ocr scan.pdf                                                              # the same, from the CLI
+curl $GW/v1/ocr -H &quot;authorization: Bearer $KEY&quot; -F file=@scan.pdf -F model=azure-read -F include_words=true  # every word, boxed
+meritorder ocr scan.pdf --words                                                      # the same, from the CLI
 </code></pre>
-<p>The reply is Mistral's (<code>pages</code>, each with its <code>markdown</code>, <code>tables</code>, <code>images</code>, <code>dimensions</code>, and <code>blocks</code> and
-<code>confidence_scores</code> when asked for; <code>document_annotation</code>; <code>usage_info.pages_processed</code>) plus <code>text</code>, every page's
-markdown joined. More detail is Mistral's own options: <code>include_blocks</code> (paragraph boxes and block types),
-<code>confidence_scores_granularity</code> (page, block or word), <code>table_format</code>, <code>extract_header</code>/<code>extract_footer</code>,
-<code>include_image_base64</code>, and annotations (<code>document_annotation_format</code>, <code>bbox_annotation_format</code>: fields read from the
-page against a JSON Schema, priced higher).</p>
+<p><strong>The reply</strong>, whichever provider read the document: <code>pages</code>, each with its <code>markdown</code>, <code>dimensions</code> (width and height
+in pixels, and the dpi they're at), and what was asked for; <code>usage_info.pages_processed</code>; and <code>text</code>, every page's
+markdown joined. Coordinates come two ways on every block, word and image: Mistral's pixel corners (<code>top_left_x</code>,
+<code>top_left_y</code>, <code>bottom_right_x</code>, <code>bottom_right_y</code>, at the page's <code>dimensions</code>), and <code>bbox</code>, <code>[x0, y0, x1, y1]</code> from 0
+to 1 of the page's width and height, top left first, the same for every provider. The response says who read it and
+what it contains: <code>x-meritorder-ocr-provider</code> and <code>x-meritorder-ocr-features</code>.</p>
+<p><strong>The standard options</strong>, and which providers honor them:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Feature</th>
+<th>What it adds</th>
+<th>Mistral OCR 4</th>
+<th>Mistral OCR 3</th>
+<th>Document Intelligence read</th>
+<th>Document Intelligence layout</th>
+<th>A chat model</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pages</code></td>
+<td><code>pages</code></td>
+<td>only these pages (from 0: <code>[0, 2]</code> or <code>"0-3,7"</code>)</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td>a document at a URL</td>
+<td><code>urls</code></td>
+<td>the provider fetches it (the gateway never does)</td>
+<td>yes (not in Foundry)</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>include_blocks</code></td>
+<td><code>blocks</code></td>
+<td><code>blocks</code>: paragraphs, titles, tables, images, headers and footers, each with its type, content and coordinates</td>
+<td>yes</td>
+<td>no</td>
+<td>yes (paragraphs)</td>
+<td>yes (with their roles)</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>include_words</code></td>
+<td><code>words</code></td>
+<td><code>words</code>: every word with its <code>text</code>, <code>confidence</code> and coordinates</td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>confidence_scores_granularity: page</code> or <code>block</code></td>
+<td><code>confidence</code></td>
+<td><code>confidence_scores</code> on the page (and on blocks)</td>
+<td>yes</td>
+<td>no</td>
+<td>yes (page)</td>
+<td>yes (page)</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>confidence_scores_granularity: word</code></td>
+<td><code>word_confidence</code></td>
+<td>each word's confidence, by its place in <code>markdown</code></td>
+<td>yes</td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>table_format</code> (<code>markdown</code>, <code>html</code>)</td>
+<td><code>tables</code></td>
+<td><code>tables</code> apart from the text</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>extract_header</code>, <code>extract_footer</code></td>
+<td><code>header_footer</code></td>
+<td><code>header</code>, <code>footer</code> apart from the text</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>include_image_base64</code> (<code>image_limit</code>, <code>image_min_size</code>)</td>
+<td><code>images</code></td>
+<td>the page's images</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>bbox_annotation_format</code>, <code>document_annotation_format</code></td>
+<td><code>annotations</code></td>
+<td>fields read against a JSON Schema (priced higher)</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+</tbody>
+</table></div>
+<p>A model can declare otherwise (<code>features</code> in its config: <code>mistral-ocr-3</code> ships with its own list, since it has no blocks
+or confidence scores). A request asking for an option the model it names can't honor isn't sent there: with another
+route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
+models that can (<code>/v1/capabilities</code> lists each OCR model's features under <code>ocr_route.features</code>). Nothing asked for is
+dropped. A provider's own options beyond these go in <code>provider_options</code> (an object, passed as it is: Mistral's request
+fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>ocrHighResolution</code>, <code>queryFields</code>; a chat model's
+<code>temperature</code>), and the request is tagged <code>provider_options</code>.</p>
+<p><strong>Providers.</strong> Mistral's OCR API as it is. Azure Document Intelligence (<code>azure-read</code>, <code>azure-layout</code>; the
+<code>azure-docintel</code> backend, on the Foundry resource's Document Intelligence endpoint with the Foundry key, off until
+<code>MERITORDER_AZURE_DOCINTEL=true</code>): the analysis is started and its result polled (only ever at the provider's own host);
+its paragraphs become blocks (their roles, on layout, the block types: title, header, footer, text), its tables tables,
+its words words, its polygons the coordinates. A chat model that reads images and PDFs (<code>gemini-ocr</code>, <code>claude-ocr</code>,
+or one of your own, such as olmOCR, dots.ocr or PaddleOCR-VL on vLLM) is asked to write the document out as markdown,
+page by page; <code>defaults: {prompt: ...}</code> replaces its instructions. It gives text only, takes the document only in the
+request, and is priced by its tokens.</p>
 <p><strong>Routing</strong> is the embeddings rule: OCR models (<code>kind: ocr</code>) are never swapped for one another, so a request goes only to
-backends serving the model it names, the cheapest healthy one first, with fallback. No model, or <code>ocr</code>, is the <code>ocr</code>
-tier: the cheapest priced OCR model (Mistral OCR 3 as shipped), unless <code>tiers.ocr.model</code> names one. The shipped models
-are <code>mistral-ocr</code> (OCR 4.1, on Mistral's API: blocks and confidence scores), <code>mistral-ocr-3</code> (half the price) and
-<code>mistral-ocr-4-0</code> (OCR 4.0 in Microsoft Foundry, off until deployed: <code>MERITORDER_FOUNDRY_MISTRAL=true</code>). Foundry reads a
-document only from the request, so a document given by URL skips it. The gateway never fetches a URL itself.</p>
+backends serving the model it names, the cheapest healthy one that can honor what's asked first, with fallback. No
+model, or <code>ocr</code>, is the <code>ocr</code> tier: the cheapest priced OCR model with a backend that's on (a chat model counted at about
+3,000 tokens in and 2,500 out a page), unless <code>tiers.ocr.model</code> names one. Mistral's models in Foundry read a document
+only from the request, so a document given by URL skips them.</p>
 <p><strong>Prices</strong> are per page (<code>per_page</code>, and <code>per_annotated_page</code> for a request asking for annotations), from LiteLLM's list
-like other direct-API prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, or an
+like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, or an
 inline PDF's page objects), and the per-request cost limit applies to that; a document whose pages can't be counted (at a
 URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request names its <code>pages</code>. What's
 charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
@@ -2287,6 +2421,221 @@ provider bills tokens and reports them. The ledger records the amount in that un
 <p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>, <code>speech_route</code>, <code>image_route</code>,
 <code>rerank_route</code>), and <code>/v1/routes</code> its tier with
 each route's prices (<code>price_per_unit</code>).</p>
+<h3 id="what-each-model-honors">What each model honors</h3>
+<p>Each kind's options are its standard ones: a provider that names or shapes one differently is translated, and a
+model that can't honor one asked for is skipped, or the request refused naming it and the models that can (the OCR rule;
+<a href="architecture.html#provider-neutral-by-design">01</a>). What's honored by default is the provider API's; a model's
+<code>features</code> in its config replaces it (the shipped OpenAI transcription models declare theirs, as OpenAI's API answered
+on 5 December 2026). A provider's own options beyond the standard ones go in <code>provider_options</code> (a JSON object; a form
+field holding one, for speech to text), merged into what's sent as they are, and the request is tagged
+<code>provider_options</code>. Anything else that isn't a standard option is refused as an unknown field.</p>
+<p><strong>Speech to text</strong> (<code>feature</code>: the option)</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Option</th>
+<th>OpenAI-shaped server (Whisper)</th>
+<th>GPT Transcribe</th>
+<th>GPT-4o Transcribe Diarize</th>
+<th>Voxtral (Mistral)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>timestamps</code></td>
+<td><code>response_format</code> <code>verbose_json</code>, <code>srt</code>, <code>vtt</code>; <code>timestamp_granularities[]=segment</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>yes (the gateway writes the formats)</td>
+</tr>
+<tr>
+<td><code>word_timestamps</code></td>
+<td><code>timestamp_granularities[]=word</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>diarization</code></td>
+<td><code>response_format=diarized_json</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>known_speakers</code></td>
+<td><code>known_speaker_names[]</code>, <code>known_speaker_references[]</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>yes (as <code>speaker_references</code>)</td>
+</tr>
+<tr>
+<td><code>prompt</code></td>
+<td><code>prompt</code></td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>keywords</code></td>
+<td><code>keywords[]</code></td>
+<td>no</td>
+<td>yes</td>
+<td>no</td>
+<td>yes (as <code>context_bias</code>)</td>
+</tr>
+<tr>
+<td><code>logprobs</code></td>
+<td><code>include[]=logprobs</code></td>
+<td>no</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>chunking</code></td>
+<td><code>chunking_strategy</code></td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>temperature</code>, <code>language</code></td>
+<td><code>temperature</code>, <code>language</code></td>
+<td>yes</td>
+<td>yes</td>
+<td>language</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Text to speech</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Option</th>
+<th>OpenAI-shaped server</th>
+<th>Voxtral TTS</th>
+<th>Gemini TTS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>instructions</code></td>
+<td><code>instructions</code> (the voice's style, in words)</td>
+<td>yes</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>speed</code></td>
+<td><code>speed</code> other than 1</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>voice</code></td>
+<td><code>voice</code> (the provider's own; OpenAI's names count as none where it doesn't have them)</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>format:&lt;f&gt;</code></td>
+<td><code>response_format</code></td>
+<td>all</td>
+<td>mp3, opus, flac, wav, pcm</td>
+<td>wav, pcm</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Images</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Option</th>
+<th>OpenAI (GPT Image)</th>
+<th>OpenRouter</th>
+<th>Gemini</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>edits</code></td>
+<td><code>/v1/images/edits</code></td>
+<td>yes</td>
+<td>yes (as <code>input_references</code>)</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>mask</code></td>
+<td><code>mask</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>background</code>, <code>quality</code>, <code>compression</code>, <code>moderation</code>, <code>style</code></td>
+<td><code>background</code>, <code>quality</code>, <code>output_compression</code>, <code>moderation</code>, <code>style</code></td>
+<td>yes</td>
+<td>background, quality, compression</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>aspect_ratio</code>, <code>resolution</code>, <code>seed</code></td>
+<td>the same</td>
+<td>no (<code>size</code> instead)</td>
+<td>yes</td>
+<td>no (<code>size</code> maps to its ratio and 1K, 2K or 4K)</td>
+</tr>
+<tr>
+<td><code>complexity</code>, <code>svg</code>, <code>animation</code>, <code>markup</code>, <code>input_fidelity</code></td>
+<td><code>complexity</code>, <code>svg</code>, <code>frame_count</code>/<code>frame_duration_ms</code>, <code>markup</code>, <code>input_fidelity</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>format:&lt;f&gt;</code></td>
+<td><code>output_format</code></td>
+<td>png, jpeg, webp, gif, svg</td>
+<td>png, jpeg, webp</td>
+<td>png</td>
+</tr>
+</tbody>
+</table></div>
+<p>OpenRouter's image models differ among themselves (its endpoints list says which takes what); the table is its API's.</p>
+<p><strong>Rerank</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Option</th>
+<th>Cohere's API</th>
+<th>OpenRouter, Jina, vLLM</th>
+<th>Voyage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_tokens_per_doc</code></td>
+<td><code>max_tokens_per_doc</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no (it truncates itself)</td>
+</tr>
+</tbody>
+</table></div>
 <h3 id="speech-to-text">Speech to text</h3>
 <pre><code class="language-bash">curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a                          # {&quot;text&quot;, &quot;usage&quot;}
 curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a -F response_format=srt   # subtitles

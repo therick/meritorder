@@ -2278,6 +2278,9 @@ tests), or a fourth harness needs supporting.
 
 ## 77. OCR: Mistral's API, priced per page, routed like embeddings
 
+*Amended by decision 88: Mistral's API is the wire format, not the contract. OCR runs on any provider, every option
+is a standard one each model declares, and the reply carries normalized coordinates whoever read the document.*
+
 **Why:** Teams wanted to send a document and get its text back, through the gateway that already keeps their keys,
 budgets and data policy, with the detail a document model gives (boxes, tables, confidence, structured fields) when asked.
 
@@ -2538,3 +2541,34 @@ stripping the image for a text model (silently answering about a picture it neve
 
 **Revisit if:** providers start differing per route for the same model, or the lists get a model's inputs wrong often
 enough to need checking live.
+
+## 88. Every endpoint is provider-neutral: one contract, declared capabilities
+
+**Why:** OCR shipped as "Mistral's OCR API" with only Mistral's models (decision 77), so its options (blocks with their
+coordinates, confidence granularities, annotations) were one provider's features rather than standard ones. Another
+provider couldn't be added without guessing what each option meant for it, and nothing said what happens when a model
+can't honor one. The media endpoints (decision 86) had several providers each, but what each model could take lived in
+adapter code (an option refused inside Mistral's request builder), nowhere a caller or an admin could see it. Merit
+Order is a proxy and a framework: no endpoint may depend on one provider's model or technology.
+
+**How:** each endpoint has one standard request and reply. The wire format is the API most of its clients already send
+(OpenAI's, Mistral's for OCR, Cohere's for rerank), and its options are the gateway's standard options, with a meaning
+that doesn't depend on the provider; a provider that differs is translated at the backend. `capabilities.py` declares,
+per kind and provider API, which standard options a model honors (`FEATURES`) and the request option behind each
+(`OPTIONS`); a model's `features` in its config replaces its provider's. Before sending, a route that can't honor an
+option the request asks for is skipped; with no route left, the request is refused with a 400 naming the option, the
+provider, and the models that can. Nothing asked for is dropped. A provider's own options go in `provider_options`,
+merged into what's sent as they are, and the ledger tags the request. `/v1/capabilities` lists every kind's standard
+options and each model's features (also in `/v1/routes`, the Models page and the config editor). OCR's reply is
+Mistral's shape for every provider, with `bbox` (0 to 1) beside the pixel coordinates on every block, word and image,
+and words with their boxes when asked (`include_words`); its providers are Mistral, Azure Document Intelligence, and
+any chat model that reads images and PDFs. The shipped models' features are what their providers answered when tried
+(OpenAI's GPT Transcribe takes no timestamps; its diarizing model no prompt).
+
+**Not chosen:** a gateway-invented API (no client speaks it; the common wire formats already carry what's needed, and
+`bbox` and `words` are additions, not replacements); passing every option through and letting the provider fail (the
+caller learns only that one provider refused, not which model would serve it, and a provider that ignores an option
+answers without it); best effort with a warning (a reply missing what was asked for looks like a complete one).
+
+**Revisit if:** a kind's providers converge on a different API, or a provider's model list says what each model takes
+reliably enough (OpenRouter's image endpoints list does) to fill `features` from it when prices refresh.

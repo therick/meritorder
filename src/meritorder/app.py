@@ -24,6 +24,8 @@ from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
 from .accounts import build_router as build_accounts_router
 from . import datapolicy, images, media, rerank, speech, transcription
+from . import capabilities as feature_registry
+from . import ocr as ocr_api
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
@@ -280,6 +282,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
         def model_row(m) -> dict:
             return {"model": m.name, "kind": m.kind, "quality": m.quality, **({"inputs": m.inputs} if m.inputs else {}),
+                    **({"features": ocr_api.model_features(m, gw.backends) if m.kind == "ocr"
+                        else feature_registry.model_features(m.kind, m, gw.backends)} if m.kind != "chat" and m.kind != "embedding" else {}),
                     "routes": [x for r in m.routes if (x := route_row(r))]}
 
         out = {}
@@ -318,7 +322,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
         def media_route(kind: str, path: str, **how) -> dict | bool:
             models = kind_models(kind)
-            return {"path": path, **how, "models": models, "tier": kind} if models else False
+            return {"path": path, **how, "models": models, "tier": kind,
+                    "features": {n: feature_registry.model_features(kind, gw.cfg.model(n), gw.backends) for n in models}} if models else False
         return {
             "name": "Merit Order", "version": __version__,
             "capabilities": {
@@ -331,8 +336,11 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 "cache_affinity": {"header": "x-session-id"},
                 "embedding_route": bool(embeddings),
                 "embedding_models": embeddings,
-                # Mistral's OCR API, plus a multipart upload and `text` (every page's markdown); priced per page.
-                "ocr_route": {"path": "/v1/ocr", "upload": "multipart file", "models": ocr_models} if ocr_models else False,
+                # Mistral's OCR API, plus a multipart upload and `text` (every page's markdown), on any OCR provider (decision
+                # 88): what each model can do, so a caller can ask for blocks or words only where they're made.
+                "ocr_route": {"path": "/v1/ocr", "upload": "multipart file", "models": ocr_models,
+                              "features": {n: ocr_api.model_features(gw.cfg.model(n), gw.backends) for n in ocr_models},
+                              "provider_options": "passed to the provider as they are"} if ocr_models else False,
                 # The media endpoints (media.py, decision 86): each in its usual API, priced in its own unit.
                 "transcription_route": media_route("transcription", "/v1/audio/transcriptions", api="openai", upload="multipart file",
                                                    unit="second"),
@@ -340,6 +348,10 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 "image_route": media_route("image", "/v1/images/generations", api="openai", edits="/v1/images/edits", unit="image"),
                 "rerank_route": media_route("rerank", "/v1/rerank", api="cohere", also="/v2/rerank", unit="document"),
                 "route_listing": {"path": "/v1/routes", "tiers": sorted(n for n in gw.cfg.tiers if gw.cfg.tier(n) is not None)},
+                # Every kind's standard options (feature -> request option): a model lists the features it honors; a
+                # request for one it can't is refused by name, never served without it (decision 88).
+                "standard_options": feature_registry.describe(),
+                "provider_options": "a provider's own options, in `provider_options`, are passed to it as they are",
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
                                             "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},
                 "mcp_gateway": {"path": "/mcp/<server>", "servers": "/v1/mcp/servers", "transport": "streamable_http",

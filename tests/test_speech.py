@@ -91,7 +91,7 @@ async def test_errors_and_limits(client, gateway):
     r = await client.post("/v1/audio/speech", headers=auth(), json={"model": "voice", "input": "hi", "pitch": 2})
     assert r.status_code == 400 and "unknown field" in r.text
     r = await client.post("/v1/audio/speech", headers=auth(), json={"model": "voice", "input": "hi", "response_format": "aac"})
-    assert r.status_code == 400 and "Mistral" in r.text
+    assert r.status_code == 400 and "no response_format=aac on mistral" in r.text and "Models that can: server-voice" in r.text
     gateway.cfg.safeguards.max_request_usd = 0.01
     r = await client.post("/v1/audio/speech", headers=auth(), json={"model": "voice", "input": "x" * 1000})  # $0.013
     assert r.status_code == 400 and "per-request limit" in r.text
@@ -147,3 +147,7 @@ async def test_gemini_tts(monkeypatch):
         r = await client.post("/v1/audio/speech", headers={"authorization": f"Bearer {TEST_KEY}"},
                               json={"model": "gtts", "input": "Good morning", "response_format": "pcm"})
         assert r.headers["content-type"] == "audio/pcm" and r.content == pcm
+        # A provider's own option, as it is: merged into what Gemini gets.
+        r = await client.post("/v1/audio/speech", headers={"authorization": f"Bearer {TEST_KEY}"},
+                              json={"model": "gtts", "input": "Hi", "provider_options": {"safetySettings": [{"category": "x"}]}})
+        assert r.status_code == 200 and json.loads(seen[-1].content)["safetySettings"] == [{"category": "x"}]

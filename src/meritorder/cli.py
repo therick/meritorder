@@ -520,6 +520,19 @@ def cmd_ocr(args) -> None:
         fields["pages"] = args.pages
     if args.blocks:
         fields["include_blocks"] = True
+    if args.words:
+        fields["include_words"] = True
+    if args.provider_option:
+        opts = {}
+        for item in args.provider_option:
+            k, sep, v = item.partition("=")
+            if not sep:
+                raise SystemExit(f"--provider-option takes KEY=VALUE, not {item!r}")
+            try:
+                opts[k] = json.loads(v)
+            except json.JSONDecodeError:
+                opts[k] = v
+        fields["provider_options"] = opts
     if args.confidence:
         fields["confidence_scores_granularity"] = args.confidence
     if args.tables:
@@ -535,7 +548,7 @@ def cmd_ocr(args) -> None:
             "type": "json_schema", "json_schema": {"name": Path(args.schema).stem, "schema": schema}}
         if args.prompt:
             fields["document_annotation_prompt"] = args.prompt
-    full = args.json or args.schema or args.blocks or args.confidence or args.images
+    full = args.json or args.schema or args.blocks or args.words or args.confidence or args.images
     headers = {"authorization": f"Bearer {key}", **({} if full else {"accept": "text/markdown"})}
     url = f"{gateway}/v1/ocr"
     if args.document.startswith(("https://", "http://")):
@@ -1256,10 +1269,13 @@ def main(argv: list[str] | None = None) -> None:
                                     "whole reply: pages, tables, boxes, confidence, annotations. Agents can run it from their "
                                     "shell; Merit Order's screening counts what it returns as untrusted content.")
     oc.add_argument("document", help="a file, or an http(s) URL the provider fetches")
-    oc.add_argument("--model", help="an OCR model (default: the ocr tier, the cheapest)")
+    oc.add_argument("--model", help="an OCR model (default: the ocr tier, the cheapest; /v1/capabilities lists each one's features)")
     oc.add_argument("--pages", help='pages to read, from 0: "0-3,7"')
     oc.add_argument("--json", action="store_true", help="print the whole reply as JSON")
-    oc.add_argument("--blocks", action="store_true", help="paragraph-level boxes (include_blocks)")
+    oc.add_argument("--blocks", action="store_true", help="paragraph-level blocks with their coordinates (include_blocks)")
+    oc.add_argument("--words", action="store_true", help="every word with its box and confidence (include_words)")
+    oc.add_argument("--provider-option", action="append", metavar="KEY=VALUE",
+                    help="an option of the model's provider, sent to it as it is (provider_options; repeatable)")
     oc.add_argument("--confidence", choices=["page", "block", "word"], help="confidence scores at this granularity")
     oc.add_argument("--tables", choices=["markdown", "html"], help="tables apart from the text, in this format (table_format)")
     oc.add_argument("--images", action="store_true", help="the page's images, base64 (include_image_base64)")

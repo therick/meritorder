@@ -1486,31 +1486,65 @@ success, and one followed by the same person's live request with similar words w
 
 ## OCR
 
-`POST /v1/ocr` reads a document (PDF, image, Word, PowerPoint) into text. It speaks Mistral's OCR API, so Mistral's SDK
-and LiteLLM's `ocr()` work unchanged, and takes a plain upload too:
+`POST /v1/ocr` reads a document (PDF, image, Word, PowerPoint) into text, on any OCR provider: Mistral's OCR models,
+Azure Document Intelligence, or any chat model that reads images and PDFs. One request and one reply for all of them
+([decision 88](09-decisions.md#88-every-endpoint-is-provider-neutral-one-contract-declared-capabilities)): the wire
+format is Mistral's OCR API, so Mistral's SDK and LiteLLM's `ocr()` work unchanged, and a plain upload works too:
 
 ```bash
 curl $GW/v1/ocr -H "authorization: Bearer $KEY" -F file=@scan.pdf                    # the reply, with `text`
 curl $GW/v1/ocr -H "authorization: Bearer $KEY" -H "accept: text/markdown" -F file=@scan.pdf   # the text alone
-meritorder ocr scan.pdf                                                              # the same, from the CLI
+curl $GW/v1/ocr -H "authorization: Bearer $KEY" -F file=@scan.pdf -F model=azure-read -F include_words=true  # every word, boxed
+meritorder ocr scan.pdf --words                                                      # the same, from the CLI
 ```
 
-The reply is Mistral's (`pages`, each with its `markdown`, `tables`, `images`, `dimensions`, and `blocks` and
-`confidence_scores` when asked for; `document_annotation`; `usage_info.pages_processed`) plus `text`, every page's
-markdown joined. More detail is Mistral's own options: `include_blocks` (paragraph boxes and block types),
-`confidence_scores_granularity` (page, block or word), `table_format`, `extract_header`/`extract_footer`,
-`include_image_base64`, and annotations (`document_annotation_format`, `bbox_annotation_format`: fields read from the
-page against a JSON Schema, priced higher).
+**The reply**, whichever provider read the document: `pages`, each with its `markdown`, `dimensions` (width and height
+in pixels, and the dpi they're at), and what was asked for; `usage_info.pages_processed`; and `text`, every page's
+markdown joined. Coordinates come two ways on every block, word and image: Mistral's pixel corners (`top_left_x`,
+`top_left_y`, `bottom_right_x`, `bottom_right_y`, at the page's `dimensions`), and `bbox`, `[x0, y0, x1, y1]` from 0
+to 1 of the page's width and height, top left first, the same for every provider. The response says who read it and
+what it contains: `x-meritorder-ocr-provider` and `x-meritorder-ocr-features`.
+
+**The standard options**, and which providers honor them:
+
+| Option | Feature | What it adds | Mistral OCR 4 | Mistral OCR 3 | Document Intelligence read | Document Intelligence layout | A chat model |
+|---|---|---|---|---|---|---|---|
+| `pages` | `pages` | only these pages (from 0: `[0, 2]` or `"0-3,7"`) | yes | yes | yes | yes | no |
+| a document at a URL | `urls` | the provider fetches it (the gateway never does) | yes (not in Foundry) | yes | yes | yes | no |
+| `include_blocks` | `blocks` | `blocks`: paragraphs, titles, tables, images, headers and footers, each with its type, content and coordinates | yes | no | yes (paragraphs) | yes (with their roles) | no |
+| `include_words` | `words` | `words`: every word with its `text`, `confidence` and coordinates | no | no | yes | yes | no |
+| `confidence_scores_granularity: page` or `block` | `confidence` | `confidence_scores` on the page (and on blocks) | yes | no | yes (page) | yes (page) | no |
+| `confidence_scores_granularity: word` | `word_confidence` | each word's confidence, by its place in `markdown` | yes | no | yes | yes | no |
+| `table_format` (`markdown`, `html`) | `tables` | `tables` apart from the text | yes | yes | no | yes | no |
+| `extract_header`, `extract_footer` | `header_footer` | `header`, `footer` apart from the text | yes | yes | no | yes | no |
+| `include_image_base64` (`image_limit`, `image_min_size`) | `images` | the page's images | yes | yes | no | no | no |
+| `bbox_annotation_format`, `document_annotation_format` | `annotations` | fields read against a JSON Schema (priced higher) | yes | yes | no | no | no |
+
+A model can declare otherwise (`features` in its config: `mistral-ocr-3` ships with its own list, since it has no blocks
+or confidence scores). A request asking for an option the model it names can't honor isn't sent there: with another
+route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
+models that can (`/v1/capabilities` lists each OCR model's features under `ocr_route.features`). Nothing asked for is
+dropped. A provider's own options beyond these go in `provider_options` (an object, passed as it is: Mistral's request
+fields; Document Intelligence's `locale`, `features` such as `ocrHighResolution`, `queryFields`; a chat model's
+`temperature`), and the request is tagged `provider_options`.
+
+**Providers.** Mistral's OCR API as it is. Azure Document Intelligence (`azure-read`, `azure-layout`; the
+`azure-docintel` backend, on the Foundry resource's Document Intelligence endpoint with the Foundry key, off until
+`MERITORDER_AZURE_DOCINTEL=true`): the analysis is started and its result polled (only ever at the provider's own host);
+its paragraphs become blocks (their roles, on layout, the block types: title, header, footer, text), its tables tables,
+its words words, its polygons the coordinates. A chat model that reads images and PDFs (`gemini-ocr`, `claude-ocr`,
+or one of your own, such as olmOCR, dots.ocr or PaddleOCR-VL on vLLM) is asked to write the document out as markdown,
+page by page; `defaults: {prompt: ...}` replaces its instructions. It gives text only, takes the document only in the
+request, and is priced by its tokens.
 
 **Routing** is the embeddings rule: OCR models (`kind: ocr`) are never swapped for one another, so a request goes only to
-backends serving the model it names, the cheapest healthy one first, with fallback. No model, or `ocr`, is the `ocr`
-tier: the cheapest priced OCR model (Mistral OCR 3 as shipped), unless `tiers.ocr.model` names one. The shipped models
-are `mistral-ocr` (OCR 4.1, on Mistral's API: blocks and confidence scores), `mistral-ocr-3` (half the price) and
-`mistral-ocr-4-0` (OCR 4.0 in Microsoft Foundry, off until deployed: `MERITORDER_FOUNDRY_MISTRAL=true`). Foundry reads a
-document only from the request, so a document given by URL skips it. The gateway never fetches a URL itself.
+backends serving the model it names, the cheapest healthy one that can honor what's asked first, with fallback. No
+model, or `ocr`, is the `ocr` tier: the cheapest priced OCR model with a backend that's on (a chat model counted at about
+3,000 tokens in and 2,500 out a page), unless `tiers.ocr.model` names one. Mistral's models in Foundry read a document
+only from the request, so a document given by URL skips them.
 
 **Prices** are per page (`per_page`, and `per_annotated_page` for a request asking for annotations), from LiteLLM's list
-like other direct-API prices. Before a request is sent, its pages are counted where they can be (`pages`, an image, or an
+like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (`pages`, an image, or an
 inline PDF's page objects), and the per-request cost limit applies to that; a document whose pages can't be counted (at a
 URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request names its `pages`. What's
 charged is what the provider says it read. The ledger records the pages (`pages`; Reports show them once there are any),
@@ -1544,6 +1578,58 @@ provider bills tokens and reports them. The ledger records the amount in that un
 `GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`, `speech_route`, `image_route`,
 `rerank_route`), and `/v1/routes` its tier with
 each route's prices (`price_per_unit`).
+
+### What each model honors
+
+Each kind's options are its standard ones: a provider that names or shapes one differently is translated, and a
+model that can't honor one asked for is skipped, or the request refused naming it and the models that can (the OCR rule;
+[01](01-architecture.md#provider-neutral-by-design)). What's honored by default is the provider API's; a model's
+`features` in its config replaces it (the shipped OpenAI transcription models declare theirs, as OpenAI's API answered
+on 5 December 2026). A provider's own options beyond the standard ones go in `provider_options` (a JSON object; a form
+field holding one, for speech to text), merged into what's sent as they are, and the request is tagged
+`provider_options`. Anything else that isn't a standard option is refused as an unknown field.
+
+**Speech to text** (`feature`: the option)
+
+| Feature | Option | OpenAI-shaped server (Whisper) | GPT Transcribe | GPT-4o Transcribe Diarize | Voxtral (Mistral) |
+|---|---|---|---|---|---|
+| `timestamps` | `response_format` `verbose_json`, `srt`, `vtt`; `timestamp_granularities[]=segment` | yes | no | no | yes (the gateway writes the formats) |
+| `word_timestamps` | `timestamp_granularities[]=word` | yes | no | no | no |
+| `diarization` | `response_format=diarized_json` | no | no | yes | yes |
+| `known_speakers` | `known_speaker_names[]`, `known_speaker_references[]` | no | no | yes | yes (as `speaker_references`) |
+| `prompt` | `prompt` | yes | yes | no | no |
+| `keywords` | `keywords[]` | no | yes | no | yes (as `context_bias`) |
+| `logprobs` | `include[]=logprobs` | no | yes | no | no |
+| `chunking` | `chunking_strategy` | no | yes | yes | no |
+| `temperature`, `language` | `temperature`, `language` | yes | yes | language | yes |
+
+**Text to speech**
+
+| Feature | Option | OpenAI-shaped server | Voxtral TTS | Gemini TTS |
+|---|---|---|---|---|
+| `instructions` | `instructions` (the voice's style, in words) | yes | no | yes |
+| `speed` | `speed` other than 1 | yes | no | no |
+| `voice` | `voice` (the provider's own; OpenAI's names count as none where it doesn't have them) | yes | yes | yes |
+| `format:<f>` | `response_format` | all | mp3, opus, flac, wav, pcm | wav, pcm |
+
+**Images**
+
+| Feature | Option | OpenAI (GPT Image) | OpenRouter | Gemini |
+|---|---|---|---|---|
+| `edits` | `/v1/images/edits` | yes | yes (as `input_references`) | yes |
+| `mask` | `mask` | yes | no | no |
+| `background`, `quality`, `compression`, `moderation`, `style` | `background`, `quality`, `output_compression`, `moderation`, `style` | yes | background, quality, compression | no |
+| `aspect_ratio`, `resolution`, `seed` | the same | no (`size` instead) | yes | no (`size` maps to its ratio and 1K, 2K or 4K) |
+| `complexity`, `svg`, `animation`, `markup`, `input_fidelity` | `complexity`, `svg`, `frame_count`/`frame_duration_ms`, `markup`, `input_fidelity` | yes | no | no |
+| `format:<f>` | `output_format` | png, jpeg, webp, gif, svg | png, jpeg, webp | png |
+
+OpenRouter's image models differ among themselves (its endpoints list says which takes what); the table is its API's.
+
+**Rerank**
+
+| Feature | Option | Cohere's API | OpenRouter, Jina, vLLM | Voyage |
+|---|---|---|---|---|
+| `max_tokens_per_doc` | `max_tokens_per_doc` | yes | no | no (it truncates itself) |
 
 ### Speech to text
 

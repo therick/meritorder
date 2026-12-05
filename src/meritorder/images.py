@@ -33,6 +33,7 @@ from .media import Job, MediaError, Outcome
 GENERATION_FIELDS = {"model", "prompt", "n", "size", "quality", "background", "output_format", "output_compression", "moderation",
                      "style", "user", "safety_identifier", "complexity", "svg", "frame_count", "frame_duration_ms", "response_format",
                      "stream", "partial_images", "aspect_ratio", "resolution", "seed"}
+GENERATION_FIELDS = GENERATION_FIELDS | {"provider_options"}
 EDIT_FIELDS = GENERATION_FIELDS | {"images", "image", "mask", "input_fidelity", "markup"}
 MAX_N = 10
 MAX_PROMPT = 32_000
@@ -286,7 +287,10 @@ async def _read(request, edit: bool) -> dict:
 async def _build(gw, request, headers: dict, team, edit: bool) -> Job:
     body = await _read(request, edit)
     check(body, edit)
-    tags: dict = {}
+    from .media import take_provider_options
+
+    extra = take_provider_options(body)
+    tags: dict = {"provider_options": "1"} if extra else {}
     if team.screening.secrets != "off":  # a key in the prompt isn't sent on either
         redacted, tags = gw.redact_secrets({"input": body["prompt"]}, team)
         body["prompt"] = redacted["input"]
@@ -296,11 +300,11 @@ async def _build(gw, request, headers: dict, team, edit: bool) -> Job:
     async def send(backend, route):
         d = dialect(backend)
         if d == "gemini":
-            req = gemini_request(body, edit)
+            req = {**gemini_request(body, edit), **extra}
             answers = await asyncio.gather(*[backend.generate(route.model, req) for _ in range(n)])
             return answers
         path, req = openai_request(body, route.model, edit, d)
-        return await backend.post_media(path, req)
+        return await backend.post_media(path, {**req, **extra})
 
     def settle(backend, route, answer) -> Outcome:
         price = route.cost_price()
@@ -334,12 +338,15 @@ async def _build(gw, request, headers: dict, team, edit: bool) -> Job:
         b = gw.backends.get(route.backend)
         return worst_cost(route.cost_price(), body, dialect(b) if b is not None else "openai")
 
-    key_body = {k: v for k, v in body.items() if k not in ("model", "images", "mask")}
+    key_body = {**{k: v for k, v in body.items() if k not in ("model", "images", "mask")}, "provider_options": extra}
     if edit:  # the images by their hashes: the cache key isn't the images themselves
         key_body["images_sha256"] = [hashlib.sha256(i["image_url"].encode()).hexdigest() for i in body["images"]]
         if body.get("mask"):
             key_body["mask_sha256"] = hashlib.sha256(body["mask"]["image_url"].encode()).hexdigest()
+    from .capabilities import asked
+
     return Job(kind="image", requested=requested, serves=serves, send=send, settle=settle, worst=worst, cache_body=key_body,
+               asks=asked("image", body, edit),
                replay=lambda cached: JSONResponse(cached), tags={**tags, **({"image_edit": "1"} if edit else {})})
 
 

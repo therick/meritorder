@@ -24,12 +24,14 @@ backends:
 
 models:
   # ---- speech to text: POST /v1/audio/transcriptions, priced by the second of audio heard (or by token)
-  gpt-transcribe:                # OpenAI's newest transcription model
+  gpt-transcribe:                # OpenAI's newest transcription model: json or text only (no timestamps), no speakers
     kind: transcription
+    features: [prompt, keywords, logprobs, chunking, temperature, language]   # as OpenAI's API answered, 5 Dec 2026
     routes:
       - {backend: openai, model: gpt-transcribe}
   gpt-4o-transcribe-diarize:     # who said what: response_format diarized_json, known_speaker_names[]
     kind: transcription
+    features: [diarization, known_speakers, chunking, language]   # no prompt, keywords or logprobs (OpenAI, 5 Dec 2026)
     routes:
       - {backend: openai, model: gpt-4o-transcribe-diarize}
   voxtral-small-transcribe:      # Mistral Voxtral Small Transcribe 3: segments, speakers (diarize), keywords

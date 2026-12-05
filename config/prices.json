@@ -50,6 +50,18 @@
       "cache_write": 2.5,
       "source": "litellm"
     },
+    "azure-docintel:prebuilt-layout": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_page": 0.01,
+      "source": "litellm"
+    },
+    "azure-docintel:prebuilt-read": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_page": 0.0015,
+      "source": "litellm"
+    },
     "azure-openai:gpt-6.1-terra": {
       "input": 1.0,
       "output": 5.0,

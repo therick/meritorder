@@ -570,6 +570,8 @@ def reference_cost(kind: str, p: Price) -> float:
         return p.per_image if p.per_image is not None else 1100 * (p.image_output if p.image_output is not None else p.output) / 1e6
     if kind == "rerank":
         return p.per_query if p.per_query is not None else 6000 * p.input / 1e6
+    if kind == "ocr":  # a page: its price, or a chat model reading it (about 3,000 tokens in and 2,500 out)
+        return p.page() if p.per_page is not None else (3000 * p.input + 2500 * p.output) / 1e6
     return p.input
 
 
@@ -618,6 +620,10 @@ class ModelConfig(BaseModel):
     # models that read it (decision 87). Empty: from prices.json's `inputs` (OpenRouter's and LiteLLM's lists), else
     # unknown, and an unknown model isn't ruled out. [text] is a model known to read only text.
     inputs: list[Literal["text", "image", "pdf", "audio", "video"]] = []
+    # A model of a kind other than chat: which of the kind's standard options it can honor (capabilities.py: OCR's blocks,
+    # words and tables, transcription's timestamps and speakers, ...); empty: what its provider's API offers. A request
+    # asking for one a model can't honor skips it, and is refused by name when no model can (decision 88).
+    features: list[str] = []
     # Media models (media.py): fields a request gets when it leaves them out, e.g. a speech model's `voice` (Mistral's
     # speech API needs one; OpenAI's voice names count as left out where the provider doesn't have them).
     defaults: dict[str, Any] = {}
@@ -2034,7 +2040,7 @@ class Config(BaseModel):
             return None
         if t.model:
             return next((m for m in self.models if m.name == t.model or m.matches(t.model)), None)
-        unit = (lambda p: p.page()) if t.kind == "ocr" else (lambda p: reference_cost(t.kind, p)) if t.kind in MEDIA_KINDS else (lambda p: p.input)
+        unit = (lambda p: reference_cost(t.kind, p)) if t.kind in (*MEDIA_KINDS, "ocr") else (lambda p: p.input)
 
         def usable(r: Route) -> bool:  # priced, on a backend that's on: a model whose backends are all off can't serve the tier
             b = self.backend(r.backend)

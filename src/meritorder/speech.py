@@ -29,7 +29,7 @@ from fastapi.responses import Response
 
 from .media import Job, MediaError, Outcome
 
-FIELDS = {"model", "input", "voice", "instructions", "response_format", "speed", "stream_format"}
+FIELDS = {"model", "input", "voice", "instructions", "response_format", "speed", "stream_format", "provider_options"}
 FORMATS = ("mp3", "opus", "aac", "flac", "wav", "pcm")
 MEDIA_TYPES = {"mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac", "flac": "audio/flac", "wav": "audio/wav", "pcm": "audio/pcm"}
 MISTRAL_FORMATS = ("mp3", "opus", "flac", "wav", "pcm")
@@ -155,7 +155,10 @@ async def build(gw, request, headers: dict, team) -> Job:
     if not isinstance(body, dict):
         raise MediaError(400, "request body must be a JSON object")
     check(body)
-    tags: dict = {}
+    from .media import take_provider_options
+
+    extra = take_provider_options(body)
+    tags: dict = {"provider_options": "1"} if extra else {}
     if team.screening.secrets != "off":  # a key in the text isn't spoken aloud to a provider either
         redacted, tags = gw.redact_secrets({"input": body["input"]}, team)
         body["input"] = redacted["input"]
@@ -166,11 +169,11 @@ async def build(gw, request, headers: dict, team) -> Job:
     async def send(backend, route):
         d = dialect(backend)
         if d == "mistral":
-            return await backend.post_media("audio/speech", mistral_request(body, route.model))
+            return await backend.post_media("audio/speech", {**mistral_request(body, route.model), **extra})
         if d == "gemini":
-            return await backend.generate(route.model, gemini_request(body))
+            return await backend.generate(route.model, {**gemini_request(body), **extra})
         return await backend.post_media("audio/speech", {**{k: v for k, v in body.items() if k not in ("model", "_default_voice")},
-                                                         "model": route.model})
+                                                         "model": route.model, **extra})
 
     def settle(backend, route, answer) -> Outcome:
         d = dialect(backend)
@@ -220,9 +223,11 @@ async def build(gw, request, headers: dict, team) -> Job:
             elif k in FIELDS and k not in body:
                 body[k] = v
 
-    return Job(kind="speech", requested=requested, serves=serves, send=send, settle=settle, worst=worst,
+    from .capabilities import asked
+
+    return Job(kind="speech", requested=requested, serves=serves, send=send, settle=settle, worst=worst, asks=asked("speech", body),
                cache_body={**{k: v for k, v in body.items() if k not in ("model", "input")},
-                           "input_sha256": hashlib.sha256(body["input"].encode()).hexdigest()},
+                           "input_sha256": hashlib.sha256(body["input"].encode()).hexdigest(), "provider_options": extra},
                replay=replay, tags=tags, on_model=on_model)
 
 
