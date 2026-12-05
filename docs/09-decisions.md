@@ -2491,3 +2491,31 @@ never expire).
 **Revisit if:** teams want web clients (claude.ai's connectors) through the gateway, which need `https` redirects and an
 allow-list of them; or the per-person OAuth tokens for upstream servers (decision 75's next step) are built, which this
 sign-in would carry.
+
+## 86. Media endpoints, each in the API its clients speak, routed like embeddings
+
+**Why:** services built on the gateway need more than chat and embeddings: Blackstart transcribes meetings and
+dictation, reads scans (OCR, decision 77), and reranks search results; others make images and speech. Each of these
+calls a provider with its own credentials, prices and data terms, which is what the gateway is for. Without it they'd
+hold provider keys themselves, outside the budgets, the data policy and the ledger.
+
+**How:** one endpoint per kind, in the API most clients already speak, so SDKs and frameworks work by changing the base
+URL: OpenAI's for speech to text (`/v1/audio/transcriptions`), and in the same way, as they're added, its speech and
+images APIs and Cohere's rerank. A model has a kind (`transcription`, `speech`, `image`, `rerank`); routing is the
+embeddings rule (never another model; the named model's cheapest healthy backend, with fallback; the kind's name is its
+tier, the cheapest). `media.py` holds what's common: the key, the team's models and backends, the data-policy headers,
+budgets, the per-request limit on the most a request can cost before it's sent, fallback, the ledger and the response
+cache. Each kind's module says how to send a request, what it can cost at most, and what it did cost. Prices are in the
+provider's unit (seconds, characters, images, searches) or tokens where it bills them, from LiteLLM's list; the ledger
+keeps the amount in `units`, its unit following from the kind.
+
+A provider whose API differs is translated at the backend, as chat is: Mistral's transcription answers JSON only, so
+subtitles and speaker segments are written from it; an option it doesn't take is refused by name rather than dropped.
+
+**Not chosen:** passing these paths through to one provider unrouted (no fallback, no budget, no data policy); one
+generic endpoint with a `kind` field (no client speaks it); converting everything to tokens (the providers don't bill
+that way, and a price per minute or per image is what people compare); fetching audio or images from URLs (as for OCR,
+the gateway never fetches what a caller points at).
+
+**Revisit if:** streaming transcription or realtime speech is needed (OpenAI's text-to-speech models move to the Realtime
+API in January 2027), or a kind's providers converge on another API.

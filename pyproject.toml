@@ -25,6 +25,7 @@ dependencies = [
     "botocore>=1.35",
     "websockets>=15",
     "python-multipart>=0.0.20",
+    "tinytag>=2.3",
 ]
 
 [project.urls]

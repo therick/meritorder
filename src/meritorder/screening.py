@@ -89,8 +89,9 @@ RISKY = {"pipe_to_shell", "upload", "dns_exfil", "credential_read", "config_writ
 # Tools whose results are someone else's words: fetched pages and search results.
 UNTRUSTED_TOOLS = re.compile(r"(?:^|[_.:])(?:web_?fetch|fetch|web_?search|search_web|browse\w*|browser\w*|read_url|get_url|"
                              r"http_get|curl_url|scrape\w*)$", re.I)
-# A shell command reading a document with Merit Order's OCR (`meritorder ocr`): its output is the document's words.
-OCR_COMMAND = re.compile(r"(?:^|[\s;&|(])meritorder\s+ocr\b")
+# A shell command reading a document with Merit Order's OCR (`meritorder ocr`), or transcribing a recording
+# (`meritorder transcribe`): its output is other people's words.
+OCR_COMMAND = re.compile(r"(?:^|[\s;&|(])meritorder\s+(?:ocr|transcribe)\b")
 OCR_TOOL = "meritorder_ocr"  # what such a call is named here, so its result counts as untrusted content
 MD_IMAGE = re.compile(r"!\[[^\]]{0,200}\]\(\s*https?://[^)\s]+\?[^)\s]+\)")
 

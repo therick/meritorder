@@ -46,7 +46,7 @@ COLUMN_TYPES = {
     **dict.fromkeys(("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "pages"), "Int64"),
     **dict.fromkeys(("actual_cost", "served_api_cost", "baseline_cost", "list_cost", "savings_routing", "savings_caching",
                      "savings_self_hosting", "savings_batch", "savings_compression", "savings_compression_model",
-                     "savings_response_cache"), "Float64"),
+                     "savings_response_cache", "units"), "Float64"),
 }
 ROLLUP_KEYS = ("user_id", "team", "served_model", "backend")  # usage_hourly's, as in Postgres ('' for a missing one)
 TS = "DateTime64(6, 'UTC')"

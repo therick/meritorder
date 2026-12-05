@@ -1,0 +1,29 @@
+# Media models (media.py; docs/03-routing.md#media-endpoints): speech to text, text to speech, images, rerank.
+#
+# Like embedding and OCR models, never substituted for one another: a request goes only to backends serving the model
+# it names, the cheapest healthy one first, with fallback. A kind's name as the model (or no model) is its tier: the
+# cheapest priced model of the kind, unless `tiers: {<kind>: {kind: <kind>, model: <name>}}` names one.
+#
+# Prices come from LiteLLM's list (per second, character, image or search, and per token where the provider bills
+# tokens), refreshed with the rest.
+
+models:
+  # ---- speech to text: POST /v1/audio/transcriptions, priced by the second of audio heard (or by token)
+  gpt-transcribe:                # OpenAI's newest transcription model
+    kind: transcription
+    routes:
+      - {backend: openai, model: gpt-transcribe}
+  gpt-4o-transcribe-diarize:     # who said what: response_format diarized_json, known_speaker_names[]
+    kind: transcription
+    routes:
+      - {backend: openai, model: gpt-4o-transcribe-diarize}
+  voxtral-small-transcribe:      # Mistral Voxtral Small Transcribe 3: segments, speakers (diarize), keywords
+    kind: transcription
+    aliases: ["voxtral-small-transcribe-3", "voxtral-small-transcribe-latest"]
+    routes:
+      - {backend: mistral, model: voxtral-small-transcribe-3}
+  voxtral-mini-transcribe:       # Mistral Voxtral Mini Transcribe 3: the cheapest
+    kind: transcription
+    aliases: ["voxtral-mini-transcribe-3", "voxtral-mini-transcribe-latest"]
+    routes:
+      - {backend: mistral, model: voxtral-mini-transcribe-3}

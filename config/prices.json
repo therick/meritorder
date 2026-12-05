@@ -146,6 +146,16 @@
       "cache_read": 0.1,
       "source": "litellm"
     },
+    "gemini:gemini-embedding-001": {
+      "input": 0.15,
+      "output": 0.0,
+      "source": "litellm"
+    },
+    "gemini:gemini-embedding-2": {
+      "input": 0.2,
+      "output": 0.0,
+      "source": "litellm"
+    },
     "mistral:ministral-14b-2512": {
       "input": 0.2,
       "output": 0.2,
@@ -193,6 +203,25 @@
       "input": 0.15,
       "output": 0.6,
       "cache_read": 0.015,
+      "source": "litellm"
+    },
+    "mistral:voxtral-mini-transcribe-3": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_second": 5.83333e-05,
+      "source": "litellm"
+    },
+    "mistral:voxtral-small-transcribe-3": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_second": 6.66667e-05,
+      "source": "litellm"
+    },
+    "openai:gpt-4o-transcribe-diarize": {
+      "input": 2.5,
+      "output": 10.0,
+      "per_second": 0.0001,
+      "audio_input": 6.0,
       "source": "litellm"
     },
     "openai:gpt-6-astra": {
@@ -257,6 +286,12 @@
           "output": 7.5
         }
       ],
+      "source": "litellm"
+    },
+    "openai:gpt-transcribe": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_second": 7.5e-05,
       "source": "litellm"
     },
     "openai:text-embedding-3-large": {

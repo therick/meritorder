@@ -1505,6 +1505,53 @@ response cache (the same file and options, for a team that turns it on) apply as
 Text read from a document is someone else's words, so screening counts a shell command running `meritorder ocr` as
 untrusted content, like a web fetch ([06](06-auth-and-spend.md#request-screening)).
 
+## Media endpoints
+
+Speech, images and rerank each have an endpoint that speaks the API its clients already use, so an SDK or a framework
+points at the gateway and works unchanged. All of them are routed by the OCR rule: a model of the endpoint's kind is
+never swapped for another, a request goes only to backends serving the model it names, the cheapest healthy one first,
+with fallback, and no model (or the kind's name) is the kind's tier, the cheapest priced model of the kind unless
+`tiers.<kind>.model` names one. Around that, everything a chat request gets: the caller's team and its allowed models
+and backends, the data-policy headers, budgets and rate limits, the per-request cost limit (on the most the request can
+cost, worked out before it's sent), tags, the ledger and the opt-in response cache ([decision 86](09-decisions.md#86-media-endpoints-each-in-the-api-its-clients-speak-routed-like-embeddings)).
+
+Each kind is priced in its provider's own unit, from LiteLLM's list like other direct-API prices, and by token where the
+provider bills tokens and reports them. The ledger records the amount in that unit (`units`) and the kind as
+`client_format`; the Models page shows the prices, and Reports by model, Requests and the live feed show the units.
+
+| Kind | Endpoint | API | Unit | Shipped models |
+|---|---|---|---|---|
+| `transcription` | `POST /v1/audio/transcriptions` | OpenAI's | second of audio | `gpt-transcribe`, `gpt-4o-transcribe-diarize`, `voxtral-small-transcribe`, `voxtral-mini-transcribe` |
+
+`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`), and `/v1/routes` its tier with
+each route's prices (`price_per_unit`).
+
+### Speech to text
+
+```bash
+curl $GW/v1/audio/transcriptions -H "authorization: Bearer $KEY" -F file=@call.m4a                          # {"text", "usage"}
+curl $GW/v1/audio/transcriptions -H "authorization: Bearer $KEY" -F file=@call.m4a -F response_format=srt   # subtitles
+meritorder transcribe call.m4a --language en                                                                # the text, from the CLI
+```
+
+The request is OpenAI's: `file`, `model`, `language`, `prompt`, `response_format` (`json`, `text`, `srt`, `vtt`,
+`verbose_json`, `diarized_json`), `temperature`, `timestamp_granularities[]`, `include[]`, `chunking_strategy`,
+`known_speaker_names[]` with `known_speaker_references[]`, `keywords[]`. It goes to OpenAI-shaped providers (OpenAI,
+Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
+some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
+`srt` and `vtt` from its segments, `diarized_json` with its speakers (`diarize`), `keywords[]` as its `context_bias`,
+known speakers as its `speaker_references`. An option Mistral doesn't take (`prompt`, say) is refused with a 400 naming
+it, not dropped. Streaming (`stream=true`) isn't supported yet.
+
+**Prices** are per second of audio (`per_second`), or per token where the provider bills tokens and reports them
+(`audio_input`, `input`, `output` per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
+before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
+can't be read is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports, else that
+length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). `x-meritorder-audio-seconds` gives the length.
+
+A transcript is someone else's words, so screening counts a shell command running `meritorder transcribe` as untrusted
+content, like `meritorder ocr` ([06](06-auth-and-spend.md#request-screening)).
+
 ## When a model refuses
 
 Some models decline requests through safety classifiers (Claude returns HTTP 200 with

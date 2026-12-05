@@ -54,6 +54,8 @@ class UpstreamResponse:
     # it (known once a stream has started), and whether this turn went as the previous one's continuation there.
     provider_response_id: str | None = None
     provider_chained: bool = False
+    # A reply that isn't JSON (audio, plain text, subtitles) from a media endpoint (media.py); its type is in ``headers``.
+    raw: bytes | None = None
 
     async def aclose(self) -> None:
         if self._close is not None:

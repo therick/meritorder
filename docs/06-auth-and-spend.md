@@ -269,7 +269,8 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 
 Untrusted content is a result from a web fetch or search tool (`WebFetch`, `web_search`, browser tools, MCP fetch
 tools), from a tool of an MCP server registered with `untrusted_content: true` (see [MCP gateway](#mcp-gateway)), or
-from a shell command running `meritorder ocr` (a document's text, [03](03-routing.md#ocr)).
+from a shell command running `meritorder ocr` (a document's text, [03](03-routing.md#ocr)) or `meritorder transcribe` (a
+recording's, [03](03-routing.md#speech-to-text)).
 Once a session has read some, its requests carry `screen_untrusted: 1`.
 
 **Where it shows.** Each request with findings gets a `screen` ledger tag (the kinds, joined with `+`, for example

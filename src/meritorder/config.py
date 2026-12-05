@@ -81,12 +81,27 @@ class Price(BaseModel):
     batch: BatchPrice | None = None
     per_page: float | None = Field(default=None, ge=0)  # OCR models: dollars a page
     per_annotated_page: float | None = Field(default=None, ge=0)  # OCR with annotations (structured output): dollars a page
+    # Media models (media.py, docs/03-routing.md#media-endpoints), by what their provider charges for:
+    per_second: float | None = Field(default=None, ge=0)  # dollars a second of audio: heard (transcription) or spoken (speech)
+    per_character: float | None = Field(default=None, ge=0)  # speech: dollars a character of the text spoken
+    per_image: float | None = Field(default=None, ge=0)  # image generation: dollars an image made
+    per_query: float | None = Field(default=None, ge=0)  # rerank: dollars a search (one query over its documents)
+    # Dollars per million tokens of an image or of audio, where they're priced apart from text (``input``/``output``):
+    # GPT Image's image tokens, the audio tokens of a transcription or of Gemini's speech.
+    image_input: float | None = Field(default=None, ge=0)
+    image_output: float | None = Field(default=None, ge=0)
+    audio_input: float | None = Field(default=None, ge=0)
+    audio_output: float | None = Field(default=None, ge=0)
 
     def page(self, annotated: bool = False) -> float:
         """An OCR page's price: annotated pages at their own price where there is one."""
         if annotated and self.per_annotated_page is not None:
             return self.per_annotated_page
         return self.per_page or 0.0
+
+    def media(self) -> dict:
+        """The media prices that are set, to carry them over when a price is derived from this one."""
+        return {f: getattr(self, f) for f in MEDIA_PRICE_FIELDS if getattr(self, f) is not None}
 
     def read(self) -> float:
         return self.cache_read if self.cache_read is not None else self.input * 0.1
@@ -119,6 +134,7 @@ class Price(BaseModel):
                      cache_read=read, cache_write=write, cache_write_1h=write_1h, web_search_per_1k=self.web_search_per_1k, tiers=tiers,
                      per_page=per_page(b.per_page if b else None, self.per_page),
                      per_annotated_page=per_page(b.per_annotated_page if b else None, self.per_annotated_page),
+                     **{f: v * (1 - discount) for f, v in self.media().items()},
                      source=f"{self.source or 'config'} batch" + ("" if b else f" ({discount:.0%} off)"))
 
     def at(self, prompt_tokens: int) -> "Price":
@@ -137,6 +153,8 @@ class Price(BaseModel):
                                        "cache_write_1h": tier.cache_write_1h if tier.cache_write_1h is not None else (
                                            None if self.cache_write_1h is None else self.cache_write_1h * tier.input / self.input if self.input else None)})
 
+
+MEDIA_PRICE_FIELDS = ("per_second", "per_character", "per_image", "per_query", "image_input", "image_output", "audio_input", "audio_output")
 
 _REQUEST_LOGGING_FLAGS = ("--enable-log-requests", "--enable-log-outputs")
 EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")  # reasoning effort levels, lowest first
@@ -535,6 +553,26 @@ class Route(BaseModel):
         return self.cost_price().for_batch(batch_discount(backend))
 
 
+def reference_cost(kind: str, p: Price) -> float:
+    """What a typical request of a media kind costs at this price, to compare models priced in different units (the
+    cheapest one serves the kind's tier): a minute of audio transcribed; 1,000 characters spoken (about a minute of
+    speech: some 250 text tokens in and 1,500 audio tokens out where it's priced by token); one 1024x1024 image (about
+    1,100 image tokens out, as GPT Image's medium quality); a search over 20 documents of 300 tokens."""
+    if kind == "transcription":
+        return 60 * p.per_second if p.per_second is not None else 1500 * (p.audio_input if p.audio_input is not None else p.input) / 1e6
+    if kind == "speech":
+        if p.per_character is not None:
+            return 1000 * p.per_character
+        if p.per_second is not None:
+            return 60 * p.per_second
+        return (250 * p.input + 1500 * (p.audio_output if p.audio_output is not None else p.output)) / 1e6
+    if kind == "image":
+        return p.per_image if p.per_image is not None else 1100 * (p.image_output if p.image_output is not None else p.output) / 1e6
+    if kind == "rerank":
+        return p.per_query if p.per_query is not None else 6000 * p.input / 1e6
+    return p.input
+
+
 UNPRICED = "no price known for this route yet; set `price:` or wait for the price list"
 
 
@@ -551,9 +589,16 @@ def unpriced_message(model: str, routes: list[Route]) -> str:
             "fetches it). An unknown price is never served as free.")
 
 
+# What a model does, and so which endpoint serves it: chat (the chat APIs), embedding (/v1/embeddings), ocr (/v1/ocr,
+# ocr.py), and the media kinds (media.py): transcription (/v1/audio/transcriptions), speech (/v1/audio/speech), image
+# (/v1/images/generations and /v1/images/edits), rerank (/v1/rerank).
+ModelKind = Literal["chat", "embedding", "ocr", "transcription", "speech", "image", "rerank"]
+MEDIA_KINDS = ("transcription", "speech", "image", "rerank")
+
+
 class ModelConfig(BaseModel):
     name: str = ""
-    kind: Literal["chat", "embedding", "ocr"] = "chat"  # ocr: served at /v1/ocr (ocr.py), priced per page
+    kind: ModelKind = "chat"
     aliases: list[str] = []
     # 1-5 per task type (decimals allowed). Used with `quality.source: config`, or until a live source has been
     # fetched; once it has, a task type it doesn't cover scores 0 and `auto` won't pick the model for it.
@@ -777,10 +822,10 @@ class BudgetStepDown(BaseModel):
 class TierConfig(BaseModel):
     """A named route a caller asks for by name, as a model (decision 72): Blackstart's tiers (frontier, standard, cheap,
     embed) are route names, and the gateway decides what each sends to. A chat tier is `auto` at a fixed level (the
-    task, coding or general, from the request unless set here); an embedding or OCR tier is one model, by default the
-    cheapest priced model of its kind."""
+    task, coding or general, from the request unless set here); an embedding, OCR or media tier (transcription, speech, image,
+    rerank) is one model, by default the cheapest priced model of its kind."""
 
-    kind: Literal["chat", "embedding", "ocr"] = "chat"
+    kind: ModelKind = "chat"
     level: int | None = Field(default=None, ge=1, le=5)
     task: Literal["coding", "general"] | None = None
     model: str | None = None  # a fixed model instead (chat or embedding)
@@ -793,7 +838,8 @@ class TierConfig(BaseModel):
 
 
 DEFAULT_TIERS = {"frontier": TierConfig(level=5), "standard": TierConfig(level=3), "cheap": TierConfig(level=1),
-                 "embed": TierConfig(kind="embedding"), "ocr": TierConfig(kind="ocr")}
+                 "embed": TierConfig(kind="embedding"), "ocr": TierConfig(kind="ocr"),
+                 **{k: TierConfig(kind=k) for k in MEDIA_KINDS}}
 
 
 class ScreeningConfig(BaseModel):
@@ -1981,7 +2027,7 @@ class Config(BaseModel):
             return None
         if t.model:
             return next((m for m in self.models if m.name == t.model or m.matches(t.model)), None)
-        unit = (lambda p: p.page()) if t.kind == "ocr" else (lambda p: p.input)
+        unit = (lambda p: p.page()) if t.kind == "ocr" else (lambda p: reference_cost(t.kind, p)) if t.kind in MEDIA_KINDS else (lambda p: p.input)
         priced = [m for m in self.models if m.kind == t.kind and any(r.priced for r in m.routes)]
         return min(priced, key=lambda m: min(unit(r.cost_price()) for r in m.routes if r.priced), default=None)
 

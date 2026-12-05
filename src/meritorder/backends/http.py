@@ -193,6 +193,56 @@ class HTTPBackend(Backend):
             plain_content(parsed)
         return UpstreamResponse(resp.status_code, headers_out, body=parsed)
 
+    async def post_media(self, path: str, body: dict | None = None, files: dict | None = None) -> UpstreamResponse:
+        """A non-streaming POST to ``path`` under the base URL for the media endpoints (media.py): JSON, or with ``files``
+        ({field: (filename, bytes, type)}) a multipart form with ``body``'s fields beside them (lists as repeated fields).
+        A JSON reply is ``body``; anything else (audio, plain text, subtitles) is ``raw``, its type in ``headers``."""
+        url = f"{self.cfg.base_url.rstrip('/')}/{path.lstrip('/')}"
+        if files is None:
+            request = self.client.build_request("POST", url, json=body or {}, headers=dict(self.cfg.extra_headers))
+        else:
+            def text(v) -> str:
+                return v if isinstance(v, str) else json.dumps(v) if isinstance(v, dict) else str(v).lower() if isinstance(v, bool) else str(v)
+
+            fields = {k: [text(x) for x in v] if isinstance(v, list) else text(v) for k, v in (body or {}).items() if v is not None}
+            request = self.client.build_request("POST", url, data=fields, files=files, headers=dict(self.cfg.extra_headers))
+        content = request.read()
+        raw = b""
+        try:
+            hdrs = await self.auth.apply("POST", url, dict(request.headers), content)
+            request = self.client.build_request("POST", url, content=content, headers=hdrs)
+            resp = await self.client.send(request, stream=True)
+            try:
+                raw = await read_capped(resp, self.name)
+            finally:
+                await resp.aclose()
+        except httpx.ConnectTimeout:
+            raise BackendError(504, f"{self.name}: request timed out", retryable=True, unreachable=True)
+        except (httpx.TimeoutException, asyncio.TimeoutError):
+            raise BackendError(504, f"{self.name}: request timed out", retryable=True)
+        except httpx.ConnectError as e:
+            raise BackendError(502, f"{self.name}: {type(e).__name__}: {e}", retryable=True, unreachable=True)
+        except httpx.HTTPError as e:
+            raise BackendError(502, f"{self.name}: {type(e).__name__}: {e}", retryable=True)
+        except Exception as e:  # credential errors and the like
+            raise BackendError(502, f"{self.name}: {type(e).__name__}: {e}", retryable=True)
+        headers_out = {k.lower(): v for k, v in resp.headers.items()}
+        parsed = None
+        if "json" in headers_out.get("content-type", "") or resp.status_code >= 400:
+            try:
+                parsed = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                parsed = None
+        if resp.status_code >= 400:
+            raise BackendError(resp.status_code, f"{self.name}: {_error_message(parsed if isinstance(parsed, dict) else None, raw)}",
+                               body=parsed if isinstance(parsed, dict) else None, retryable=resp.status_code in RETRYABLE_STATUS,
+                               retry_after=retry_after(resp.headers))
+        if isinstance(parsed, dict):
+            return UpstreamResponse(resp.status_code, headers_out, body=parsed)
+        if "json" in headers_out.get("content-type", ""):
+            raise BackendError(502, f"{self.name}: upstream returned a malformed JSON body", retryable=True)
+        return UpstreamResponse(resp.status_code, headers_out, raw=raw)
+
     async def _collect(self, resp: UpstreamResponse) -> UpstreamResponse:
         """Read a whole stream and return it as the single response a non-streaming request gets."""
         from ..failover import error_in  # noqa: PLC0415 (failover imports the backend package)

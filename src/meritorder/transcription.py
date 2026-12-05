@@ -1,0 +1,267 @@
+"""Speech to text: ``POST /v1/audio/transcriptions`` (decision 86, docs/03-routing.md#speech-to-text).
+
+OpenAI's transcription API (a multipart upload: ``file``, ``model``, ``language``, ``prompt``, ``response_format``, ...),
+so OpenAI's SDKs, LiteLLM and anything else that speaks it work unchanged. Behind it, two kinds of provider:
+
+* OpenAI's own API shape (OpenAI, Azure OpenAI, a self-hosted vLLM or Whisper server): the request goes as it came;
+* Mistral's (Voxtral, on Mistral's API or in Microsoft Foundry), which answers JSON only and names some options its own
+  way: the gateway asks it for segments when the reply needs them, and writes the reply in the format asked for
+  (``json``, ``text``, ``verbose_json``, ``srt``, ``vtt``, ``diarized_json``). ``keywords`` become its ``context_bias``,
+  ``known_speaker_names[]`` with ``known_speaker_references[]`` its ``speaker_references`` (and ``diarize``).
+
+Priced by the second of audio heard, or by token where the provider bills tokens and reports them (GPT-4o Transcribe).
+The audio's length is read from the file before it's sent (``tinytag``: WAV, MP3, M4A, FLAC, Ogg/Opus, ...), so the
+per-request cost limit applies to it; what's charged is what the provider reports, else that length. A file whose length
+can't be read is taken as the longest it could be at 8 kbit/s.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+from typing import Any
+
+from fastapi.responses import JSONResponse, Response
+
+from .media import Job, MediaError, Outcome
+
+FORMATS = ("json", "text", "srt", "verbose_json", "vtt", "diarized_json")
+# OpenAI's fields, beside ``file``; a list field may come as ``name[]`` or ``name``.
+FIELDS = {"model", "language", "prompt", "response_format", "temperature", "timestamp_granularities", "include", "chunking_strategy",
+          "known_speaker_names", "known_speaker_references", "keywords", "languages", "stream"}
+LISTS = {"timestamp_granularities", "include", "known_speaker_names", "known_speaker_references", "keywords", "languages"}
+# Mistral's transcription API takes these (after translation); any other option is refused for a Mistral model, not dropped.
+MISTRAL_TAKES = {"model", "language", "temperature", "timestamp_granularities", "keywords", "known_speaker_names",
+                 "known_speaker_references", "response_format"}
+MIN_BYTES_PER_SECOND = 1000  # 8 kbit/s: the least an audio file plausibly holds per second, for a file whose length can't be read
+AUDIO_TOKENS_PER_SECOND = 10  # OpenAI's audio input: about one token per 100 ms, for a token price with no tokens reported
+TEXT_TOKENS_PER_SECOND = 4  # the most a transcript says per second of speech, near enough, for the worst case
+
+
+def dialect(backend) -> str:
+    """Whose transcription API a backend speaks: Mistral's (its own API, or its models in Foundry), else OpenAI's."""
+    url = (getattr(backend.cfg, "base_url", None) or "").lower()
+    return "mistral" if "api.mistral.ai" in url or "/providers/mistral" in url else "openai"
+
+
+def serves(backend) -> bool:
+    return hasattr(backend, "post_media") and backend.format == "openai" and backend.kind in ("api", "mock", "self_hosted") \
+        and getattr(backend.cfg, "api", "chat") != "gemini"
+
+
+def duration(data: bytes) -> float | None:
+    """The audio's length in seconds, from the file itself; None when its format isn't one tinytag reads."""
+    from tinytag import TinyTag
+
+    try:
+        seconds = TinyTag.get(file_obj=io.BytesIO(data)).duration
+    except Exception:  # an unknown or broken file: tinytag raises its own errors, and others from a truncated one
+        return None
+    return float(seconds) if seconds and seconds > 0 else None
+
+
+async def read_form(request) -> tuple[dict, tuple[str, bytes, str]]:
+    ctype = (request.headers.get("content-type") or "").lower()
+    if not ctype.startswith("multipart/form-data"):
+        raise MediaError(400, "send the audio as a multipart form, with the file as 'file' (curl -F file=@talk.mp3 -F model=transcription)")
+    try:
+        form = await request.form(max_files=1 + 4, max_fields=64, max_part_size=1024 * 1024)
+    except Exception as e:  # a malformed form, or too many parts
+        raise MediaError(400, f"couldn't read the form: {e}")
+    fields: dict[str, Any] = {}
+    upload = None
+    for name, value in form.multi_items():
+        if name == "file":
+            upload = value
+            continue
+        key = name[:-2] if name.endswith("[]") else name
+        if key not in FIELDS:
+            raise MediaError(400, f"unknown field '{name}' (OpenAI's transcription API fields only)")
+        if key in LISTS:
+            fields.setdefault(key, []).append(str(value))
+        elif key in fields:
+            raise MediaError(400, f"'{key}' is given twice")
+        else:
+            fields[key] = str(value)
+    if upload is None or isinstance(upload, str):
+        raise MediaError(400, "send the audio as the form field 'file' (curl -F file=@talk.mp3)")
+    data = await upload.read()
+    if not data:
+        raise MediaError(400, "the uploaded file is empty")
+    return fields, (getattr(upload, "filename", None) or "audio", data, getattr(upload, "content_type", None) or "application/octet-stream")
+
+
+def check(fields: dict) -> None:
+    fmt = fields.get("response_format") or "json"
+    if fmt not in FORMATS:
+        raise MediaError(400, f"'response_format' must be one of {', '.join(FORMATS)}")
+    if (fields.get("stream") or "").lower() in ("true", "1"):
+        raise MediaError(400, "streamed transcription isn't supported through the gateway yet; leave out 'stream' for the whole transcript")
+    fields.pop("stream", None)
+    if "temperature" in fields:
+        try:
+            float(fields["temperature"])
+        except ValueError:
+            raise MediaError(400, "'temperature' must be a number")
+    if fields.get("chunking_strategy") not in (None, "auto"):
+        try:
+            fields["chunking_strategy"] = json.loads(fields["chunking_strategy"])
+        except json.JSONDecodeError:
+            raise MediaError(400, "'chunking_strategy' must be \"auto\" or a JSON object")
+    if len(fields.get("known_speaker_names") or []) != len(fields.get("known_speaker_references") or []):
+        raise MediaError(400, "give 'known_speaker_names[]' and 'known_speaker_references[]' in pairs")
+
+
+# ------------------------------------------------------------------------------------------------ Mistral's dialect
+
+def mistral_request(fields: dict) -> dict:
+    """OpenAI's fields as Mistral's: the options it has under its own names, and segments when the reply needs them."""
+    extra = sorted(k for k in fields if k not in MISTRAL_TAKES)
+    if extra:
+        raise MediaError(400, f"{', '.join(extra)}: not something this model's provider (Mistral) takes")
+    fmt = fields.get("response_format") or "json"
+    out: dict[str, Any] = {k: fields[k] for k in ("language", "temperature") if k in fields}
+    grains = list(fields.get("timestamp_granularities") or [])
+    if fmt in ("srt", "vtt", "verbose_json", "diarized_json") and "segment" not in grains:
+        grains.append("segment")
+    if grains:
+        out["timestamp_granularities"] = grains
+    if fields.get("keywords"):
+        out["context_bias"] = list(fields["keywords"])
+    names = fields.get("known_speaker_names") or []
+    if names:
+        out["speaker_references"] = dict(zip(names, fields.get("known_speaker_references") or []))
+    if names or fmt == "diarized_json":
+        out["diarize"] = True
+    return out
+
+
+def _stamp(seconds: float, sep: str) -> str:
+    ms = int(round(max(0.0, seconds) * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
+
+
+def subtitles(segments: list[dict], fmt: str) -> str:
+    cues = [(float(s.get("start") or 0), float(s.get("end") or 0), str(s.get("text") or "").strip()) for s in segments]
+    if fmt == "srt":
+        return "".join(f"{i}\n{_stamp(a, ',')} --> {_stamp(b, ',')}\n{t}\n\n" for i, (a, b, t) in enumerate(cues, 1))
+    return "WEBVTT\n\n" + "".join(f"{_stamp(a, '.')} --> {_stamp(b, '.')}\n{t}\n\n" for a, b, t in cues)
+
+
+def from_mistral(body: dict, fmt: str) -> tuple[Any, str]:
+    """Mistral's reply in the format asked for: (the reply, its media type)."""
+    text = str(body.get("text") or "")
+    segments = [s for s in body.get("segments") or [] if isinstance(s, dict)]
+    seconds = (body.get("usage") or {}).get("prompt_audio_seconds")
+    usage = {"type": "duration", "seconds": seconds} if seconds is not None else None
+    if fmt == "text":
+        return text, "text/plain; charset=utf-8"
+    if fmt in ("srt", "vtt"):
+        return subtitles(segments, fmt), "text/plain; charset=utf-8" if fmt == "srt" else "text/vtt; charset=utf-8"
+    if fmt == "verbose_json":
+        return {"task": "transcribe", "language": body.get("language"), "duration": seconds, "text": text,
+                "segments": [{"id": i, "start": s.get("start"), "end": s.get("end"), "text": s.get("text")} for i, s in enumerate(segments)],
+                **({"usage": usage} if usage else {})}, "application/json"
+    if fmt == "diarized_json":
+        return {"task": "transcribe", "duration": seconds, "text": text,
+                "segments": [{"id": f"seg_{i}", "start": s.get("start"), "end": s.get("end"), "speaker": s.get("speaker_id"),
+                              "text": s.get("text"), "type": "transcript.text.segment"} for i, s in enumerate(segments)],
+                **({"usage": usage} if usage else {})}, "application/json"
+    return {"text": text, **({"usage": usage} if usage else {})}, "application/json"
+
+
+# ------------------------------------------------------------------------------------------------ cost
+
+def cost_of(price, seconds: float | None, usage: dict | None) -> float:
+    """What a transcription cost: by its tokens where the provider reports them and the price has a token price, else by
+    the second (at the per-second price, or at the audio token price and about ten tokens a second)."""
+    usage = usage or {}
+    tokens_priced = price.audio_input is not None or price.input or price.output
+    if usage.get("type") == "tokens" and tokens_priced:
+        details = usage.get("input_token_details") or {}
+        audio = int(details.get("audio_tokens") if details.get("audio_tokens") is not None else usage.get("input_tokens") or 0)
+        text = int(details.get("text_tokens") or 0)
+        audio_price = price.audio_input if price.audio_input is not None else price.input
+        return (audio * audio_price + text * price.input + int(usage.get("output_tokens") or 0) * price.output) / 1e6
+    if seconds is None:
+        return 0.0
+    if price.per_second is not None:
+        return seconds * price.per_second
+    audio_price = price.audio_input if price.audio_input is not None else price.input
+    return seconds * (AUDIO_TOKENS_PER_SECOND * audio_price + TEXT_TOKENS_PER_SECOND * price.output) / 1e6
+
+
+def reported_seconds(body: Any) -> float | None:
+    if not isinstance(body, dict):
+        return None
+    usage = body.get("usage") or {}
+    for v in (usage.get("seconds") if usage.get("type") == "duration" else None, usage.get("prompt_audio_seconds"), body.get("duration")):
+        if isinstance(v, (int, float)) and v >= 0:
+            return float(v)
+    return None
+
+
+def tokens_of(usage: dict | None) -> tuple[int, int]:
+    if not usage or usage.get("type") != "tokens":
+        return 0, 0
+    return int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+
+
+async def build(request, headers: dict, team) -> Job:
+    fields, (filename, data, mime) = await read_form(request)
+    check(fields)
+    fmt = fields.get("response_format") or "json"
+    measured = await asyncio.to_thread(duration, data)
+    bound = measured if measured is not None else len(data) / MIN_BYTES_PER_SECOND
+    requested = fields.get("model") or "transcription"
+
+    async def send(backend, route):
+        if dialect(backend) == "mistral":
+            upstream = mistral_request(fields)
+        else:  # OpenAI's API names a list field with brackets (timestamp_granularities[]), as its SDKs send it
+            upstream = {f"{k}[]" if k in LISTS else k: v for k, v in fields.items() if k != "model"}
+        return await backend.post_media("audio/transcriptions", {"model": route.model, **upstream}, files={"file": (filename, data, mime)})
+
+    def settle(backend, route, answer) -> Outcome:
+        if dialect(backend) == "mistral":
+            if not isinstance(answer.body, dict):
+                raise MediaError(502, "the transcription reply wasn't JSON")
+            reported = reported_seconds(answer.body)
+            usage = None
+            reply, ctype = from_mistral(answer.body, fmt)
+        else:
+            reported = reported_seconds(answer.body)
+            usage = (answer.body or {}).get("usage") if isinstance(answer.body, dict) else None
+            if answer.body is not None:
+                reply, ctype = answer.body, "application/json"
+            else:
+                reply, ctype = (answer.raw or b"").decode("utf-8", "replace"), answer.headers.get("content-type") or "text/plain; charset=utf-8"
+        seconds = reported if reported is not None else measured
+        tokens_in, tokens_out = tokens_of(usage)
+        cost = cost_of(route.cost_price(), seconds, usage)
+        cached = {"type": ctype, "body": reply}
+        return Outcome(reply=replay(cached), cost=cost, units=seconds or 0.0, input_tokens=tokens_in, output_tokens=tokens_out,
+                       cacheable=cached, headers={"x-meritorder-audio-seconds": f"{seconds:.1f}"} if seconds is not None else {})
+
+    def worst(route) -> float | None:
+        p = route.cost_price()
+        if p.per_second is not None:
+            return bound * p.per_second
+        audio_price = p.audio_input if p.audio_input is not None else p.input
+        return bound * (AUDIO_TOKENS_PER_SECOND * audio_price + TEXT_TOKENS_PER_SECOND * p.output) / 1e6
+
+    return Job(kind="transcription", requested=requested, serves=serves, send=send, settle=settle, worst=worst,
+               cache_body={**{k: v for k, v in fields.items() if k != "model"}, "file_sha256": hashlib.sha256(data).hexdigest()},
+               replay=replay, why_worst_unknown="")
+
+
+def replay(cached: dict) -> Response:
+    body, ctype = cached["body"], cached["type"]
+    if isinstance(body, (dict, list)):
+        return JSONResponse(body)
+    return Response(str(body), media_type=ctype)

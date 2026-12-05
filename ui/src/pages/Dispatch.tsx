@@ -7,6 +7,7 @@ import { Kpi, Loading, Panel, SpendSplit, StateBadge, Status, StatusBadge, type 
 import { Icon } from "../components/icons";
 import { useData } from "../hooks";
 import { Person } from "../people";
+import { MEDIA, isMedia, unitsText } from "../media";
 
 const LEVEL_KIND: Record<string, StatusKind> = { critical: "bad", warning: "warn", info: "info" };
 const LEVEL_WORD: Record<string, string> = { critical: "Critical", warning: "Warning", info: "Info" };
@@ -52,8 +53,9 @@ export function FeedRow({ e }: { e: FeedEvent }) {
         <Text size="xs" c="dimmed">{e.team}</Text>
       </Table.Td>
       <Table.Td className="sans" title={e.error ?? ""}>
-        <Text span inherit c="dimmed">{e.kind === "embeddings" ? "embed" : e.kind === "ocr" ? "ocr" : e.requested || "?"}</Text> <Text span c="dimmed"><Icon name="arrow" size={12} /></Text> {e.model}
+        <Text span inherit c="dimmed">{e.kind === "embeddings" ? "embed" : e.kind === "ocr" ? "ocr" : isMedia(e.kind) ? MEDIA[e.kind].badge : e.requested || "?"}</Text> <Text span c="dimmed"><Icon name="arrow" size={12} /></Text> {e.model}
         {!!e.pages && <Text span size="xs" c="dimmed"> · {e.pages} {e.pages === 1 ? "page" : "pages"}</Text>}
+        {!!e.units && isMedia(e.kind) && <Text span size="xs" c="dimmed"> · {unitsText(e.kind, e.units)}</Text>}
         {e.upgraded && <Badge ml={6} size="sm" color="mo" data-tip="Served by a better model at no extra cost">free upgrade</Badge>}
         {failed && <StatusBadge ml={6} size="sm" kind="bad" data-tip={e.error ?? `HTTP ${e.status}`}>{e.status}</StatusBadge>}
       </Table.Td>

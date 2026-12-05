@@ -24,6 +24,7 @@ include:
   - models-open.yaml
   - models-embeddings.yaml
   - models-ocr.yaml
+  - models-media.yaml
 
 default_max_tokens: 16000
 

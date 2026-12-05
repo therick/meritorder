@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Speech to text: `POST /v1/audio/transcriptions`, OpenAI's API (so its SDKs and LiteLLM work), on OpenAI (GPT
+  Transcribe, GPT-4o Transcribe Diarize) and Mistral (Voxtral Small and Mini Transcribe 3). Every response format
+  works on both: the gateway writes subtitles and speaker segments from Voxtral's JSON. Priced by the second of audio, or
+  by token where the provider bills tokens; the audio's length is read from the file first, so the per-request limit
+  holds. `meritorder transcribe FILE` for agents; screening counts its output as untrusted. No model means the new
+  `transcription` tier, the cheapest (decision 86).
+- The groundwork for media endpoints (`media.py`): model kinds `transcription`, `speech`, `image` and `rerank`, each
+  with a tier; prices per second, character, image and search, and per token of images and audio, read from LiteLLM's
+  list; a `units` column on the ledger (migration 29, ClickHouse and Parquet included) shown in Reports by model,
+  Requests and the live feed; the Models page and the config editor show and edit them.
 - Bedrock routes only for models its Messages API serves: Claude Opus 5.5 stays; Haiku 5.5, Sonnet 5.5 and Fable
   5.2 are gone, since `bedrock-mantle` answered "does not exist" for them in every region checked (2 Dec). They still
   go to Anthropic, Foundry, Vertex AI and OpenRouter.

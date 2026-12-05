@@ -565,6 +565,44 @@ def cmd_ocr(args) -> None:
         print(out)
 
 
+def cmd_transcribe(args) -> None:
+    """An audio file's transcript through the gateway's /v1/audio/transcriptions (decision 86)."""
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # the output is the transcript, often read by an agent: nothing else
+    gateway, key = _gateway(args), _key(args)
+    path = Path(args.audio)
+    if not path.is_file():
+        raise SystemExit(f"no such file: {path}")
+    form: list[tuple[str, str]] = [("response_format", args.format)]
+    if args.model:
+        form.append(("model", args.model))
+    if args.language:
+        form.append(("language", args.language))
+    if args.prompt:
+        form.append(("prompt", args.prompt))
+    form += [("keywords[]", k) for k in args.keyword or []]
+    with path.open("rb") as f:
+        resp = httpx.post(f"{gateway}/v1/audio/transcriptions", headers={"authorization": f"Bearer {key}"}, data=form,
+                          files={"file": (path.name, f)}, timeout=1800)
+    if resp.status_code != 200:
+        try:
+            message = resp.json()["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            message = resp.text[:500]
+        raise SystemExit(f"{resp.status_code}: {message}")
+    if args.format == "json":
+        out = str(resp.json().get("text") or "")
+    elif args.format in ("verbose_json", "diarized_json"):
+        out = json.dumps(resp.json(), indent=2, ensure_ascii=False)
+    else:
+        out = resp.text
+    if args.out:
+        Path(args.out).write_text(out + ("" if out.endswith("\n") else "\n"))
+        seconds = resp.headers.get("x-meritorder-audio-seconds", "?")
+        print(f"{args.out}: {seconds} seconds of audio, ${float(resp.headers.get('x-meritorder-cost-usd') or 0):.4f}", file=sys.stderr)
+    else:
+        print(out)
+
+
 def _anthropic_batch(batch_id: str) -> bool:
     return batch_id.startswith("msgbatch_")
 
@@ -1231,6 +1269,22 @@ def main(argv: list[str] | None = None) -> None:
     oc.add_argument("--gateway")
     oc.add_argument("--key")
     oc.set_defaults(func=cmd_ocr)
+
+    tr = sub.add_parser("transcribe", help="an audio file's transcript (MP3, WAV, M4A, FLAC, Ogg, WebM), through /v1/audio/transcriptions",
+                        description="Prints the transcript. --format srt or vtt for subtitles, verbose_json for timed segments, "
+                                    "diarized_json for who said what (a model that tells speakers apart). Agents can run it from "
+                                    "their shell; Merit Order's screening counts what it returns as untrusted content.")
+    tr.add_argument("audio", help="the audio file")
+    tr.add_argument("--model", help="a speech-to-text model (default: the transcription tier, the cheapest)")
+    tr.add_argument("--language", help="the audio's language (ISO 639-1, e.g. en): faster and more accurate when known")
+    tr.add_argument("--prompt", help="text to guide the model: names, spellings, the conversation so far")
+    tr.add_argument("--keyword", action="append", help="a word or name to expect (repeatable)")
+    tr.add_argument("--format", default="json", choices=["json", "text", "srt", "vtt", "verbose_json", "diarized_json"],
+                    help="json (default) prints just the text")
+    tr.add_argument("--out", help="write to this file rather than standard output")
+    tr.add_argument("--gateway")
+    tr.add_argument("--key")
+    tr.set_defaults(func=cmd_transcribe)
 
     bt = sub.add_parser("batch", help="send work that can wait to the providers' batch APIs (about half price), and get the results")
     bsub = bt.add_subparsers(dest="batch_cmd", required=True)

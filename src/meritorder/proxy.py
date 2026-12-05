@@ -485,6 +485,7 @@ class Gateway:
             "cost": round(row.get("actual_cost") or 0, 6), "saved": round(savings, 6),
             "latency_ms": row.get("latency_ms"), "error": row.get("error"),
             **({"pages": row["pages"]} if row.get("pages") else {}),
+            **({"units": round(row["units"], 2)} if row.get("units") else {}),
         }
         health = None
         if row.get("backend") and row.get("backend_kind") != "cache":

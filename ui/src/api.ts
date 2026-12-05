@@ -9,6 +9,8 @@ export type Row = {
   output_tokens: number;
   /** Pages read by OCR (/v1/ocr). */
   pages?: number;
+  /** What media requests handled, in their kind's unit (media.ts): seconds transcribed, characters spoken, images, documents reranked. */
+  units?: number;
   actual_cost: number;
   served_api_cost: number;
   baseline_cost: number;
@@ -421,7 +423,7 @@ export type MeritTier = { model: string; tokens: number; tokens_per_second: numb
 export type Merit = { minutes: number; demand_tokens_per_second: number; tiers: MeritTier[]; clearing_price_per_m: number | null; blended_price_per_m: number | null };
 export type FeedEvent = { ts: string; user: string; team: string; kind: string; requested: string; model: string; backend: string;
   backend_kind: string; floor: string | null; reason?: string | null; status: number; upgraded: boolean; tokens: number; cached: number; cost: number; saved: number;
-  latency_ms: number | null; error: string | null; pages?: number };
+  latency_ms: number | null; error: string | null; pages?: number; units?: number };
 export type BackendStatus = { name: string; kind: string; format: string; api?: string; host: string | null; enabled: boolean; live: boolean; reason: string | null;
   circuit_open: boolean; draining: boolean; effort_format: string; models: string[]; requests: number; errors: number; error_rate: number;
   /** The provider's batch API, or why the backend has none (batches go only where there's one). */
@@ -570,7 +572,10 @@ export type NewKeyResult = { id: string; api_key: string; user: string; team: st
 export type PriceTier = { above: number; input: number; output: number; cache_read?: number | null; cache_write?: number | null; cache_write_1h?: number | null };
 /** Dollars per million tokens (an OCR model's: per page). `source`: openrouter or litellm (live lists the worker refreshes) or config (an override). */
 export type Price = { input: number; output: number; cache_read: number | null; cache_write: number | null; cache_write_1h?: number | null; tiers?: PriceTier[]; source?: string | null;
-  per_page?: number | null; per_annotated_page?: number | null };
+  per_page?: number | null; per_annotated_page?: number | null;
+  /** Media models' (media.ts): their own unit's price, and tokens of an image or of audio, $/M. */
+  per_second?: number | null; per_character?: number | null; per_image?: number | null; per_query?: number | null;
+  image_input?: number | null; image_output?: number | null; audio_input?: number | null; audio_output?: number | null };
 /** When prices were last checked against the live lists, and what that found. */
 export type PriceStatus = { checked_at?: string; refresh_minutes: number; priced_routes?: number; missing?: string[]; changed?: string[];
   sources?: Record<string, { ok: boolean; fetched_at?: string; error?: string }>;

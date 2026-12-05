@@ -16,8 +16,10 @@ import os
 SMALL = (("/auth/", 64 * 1024), ("/scim/", 1024 * 1024))
 # Batches carry many requests in one body, up to the providers' own limits: OpenAI's Files API takes 512 MB a file, and
 # Anthropic's Message Batches 256 MB a batch.
-# A document for OCR may be 50 MB (Mistral's limit), a third more as a base64 data URI.
-LARGE = (("/v1/files", 512 * 1024 * 1024), ("/v1/messages/batches", 256 * 1024 * 1024), ("/v1/ocr", 72 * 1024 * 1024))
+# A document for OCR may be 50 MB (Mistral's limit), a third more as a base64 data URI. Audio to transcribe: OpenAI takes
+# 25 MB, Mistral more; 100 MB covers an hour of 192 kbit/s MP3. Images to edit (up to 16, as data URIs) likewise.
+LARGE = (("/v1/files", 512 * 1024 * 1024), ("/v1/messages/batches", 256 * 1024 * 1024), ("/v1/ocr", 72 * 1024 * 1024),
+         ("/v1/audio/transcriptions", 100 * 1024 * 1024), ("/v1/images/edits", 100 * 1024 * 1024))
 
 
 def max_body_bytes() -> int:

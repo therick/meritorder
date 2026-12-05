@@ -23,7 +23,7 @@ from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
 from .accounts import build_router as build_accounts_router
-from . import datapolicy
+from . import datapolicy, media, transcription
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
@@ -196,6 +196,10 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     async def ocr(request: Request):
         return await gw.ocr(request)
 
+    @app.post("/v1/audio/transcriptions")
+    async def transcriptions(request: Request):
+        return await media.serve(gw, request, transcription.build)
+
     @app.post("/v1/messages")
     async def messages(request: Request):
         return await gw.handle(request, "anthropic")
@@ -245,6 +249,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             price = r.price
             if price is not None and price.per_page is not None:  # an OCR model's
                 cost = {"price_per_page": {"page": price.per_page, "annotated_page": price.page(True)}}
+            elif price is not None and (units := price.media()):  # a media model's: its own units, and tokens where priced
+                cost = {"price_per_unit": units, "price_per_mtok": {"input": price.input, "output": price.output}}
             else:
                 cost = {"price_per_mtok": None if price is None else {
                     "input": price.input, "output": price.output,
@@ -284,6 +290,13 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             raise HTTPException(e.status, e.message)
         embeddings = sorted(m.name for m in gw.cfg.models if m.kind == "embedding" and any(r.backend in gw.backends for r in m.routes))
         ocr_models = sorted(m.name for m in gw.cfg.models if m.kind == "ocr" and any(r.backend in gw.backends for r in m.routes))
+
+        def kind_models(kind: str) -> list[str]:
+            return sorted(m.name for m in gw.cfg.models if m.kind == kind and any(r.backend in gw.backends for r in m.routes))
+
+        def media_route(kind: str, path: str, **how) -> dict | bool:
+            models = kind_models(kind)
+            return {"path": path, **how, "models": models, "tier": kind} if models else False
         return {
             "name": "Merit Order", "version": __version__,
             "capabilities": {
@@ -298,6 +311,9 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 "embedding_models": embeddings,
                 # Mistral's OCR API, plus a multipart upload and `text` (every page's markdown); priced per page.
                 "ocr_route": {"path": "/v1/ocr", "upload": "multipart file", "models": ocr_models} if ocr_models else False,
+                # The media endpoints (media.py, decision 86): each in its usual API, priced in its own unit.
+                "transcription_route": media_route("transcription", "/v1/audio/transcriptions", api="openai", upload="multipart file",
+                                                   unit="second"),
                 "route_listing": {"path": "/v1/routes", "tiers": sorted(n for n in gw.cfg.tiers if gw.cfg.tier(n) is not None)},
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
                                             "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},
