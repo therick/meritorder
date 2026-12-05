@@ -166,6 +166,15 @@ class MockBackend(Backend):
             if fmt == "verbose_json":
                 out.update(task="transcribe", language="english", duration=seconds, segments=[{"id": 0, "start": 0.0, "end": seconds, "text": text}])
             return UpstreamResponse(200, {"content-type": "application/json"}, body=out)
+        if path == "audio/speech":  # a WAV of silence, a twentieth of a second a character, whatever format was asked for
+            import base64
+
+            from .. import speech
+
+            audio = speech.wav(b"\0\0" * int(24000 * 0.05 * len(str(body.get("input") or ""))))
+            if speech.dialect(self) == "mistral":
+                return UpstreamResponse(200, {"content-type": "application/json"}, body={"audio_data": base64.b64encode(audio).decode()})
+            return UpstreamResponse(200, {"content-type": speech.MEDIA_TYPES.get(body.get("response_format") or "mp3", "audio/mpeg")}, raw=audio)
         raise BackendError(404, f"{self.name}: the mock has no {path}")
 
     def _refusal(self, body: dict, stream: bool, prompt: int) -> UpstreamResponse:

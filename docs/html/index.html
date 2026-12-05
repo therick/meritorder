@@ -2495,7 +2495,7 @@ Messages API endpoint (<code>bedrock-mantle</code>), not that one.</p>
 <p><code>/v1/messages/count_tokens</code> refuses a model that isn't configured with a 404, as <code>/v1/messages</code> does; <code>auto</code> (or no model)
 counts for the models the team can use.</p>
 <p>OCR (<code>/v1/ocr</code>, Mistral's OCR API or a multipart upload) is routed like embeddings and priced per page:
-<a href="#routing-ocr">03, Routing</a>. So are the media endpoints, speech to text (<code>/v1/audio/transcriptions</code>, OpenAI's API),
+<a href="#routing-ocr">03, Routing</a>. So are the media endpoints, speech to text (<code>/v1/audio/transcriptions</code>) and text to speech (<code>/v1/audio/speech</code>), both OpenAI's API,
 each priced in its own unit: <a href="#routing-media-endpoints">03, Media endpoints</a>.</p>
 <p>Embedding models include two that run on your own CPUs for free: Model2Vec's <code>potion-base-32m</code> and <code>potion-base-8m</code> on
 <code>meritorder embedder</code> (the <code>local-embedder</code> backend; <a href="#reporting-the-local-embedder">08, Reporting</a>).</p>
@@ -5055,9 +5055,16 @@ provider bills tokens and reports them. The ledger records the amount in that un
 <td>second of audio</td>
 <td><code>gpt-transcribe</code>, <code>gpt-4o-transcribe-diarize</code>, <code>voxtral-small-transcribe</code>, <code>voxtral-mini-transcribe</code></td>
 </tr>
+<tr>
+<td><code>speech</code></td>
+<td><code>POST /v1/audio/speech</code></td>
+<td>OpenAI's</td>
+<td>character of text</td>
+<td><code>voxtral-tts</code>, <code>gemini-tts</code>, <code>gemini-tts-lite</code></td>
+</tr>
 </tbody>
 </table></div>
-<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>), and <code>/v1/routes</code> its tier with
+<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>, <code>speech_route</code>), and <code>/v1/routes</code> its tier with
 each route's prices (<code>price_per_unit</code>).</p>
 <h4 id="routing-speech-to-text">Speech to text</h4>
 <pre><code class="language-bash">curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a                          # {&quot;text&quot;, &quot;usage&quot;}
@@ -5079,6 +5086,51 @@ can't be read is taken as the longest it could be at 8 kbit/s. What's charged is
 length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). <code>x-meritorder-audio-seconds</code> gives the length.</p>
 <p>A transcript is someone else's words, so screening counts a shell command running <code>meritorder transcribe</code> as untrusted
 content, like <code>meritorder ocr</code> (<a href="#auth-and-spend-request-screening">06</a>).</p>
+<h4 id="routing-text-to-speech">Text to speech</h4>
+<pre><code class="language-bash">curl $GW/v1/audio/speech -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
+  -d '{&quot;model&quot;: &quot;voxtral-tts&quot;, &quot;input&quot;: &quot;Your build passed.&quot;, &quot;voice&quot;: &quot;en_paul_happy&quot;}' -o done.mp3
+</code></pre>
+<p>The request is OpenAI's (<code>model</code>, <code>input</code>, <code>voice</code>, <code>instructions</code>, <code>response_format</code>, <code>speed</code>) and the reply is the
+audio itself. A model can set request fields it gets when they're left out (<code>defaults</code>): Voxtral needs a voice, so
+<code>voxtral-tts</code> ships with <code>defaults: {voice: en_paul_neutral}</code>; voices are Mistral's slugs from its voice list. One of
+OpenAI's voice names (<code>alloy</code>, <code>coral</code>, ...) counts as none on a provider that doesn't have it, so a client that always
+sends one still works.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Provider</th>
+<th>How it's sent</th>
+<th>Formats</th>
+<th>Priced</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mistral (Voxtral TTS)</td>
+<td>its speech API; the voice as <code>voice_id</code>, the audio back as base64</td>
+<td>mp3, opus, flac, wav, pcm</td>
+<td>per character</td>
+</tr>
+<tr>
+<td>Google (Gemini TTS, on the Gemini API or Vertex AI)</td>
+<td><code>generateContent</code> with an audio reply; <code>instructions</code> before the text (the style, in words), <code>voice</code> as its prebuilt voice (Kore, Puck, ...)</td>
+<td>wav (the default), pcm: 24 kHz, 16-bit mono</td>
+<td>by token: text in, audio out (about 25 a second)</td>
+</tr>
+<tr>
+<td>An OpenAI-shaped server (Azure OpenAI, self-hosted)</td>
+<td>as it came</td>
+<td>whatever it makes</td>
+<td>per character, or per second of the audio made</td>
+</tr>
+</tbody>
+</table></div>
+<p>An option a provider doesn't take (<code>speed</code> on Mistral or Gemini, <code>aac</code> on Mistral, <code>mp3</code> on Gemini) is refused with a
+400 naming it. OpenAI's own text-to-speech models shut down on 6 January 2027, so none ships. The text's length is known
+before sending, so the per-request limit applies to the most it can cost: exact per character; for a model priced by
+token, three audio tokens a character; for one priced by the second, a tenth of a second a character. With secret
+scanning on for the team, a key in the text is replaced before it's sent, as in a chat request. The ledger counts the
+characters (<code>units</code>).</p>
 <h3 id="routing-when-a-model-refuses">When a model refuses</h3>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API

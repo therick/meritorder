@@ -212,7 +212,7 @@ def tokens_of(usage: dict | None) -> tuple[int, int]:
     return int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
 
 
-async def build(request, headers: dict, team) -> Job:
+async def build(gw, request, headers: dict, team) -> Job:
     fields, (filename, data, mime) = await read_form(request)
     check(fields)
     fmt = fields.get("response_format") or "json"

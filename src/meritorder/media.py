@@ -60,6 +60,8 @@ class Job:
     tags: dict[str, str] = field(default_factory=dict)
     replay: Callable[[Any], Response] | None = None  # a cached answer (``Outcome.cacheable``) as a reply
     why_worst_unknown: str = ""  # said when the per-request limit refuses for want of a bound
+    # Called with the model once it's known (its kind's tier resolved): fields the request left out, from its `defaults`.
+    on_model: Callable[[Any], None] | None = None
 
 
 def tier_or_model(gw, kind: str, requested: str | None):
@@ -70,8 +72,8 @@ def tier_or_model(gw, kind: str, requested: str | None):
 
 
 async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
-    """One media request, from the caller's key to the ledger. ``build(request, headers, team)`` reads and checks the
-    request and returns its Job (or raises MediaError)."""
+    """One media request, from the caller's key to the ledger. ``build(gw, request, headers, team)`` reads and checks the
+    request and returns its Job (or raises MediaError, or GatewayError from the gateway's own checks)."""
     from . import alerts, datapolicy
     from .auth import AuthError
     from .backends import BackendError
@@ -88,9 +90,11 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
         return gw.reject("openai", e.status, e.message, "authentication_error")
     team = gw.cfg.team(principal.team)
     try:
-        job = await build(request, headers, team)
+        job = await build(gw, request, headers, team)
     except MediaError as e:
         return gw.reject("openai", e.status, e.message, e.kind)
+    except GatewayError as e:
+        return gw.reject("openai", e.status, e.message, e.kind, e.headers)
     model = tier_or_model(gw, job.kind, job.requested)
     noun = job.kind if job.kind != "image" else "image generation"
     try:
@@ -98,6 +102,8 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
             raise GatewayError(404, f"{noun} model '{job.requested}' is not configured", "not_found_error")
         if not team.allows_model(model.name):
             raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+        if job.on_model is not None:
+            job.on_model(model)
         await gw.admit(principal, team, 0)
     except GatewayError as e:
         return gw.reject("openai", e.status, e.message, e.kind, e.headers)

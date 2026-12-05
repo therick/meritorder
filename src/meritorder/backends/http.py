@@ -422,6 +422,10 @@ class GeminiBackend(HTTPBackend):
         resp.body = gemini.embeddings_reply(out, str(body.get("model") or model), int(tokens) if tokens else count(body.get("input")))
         return resp
 
+    async def generate(self, model: str, body: dict) -> UpstreamResponse:
+        """A native ``generateContent`` request as it is, for what Chat Completions can't say (speech, speech.py)."""
+        return await self._post(self._url(model, False), body, {}, False)
+
     def _url(self, model: str, stream: bool) -> str:
         method = "streamGenerateContent?alt=sse" if stream else "generateContent"
         model = gemini.model_id(model)

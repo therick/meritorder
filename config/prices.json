@@ -134,6 +134,18 @@
       "cache_read": 0.075,
       "source": "litellm"
     },
+    "gemini:gemini-3.8-flash-lite-tts": {
+      "input": 0.5,
+      "output": 6.0,
+      "audio_output": 6.0,
+      "source": "litellm"
+    },
+    "gemini:gemini-3.8-flash-tts": {
+      "input": 0.5,
+      "output": 9.0,
+      "audio_output": 9.0,
+      "source": "litellm"
+    },
     "gemini:gemini-4-argon": {
       "input": 2.0,
       "output": 10.0,
@@ -209,6 +221,12 @@
       "input": 0.0,
       "output": 0.0,
       "per_second": 5.83333e-05,
+      "source": "litellm"
+    },
+    "mistral:voxtral-mini-tts-3": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_character": 1.3e-05,
       "source": "litellm"
     },
     "mistral:voxtral-small-transcribe-3": {
@@ -624,6 +642,18 @@
       "input": 0.75,
       "output": 3.75,
       "cache_read": 0.075,
+      "source": "litellm"
+    },
+    "vertex-gemini-native:gemini-3.8-flash-lite-tts": {
+      "input": 0.5,
+      "output": 6.0,
+      "audio_output": 6.0,
+      "source": "litellm"
+    },
+    "vertex-gemini-native:gemini-3.8-flash-tts": {
+      "input": 0.5,
+      "output": 9.0,
+      "audio_output": 9.0,
       "source": "litellm"
     },
     "vertex-gemini-native:gemini-4-argon": {

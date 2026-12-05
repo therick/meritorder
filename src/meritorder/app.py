@@ -23,7 +23,7 @@ from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
 from .accounts import build_router as build_accounts_router
-from . import datapolicy, media, transcription
+from . import datapolicy, media, speech, transcription
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
@@ -200,6 +200,10 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     async def transcriptions(request: Request):
         return await media.serve(gw, request, transcription.build)
 
+    @app.post("/v1/audio/speech")
+    async def speech_endpoint(request: Request):
+        return await media.serve(gw, request, speech.build)
+
     @app.post("/v1/messages")
     async def messages(request: Request):
         return await gw.handle(request, "anthropic")
@@ -314,6 +318,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 # The media endpoints (media.py, decision 86): each in its usual API, priced in its own unit.
                 "transcription_route": media_route("transcription", "/v1/audio/transcriptions", api="openai", upload="multipart file",
                                                    unit="second"),
+                "speech_route": media_route("speech", "/v1/audio/speech", api="openai", reply="audio", unit="character"),
                 "route_listing": {"path": "/v1/routes", "tiers": sorted(n for n in gw.cfg.tiers if gw.cfg.tier(n) is not None)},
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
                                             "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},
