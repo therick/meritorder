@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Text to speech: `POST /v1/audio/speech`, OpenAI's API, on Mistral (Voxtral TTS, per character) and Gemini (3.8 Flash
+  and Flash Lite TTS on the Gemini API or Vertex AI, by token; WAV or PCM), and any OpenAI-shaped speech server. A
+  model's `defaults` fill fields a request leaves out (Voxtral's voice). Secret scanning covers the text. No model means
+  the `speech` tier (decision 86).
+- A kind's tier (`embed`, `ocr`, `transcription`, `speech`, ...) picks the cheapest model with a backend that's on: a
+  cheaper model whose backends are all off (no key) no longer wins it and leaves the tier with nowhere to go.
 - Speech to text: `POST /v1/audio/transcriptions`, OpenAI's API (so its SDKs and LiteLLM work), on OpenAI (GPT
   Transcribe, GPT-4o Transcribe Diarize) and Mistral (Voxtral Small and Mini Transcribe 3). Every response format
   works on both: the gateway writes subtitles and speaker segments from Voxtral's JSON. Priced by the second of audio, or

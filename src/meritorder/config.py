@@ -614,6 +614,9 @@ class ModelConfig(BaseModel):
     max_output_tokens: int | None = None
     effort_levels: list[str] = []  # reasoning effort levels the model accepts; empty = don't set effort
     license: str | None = None
+    # Media models (media.py): fields a request gets when it leaves them out, e.g. a speech model's `voice` (Mistral's
+    # speech API needs one; OpenAI's voice names count as left out where the provider doesn't have them).
+    defaults: dict[str, Any] = {}
     # Set when loaded: per task type, the chance of solving work at each level (1-5), from the score in use and what the
     # quality source says a 5 solves (``apply_chances``). A task type missing here has no estimate, and routing by cost
     # per success uses the threshold for this model.
@@ -2028,8 +2031,13 @@ class Config(BaseModel):
         if t.model:
             return next((m for m in self.models if m.name == t.model or m.matches(t.model)), None)
         unit = (lambda p: p.page()) if t.kind == "ocr" else (lambda p: reference_cost(t.kind, p)) if t.kind in MEDIA_KINDS else (lambda p: p.input)
-        priced = [m for m in self.models if m.kind == t.kind and any(r.priced for r in m.routes)]
-        return min(priced, key=lambda m: min(unit(r.cost_price()) for r in m.routes if r.priced), default=None)
+
+        def usable(r: Route) -> bool:  # priced, on a backend that's on: a model whose backends are all off can't serve the tier
+            b = self.backend(r.backend)
+            return r.priced and (b is None or b.enabled)
+
+        priced = [m for m in self.models if m.kind == t.kind and any(usable(r) for r in m.routes)]
+        return min(priced, key=lambda m: min(unit(r.cost_price()) for r in m.routes if usable(r)), default=None)
 
     def model(self, name: str | None) -> ModelConfig | None:
         if not name:

@@ -1522,8 +1522,9 @@ provider bills tokens and reports them. The ledger records the amount in that un
 | Kind | Endpoint | API | Unit | Shipped models |
 |---|---|---|---|---|
 | `transcription` | `POST /v1/audio/transcriptions` | OpenAI's | second of audio | `gpt-transcribe`, `gpt-4o-transcribe-diarize`, `voxtral-small-transcribe`, `voxtral-mini-transcribe` |
+| `speech` | `POST /v1/audio/speech` | OpenAI's | character of text | `voxtral-tts`, `gemini-tts`, `gemini-tts-lite` |
 
-`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`), and `/v1/routes` its tier with
+`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`, `speech_route`), and `/v1/routes` its tier with
 each route's prices (`price_per_unit`).
 
 ### Speech to text
@@ -1551,6 +1552,32 @@ length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). `x-meritorder
 
 A transcript is someone else's words, so screening counts a shell command running `meritorder transcribe` as untrusted
 content, like `meritorder ocr` ([06](06-auth-and-spend.md#request-screening)).
+
+### Text to speech
+
+```bash
+curl $GW/v1/audio/speech -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -d '{"model": "voxtral-tts", "input": "Your build passed.", "voice": "en_paul_happy"}' -o done.mp3
+```
+
+The request is OpenAI's (`model`, `input`, `voice`, `instructions`, `response_format`, `speed`) and the reply is the
+audio itself. A model can set request fields it gets when they're left out (`defaults`): Voxtral needs a voice, so
+`voxtral-tts` ships with `defaults: {voice: en_paul_neutral}`; voices are Mistral's slugs from its voice list. One of
+OpenAI's voice names (`alloy`, `coral`, ...) counts as none on a provider that doesn't have it, so a client that always
+sends one still works.
+
+| Provider | How it's sent | Formats | Priced |
+|---|---|---|---|
+| Mistral (Voxtral TTS) | its speech API; the voice as `voice_id`, the audio back as base64 | mp3, opus, flac, wav, pcm | per character |
+| Google (Gemini TTS, on the Gemini API or Vertex AI) | `generateContent` with an audio reply; `instructions` before the text (the style, in words), `voice` as its prebuilt voice (Kore, Puck, ...) | wav (the default), pcm: 24 kHz, 16-bit mono | by token: text in, audio out (about 25 a second) |
+| An OpenAI-shaped server (Azure OpenAI, self-hosted) | as it came | whatever it makes | per character, or per second of the audio made |
+
+An option a provider doesn't take (`speed` on Mistral or Gemini, `aac` on Mistral, `mp3` on Gemini) is refused with a
+400 naming it. OpenAI's own text-to-speech models shut down on 6 January 2027, so none ships. The text's length is known
+before sending, so the per-request limit applies to the most it can cost: exact per character; for a model priced by
+token, three audio tokens a character; for one priced by the second, a tenth of a second a character. With secret
+scanning on for the team, a key in the text is replaced before it's sent, as in a chat request. The ledger counts the
+characters (`units`).
 
 ## When a model refuses
 

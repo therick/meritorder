@@ -27,3 +27,27 @@ models:
     aliases: ["voxtral-mini-transcribe-3", "voxtral-mini-transcribe-latest"]
     routes:
       - {backend: mistral, model: voxtral-mini-transcribe-3}
+
+  # ---- text to speech: POST /v1/audio/speech, priced per character (Voxtral) or by token (Gemini: text in, audio out).
+  # OpenAI's own TTS models shut down on 6 Jan 2027, so none is listed; an OpenAI-shaped server (Azure, self-hosted)
+  # works with a model added here.
+  voxtral-tts:                   # Mistral Voxtral Mini TTS 3: mp3, opus, flac, wav or pcm; Mistral's preset or cloned voices
+    kind: speech
+    aliases: ["voxtral-mini-tts", "voxtral-mini-tts-3", "voxtral-mini-tts-latest"]
+    # A voice is required there: its slug from GET https://api.mistral.ai/v1/audio/voices (voice_3150, en_paul_happy, ...).
+    # Used when a request names none, or one of OpenAI's (alloy, coral, ...).
+    defaults: {voice: en_paul_neutral}
+    routes:
+      - {backend: mistral, model: voxtral-mini-tts-3}
+  gemini-tts:                    # Gemini 3.8 Flash TTS: style in `instructions`, Gemini's voices (Kore, Puck, ...); WAV or PCM
+    kind: speech
+    aliases: ["gemini-3.8-flash-tts"]
+    routes:
+      - {backend: gemini, model: gemini-3.8-flash-tts}
+      - {backend: vertex-gemini-native, model: gemini-3.8-flash-tts}
+  gemini-tts-lite:               # Gemini 3.8 Flash Lite TTS: the same, for less
+    kind: speech
+    aliases: ["gemini-3.8-flash-lite-tts"]
+    routes:
+      - {backend: gemini, model: gemini-3.8-flash-lite-tts}
+      - {backend: vertex-gemini-native, model: gemini-3.8-flash-lite-tts}
