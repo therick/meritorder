@@ -51,3 +51,45 @@ models:
     routes:
       - {backend: gemini, model: gemini-3.8-flash-lite-tts}
       - {backend: vertex-gemini-native, model: gemini-3.8-flash-lite-tts}
+
+  # ---- images: POST /v1/images/generations and /v1/images/edits, priced by token (GPT Image, Gemini) or per image
+  # (most others, through OpenRouter, which reports each image's cost).
+  gpt-image:                     # GPT Image 2.6 Sunburst: OpenAI's most precise, for detailed work and edits
+    kind: image
+    aliases: ["gpt-image-2.6-sunburst", "gpt-image-2-6-sunburst", "gpt-image-sunburst"]
+    routes:
+      - {backend: openai, model: gpt-image-2.6-sunburst}
+  gpt-image-flare:               # GPT Image 2.6 Flare: fast, everyday images
+    kind: image
+    aliases: ["gpt-image-2.6-flare", "gpt-image-2-6-flare"]
+    routes:
+      - {backend: openai, model: gpt-image-2.6-flare}
+  nano-banana:                   # Gemini Nano Banana 2.1: edits from several images, text in images; PNG
+    kind: image
+    aliases: ["gemini-nano-banana-2.1", "gemini-nano-banana"]
+    routes:
+      - {backend: gemini, model: gemini-nano-banana-2.1}
+      - {backend: vertex-gemini-native, model: gemini-nano-banana-2.1}
+      - {backend: openrouter, model: google/gemini-nano-banana-2.1}
+  gemini-flash-image:            # Gemini 3.1 Flash Image: quick and cheap; PNG
+    kind: image
+    aliases: ["gemini-3.1-flash-image"]
+    routes:
+      - {backend: gemini, model: gemini-3.1-flash-image}
+      - {backend: vertex-gemini-native, model: gemini-3.1-flash-image}
+      - {backend: openrouter, model: google/gemini-3.1-flash-image}
+  flux:                          # FLUX 3.1 (Black Forest Labs), through OpenRouter
+    kind: image
+    aliases: ["flux-3.1", "flux-3-1-image", "black-forest-labs/flux-3-1-image"]
+    routes:
+      - {backend: openrouter, model: black-forest-labs/flux-3-1-image}
+  flux-klein:                    # FLUX 3 Klein: the cheapest, about a cent an image
+    kind: image
+    aliases: ["flux-3-klein", "flux-3-image-klein"]
+    routes:
+      - {backend: openrouter, model: black-forest-labs/flux-3-image-klein}
+  seedream:                      # Seedream 5.5 (ByteDance), through OpenRouter
+    kind: image
+    aliases: ["seedream-5.5", "seedream-5-5"]
+    routes:
+      - {backend: openrouter, model: bytedance-seed/seedream-5-5}

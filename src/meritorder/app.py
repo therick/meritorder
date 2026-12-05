@@ -23,7 +23,7 @@ from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
 from .accounts import build_router as build_accounts_router
-from . import datapolicy, media, speech, transcription
+from . import datapolicy, images, media, speech, transcription
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
@@ -204,6 +204,14 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     async def speech_endpoint(request: Request):
         return await media.serve(gw, request, speech.build)
 
+    @app.post("/v1/images/generations")
+    async def image_generations(request: Request):
+        return await media.serve(gw, request, images.build_generation)
+
+    @app.post("/v1/images/edits")
+    async def image_edits(request: Request):
+        return await media.serve(gw, request, images.build_edit)
+
     @app.post("/v1/messages")
     async def messages(request: Request):
         return await gw.handle(request, "anthropic")
@@ -319,6 +327,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 "transcription_route": media_route("transcription", "/v1/audio/transcriptions", api="openai", upload="multipart file",
                                                    unit="second"),
                 "speech_route": media_route("speech", "/v1/audio/speech", api="openai", reply="audio", unit="character"),
+                "image_route": media_route("image", "/v1/images/generations", api="openai", edits="/v1/images/edits", unit="image"),
                 "route_listing": {"path": "/v1/routes", "tiers": sorted(n for n in gw.cfg.tiers if gw.cfg.tier(n) is not None)},
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
                                             "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},

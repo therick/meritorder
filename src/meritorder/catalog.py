@@ -23,6 +23,7 @@ from .config import BackendConfig, Config
 
 OPENROUTER_MODELS = "https://openrouter.ai/api/v1/models"
 OPENROUTER_EMBEDDINGS = "https://openrouter.ai/api/v1/embeddings/models"
+OPENROUTER_IMAGE_ENDPOINTS = "https://openrouter.ai/api/v1/images/models/{id}/endpoints"  # an image model's providers and prices
 LITELLM_PRICES = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 DISAGREE = 0.02  # first-party list prices that differ from OpenRouter's by more than this are flagged
 # LiteLLM's key prefix for each provider API, by the backend's host (Anthropic, OpenAI and Bedrock use bare ids).
@@ -148,6 +149,36 @@ def litellm_price(entry: dict) -> dict | None:
     return price
 
 
+def openrouter_image_price(endpoints: list) -> dict | None:
+    """An OpenRouter image model's price from its endpoints' list: per image, the highest of its variants (sizes and
+    qualities; what's charged is the cost each reply reports, so this is the bound before sending), or per token of
+    the image made; and per image or token sent in, for edits."""
+    out: dict[str, float] = {}
+    for ep in endpoints or []:
+        for p in ep.get("pricing") or [] if isinstance(ep, dict) else []:
+            cost = _non_negative(p.get("cost_usd"))
+            if cost is None:
+                continue
+            field = {("output_image", "image"): "per_image", ("output_image", "token"): "image_output",
+                     ("input_image", "token"): "image_input", ("input", "token"): "input", ("prompt", "token"): "input"}.get(
+                         (p.get("billable"), p.get("unit")))
+            if field is None:
+                continue
+            value = cost if field == "per_image" else round(cost * 1e6, 6)
+            out[field] = max(out.get(field, 0.0), value)
+    if not out:
+        return None
+    return {"input": out.pop("input", 0.0), "output": 0.0, **out}
+
+
+def fetch_openrouter_image_endpoints(model_id: str) -> list:
+    resp = httpx.get(OPENROUTER_IMAGE_ENDPOINTS.format(id=model_id), timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    data = data.get("data", data) if isinstance(data, dict) else data
+    return (data.get("endpoints") if isinstance(data, dict) else data) or []
+
+
 def fetch_litellm() -> dict:
     resp = httpx.get(LITELLM_PRICES, timeout=60)
     resp.raise_for_status()
@@ -226,6 +257,17 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
             if r.backend not in openrouter_backends or not sources.get("openrouter", {}).get("ok"):
                 continue
             entry = by_id.get(r.model)
+            if m.kind == "image":  # image models have their own list, with prices per image or per image token
+                try:
+                    price = openrouter_image_price(fetch_openrouter_image_endpoints(r.model))
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    price = None
+                if price is not None:
+                    text = (entry or {}).get("pricing") or {}  # a model that also writes text (Gemini's) has its text prices there
+                    price["input"] = price.get("input") or _per_million(text.get("prompt")) or 0.0
+                    price["output"] = _per_million(text.get("completion")) or 0.0
+                    prices[f"{r.backend}:{r.model}"] = {**price, "source": "openrouter"}
+                    continue
             if entry is None:
                 if not overridden(r):
                     missing.append(f"{m.name}@{r.backend} ({r.model})")

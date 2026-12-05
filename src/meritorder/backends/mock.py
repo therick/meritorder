@@ -175,6 +175,18 @@ class MockBackend(Backend):
             if speech.dialect(self) == "mistral":
                 return UpstreamResponse(200, {"content-type": "application/json"}, body={"audio_data": base64.b64encode(audio).decode()})
             return UpstreamResponse(200, {"content-type": speech.MEDIA_TYPES.get(body.get("response_format") or "mp3", "audio/mpeg")}, raw=audio)
+        if path in ("images/generations", "images/edits"):  # one tiny PNG per image, with GPT Image's usage
+            import base64
+
+            png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + str(body.get("prompt") or "").encode()[:64]).decode()
+            n = int(body.get("n") or 1)
+            images_in = len(body.get("images") or body.get("input_references") or [])
+            usage = {"input_tokens": 20 + 500 * images_in, "input_tokens_details": {"text_tokens": 20, "image_tokens": 500 * images_in},
+                     "output_tokens": 1056 * n, "total_tokens": 20 + 500 * images_in + 1056 * n}
+            if "openrouter.ai" in (self.cfg.base_url or ""):
+                usage = {"prompt_tokens": 20, "completion_tokens": 4000 * n, "total_tokens": 20 + 4000 * n, "cost": 0.008 * n}
+            return UpstreamResponse(200, {"content-type": "application/json"},
+                                    body={"created": 1, "data": [{"b64_json": png} for _ in range(n)], "usage": usage})
         raise BackendError(404, f"{self.name}: the mock has no {path}")
 
     def _refusal(self, body: dict, stream: bool, prompt: int) -> UpstreamResponse:

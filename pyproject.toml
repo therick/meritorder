@@ -76,7 +76,7 @@ artifacts = ["src/meritorder/ui_dist/**"]
 [tool.uv]
 # Supply-chain policy: never resolve a release published in the last few days.
 # Bump this date deliberately (Renovate will do it with a waiting period).
-exclude-newer = "2026-11-02T00:00:00Z"
+exclude-newer = "2026-11-23T00:00:00Z"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -122,6 +122,13 @@
       "per_annotated_page": 0.005,
       "source": "litellm"
     },
+    "gemini:gemini-3.1-flash-image": {
+      "input": 0.5,
+      "output": 3.0,
+      "per_image": 0.045,
+      "image_output": 60.0,
+      "source": "litellm"
+    },
     "gemini:gemini-3.5-flash-lite": {
       "input": 0.3,
       "output": 2.5,
@@ -166,6 +173,13 @@
     "gemini:gemini-embedding-2": {
       "input": 0.2,
       "output": 0.0,
+      "source": "litellm"
+    },
+    "gemini:gemini-nano-banana-2.1": {
+      "input": 1.5,
+      "output": 7.5,
+      "per_image": 0.0336,
+      "image_output": 30.0,
       "source": "litellm"
     },
     "mistral:ministral-14b-2512": {
@@ -306,6 +320,22 @@
       ],
       "source": "litellm"
     },
+    "openai:gpt-image-2.6-flare": {
+      "input": 5.0,
+      "output": 0.0,
+      "cache_read": 1.25,
+      "image_input": 8.0,
+      "image_output": 30.0,
+      "source": "litellm"
+    },
+    "openai:gpt-image-2.6-sunburst": {
+      "input": 5.0,
+      "output": 0.0,
+      "cache_read": 1.25,
+      "image_input": 8.0,
+      "image_output": 30.0,
+      "source": "litellm"
+    },
     "openai:gpt-transcribe": {
       "input": 0.0,
       "output": 0.0,
@@ -375,6 +405,24 @@
       "output": 0.0,
       "source": "openrouter"
     },
+    "openrouter:black-forest-labs/flux-3-1-image": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_image": 0.14,
+      "source": "openrouter"
+    },
+    "openrouter:black-forest-labs/flux-3-image-klein": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_image": 0.036,
+      "source": "openrouter"
+    },
+    "openrouter:bytedance-seed/seedream-5-5": {
+      "input": 0.0,
+      "output": 0.0,
+      "per_image": 0.035,
+      "source": "openrouter"
+    },
     "openrouter:cohere/embed-5-fast": {
       "input": 0.08,
       "output": 0.0,
@@ -396,6 +444,12 @@
       "input": 0.15,
       "output": 0.6,
       "cache_read": 0.003,
+      "source": "openrouter"
+    },
+    "openrouter:google/gemini-3.1-flash-image": {
+      "input": 0.5,
+      "output": 3.0,
+      "image_output": 60.0,
       "source": "openrouter"
     },
     "openrouter:google/gemini-3.5-flash-lite": {
@@ -424,6 +478,12 @@
       "output": 10.0,
       "cache_read": 0.1,
       "cache_write": 0.1875,
+      "source": "openrouter"
+    },
+    "openrouter:google/gemini-nano-banana-2.1": {
+      "input": 1.5,
+      "output": 7.5,
+      "image_output": 30.0,
       "source": "openrouter"
     },
     "openrouter:google/gemma-4-31b-it": {
@@ -632,6 +692,14 @@
       "cache_read": 0.03,
       "source": "openrouter"
     },
+    "vertex-gemini-native:gemini-3.1-flash-image": {
+      "input": 0.5,
+      "output": 3.0,
+      "cache_read": 0.05,
+      "per_image": 0.0672,
+      "image_output": 60.0,
+      "source": "litellm"
+    },
     "vertex-gemini-native:gemini-3.5-flash-lite": {
       "input": 0.3,
       "output": 2.5,
@@ -666,6 +734,14 @@
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,
+      "source": "litellm"
+    },
+    "vertex-gemini-native:gemini-nano-banana-2.1": {
+      "input": 1.5,
+      "output": 7.5,
+      "cache_read": 0.15,
+      "per_image": 0.0336,
+      "image_output": 30.0,
       "source": "litellm"
     },
     "vertex-gemini:google/gemini-3.5-flash-lite": {
