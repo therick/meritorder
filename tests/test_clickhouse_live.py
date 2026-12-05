@@ -84,6 +84,7 @@ def seeded_rows(n: int = 600, seed: int = 47) -> list[dict]:
             "ttft_ms": rnd.choice([rnd.randint(50, 9000), None]),
             **({"service_tier": "batch", "batch_id": f"batch_{i % 2}"} if i % 3 == 0 else {}),  # batch rows too
             **({"client_format": "ocr", "pages": rnd.randint(1, 300)} if i % 7 == 0 else {}),  # OCR rows, with pages
+            **({"client_format": "transcription", "units": rnd.random() * 3600} if i % 7 == 3 else {}),  # media rows, with units
             **{f: rnd.random() * rnd.choice([0.001, 0.1, 3.0])
                for f in ("actual_cost", "served_api_cost", "baseline_cost", "list_cost", *SAVINGS_FIELDS)},  # every cause
         }))
