@@ -243,6 +243,34 @@ class HTTPBackend(Backend):
             raise BackendError(502, f"{self.name}: upstream returned a malformed JSON body", retryable=True)
         return UpstreamResponse(resp.status_code, headers_out, raw=raw)
 
+    async def get_media(self, url: str) -> UpstreamResponse:
+        """A GET with this backend's credentials, for a provider's long-running operation (Azure Document Intelligence
+        answers an analysis with a URL to poll). Only a URL under this backend's own host is fetched."""
+        from urllib.parse import urlsplit
+
+        if urlsplit(url).netloc != urlsplit(self.cfg.base_url).netloc:
+            raise BackendError(502, f"{self.name}: the provider pointed at another host to poll ({urlsplit(url).netloc})")
+        try:
+            hdrs = await self.auth.apply("GET", url, dict(self.cfg.extra_headers), b"")
+            resp = await self.client.send(self.client.build_request("GET", url, headers=hdrs), stream=True)
+            try:
+                raw = await read_capped(resp, self.name)
+            finally:
+                await resp.aclose()
+        except (httpx.TimeoutException, asyncio.TimeoutError):
+            raise BackendError(504, f"{self.name}: request timed out", retryable=True)
+        except httpx.HTTPError as e:
+            raise BackendError(502, f"{self.name}: {type(e).__name__}: {e}", retryable=True)
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            parsed = None
+        if resp.status_code >= 400:
+            raise BackendError(resp.status_code, f"{self.name}: {_error_message(parsed if isinstance(parsed, dict) else None, raw)}",
+                               retryable=resp.status_code in RETRYABLE_STATUS, retry_after=retry_after(resp.headers))
+        return UpstreamResponse(resp.status_code, {k.lower(): v for k, v in resp.headers.items()},
+                                body=parsed if isinstance(parsed, dict) else None)
+
     async def _collect(self, resp: UpstreamResponse) -> UpstreamResponse:
         """Read a whole stream and return it as the single response a non-streaming request gets."""
         from ..failover import error_in  # noqa: PLC0415 (failover imports the backend package)
@@ -320,11 +348,31 @@ class AnthropicBackend(HTTPBackend):
         return resp.body
 
 
+def files_as_image_urls(body: dict) -> dict:
+    """Chat Completions' ``file`` parts holding a data URL (a PDF) as ``image_url`` parts: Vertex AI's OpenAI-compatible
+    endpoint refuses the ``file`` type ("Unrecognized 'type' field ... found: 'file'", 5 Dec 2026) and reads a PDF given
+    as a data URL in ``image_url``."""
+    changed = False
+    messages = []
+    for m in body.get("messages") or []:
+        content = m.get("content") if isinstance(m, dict) else None
+        if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "file" for p in content):
+            parts = []
+            for p in content:
+                data = ((p.get("file") or {}).get("file_data") or "") if isinstance(p, dict) and p.get("type") == "file" else ""
+                parts.append({"type": "image_url", "image_url": {"url": data}} if data.startswith("data:") else p)
+            m, changed = {**m, "content": parts}, True
+        messages.append(m)
+    return {**body, "messages": messages} if changed else body
+
+
 class OpenAIBackend(HTTPBackend):
     """OpenAI-compatible Chat Completions: OpenAI, Azure, OpenRouter, vLLM, SGLang, and most others."""
 
     async def send(self, body, stream, headers, base_url=None, session_tag=None):
         body = dict(body)
+        if "aiplatform.googleapis.com" in (base_url or self.cfg.base_url or ""):
+            body = files_as_image_urls(body)
         # Provider APIs only: a self-hosted server has no idle-connection limit to worry about.
         limit = body.get("max_tokens") or body.get("max_completion_tokens") or body.get(self.cfg.max_tokens_field)
         long = not stream and self.kind == "api" and runs_long(limit)

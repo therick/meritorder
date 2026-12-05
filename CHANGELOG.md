@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Every endpoint is provider-neutral (decision 88; docs/01-architecture.md#provider-neutral-by-design). Each kind's
+  standard options are declared per provider and per model (`capabilities.py`, a model's `features`); a request asking
+  for one a model can't honor goes to a route that can, or is refused naming the option and the models that can, never
+  served without it. `/v1/capabilities` lists every kind's standard options and each model's features (also `/v1/routes`,
+  the Models page, the config editor). `provider_options` passes a provider's own options through on every media
+  endpoint, tagged on the ledger. The shipped OpenAI transcription models declare what OpenAI's API takes from each.
+- A PDF in a chat request routed to Gemini on Vertex AI's OpenAI-compatible endpoint is sent as an `image_url` data
+  URL, which that endpoint reads; it refused the `file` part the gateway sent before.
+- OCR on any provider: Azure Document Intelligence (`azure-read`, `azure-layout`, on the Foundry key; off until
+  `MERITORDER_AZURE_DOCINTEL=true`) and any chat model that reads images and PDFs (`gemini-ocr`, `claude-ocr`, or an OCR
+  model on your own vLLM), beside Mistral. One reply for all: `bbox` (0 to 1) beside the pixel coordinates on every
+  block, word and image, and `include_words` for every word with its box and confidence. Response headers name the
+  provider and what the reply contains. `meritorder ocr --words --provider-option KEY=VALUE`.
 - A chat request carrying images, PDFs, audio or video goes, under `auto` and tiers, only to models that read them:
   the others are ruled out as a too-small window is, and with none at the level the best that does is taken. What each
   model reads (`inputs`) comes from OpenRouter's and LiteLLM's lists, or the config; `/v1/models`, `/v1/routes`, the

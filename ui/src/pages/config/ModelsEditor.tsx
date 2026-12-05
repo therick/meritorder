@@ -94,6 +94,9 @@ function ModelForm({ model, backends, onChange }: { model: Doc; backends: string
             data={["text", "image", "pdf", "audio", "video"]} value={model.inputs ?? []} onChange={(v) => set(["inputs"], v.length ? v : undefined)} clearable />
         </>
       )}
+      {(isOcr || media) && <TagsInput {...lbl("What it can do (standard options it honors)", H.features)}
+        description="Blank: what its provider's API offers. A request asking for an option it can't honor goes to a model that can, or is refused by name."
+        value={model.features ?? []} onChange={(v) => set(["features"], v.length ? v : undefined)} clearable />}
       {!isOcr && <Txt label="Hugging Face repository (open weights)" value={model.hf_id} onChange={(v) => set(["hf_id"], v)} placeholder="e.g. Qwen/Qwen3-Coder-Next" mono
         description="Needed to self-host it on GPUs, and to appear in the what-if calculator." help={H.hf_id} />}
       <Divider />

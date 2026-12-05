@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 
 from .media import Job, MediaError, Outcome
 
-FIELDS = {"model", "query", "documents", "top_n", "return_documents", "max_tokens_per_doc", "rank_fields"}
+FIELDS = {"model", "query", "documents", "top_n", "return_documents", "max_tokens_per_doc", "rank_fields", "provider_options"}
 MAX_DOCUMENTS = 1000  # Cohere's own limit
 DOCUMENTS_PER_SEARCH = 100  # Cohere bills a search for each 100 documents
 CHARS_PER_TOKEN = 3  # the fewest characters a token holds, near enough: the worst case
@@ -118,7 +118,10 @@ async def build(gw, request, headers: dict, team) -> Job:
     if not isinstance(body, dict):
         raise MediaError(400, "request body must be a JSON object")
     texts = check(body)
-    tags: dict = {}
+    from .media import take_provider_options
+
+    extra = take_provider_options(body)
+    tags: dict = {"provider_options": "1"} if extra else {}
     if team.screening.secrets != "off":  # a key in a document isn't sent on either
         redacted, tags = gw.redact_secrets({"input": [body["query"], *texts]}, team)
         body["query"], texts = redacted["input"][0], list(redacted["input"][1:])
@@ -131,7 +134,7 @@ async def build(gw, request, headers: dict, team) -> Job:
 
     async def send(backend, route):
         path, req = upstream(body, texts, route.model, dialect(backend))
-        return await backend.post_media(path, req)
+        return await backend.post_media(path, {**req, **extra})
 
     def settle(backend, route, answer) -> Outcome:
         if not isinstance(answer.body, dict):
@@ -147,6 +150,9 @@ async def build(gw, request, headers: dict, team) -> Job:
             return math.ceil(len(texts) / DOCUMENTS_PER_SEARCH) * p.per_query + tokens_bound * p.input / 1e6
         return tokens_bound * p.input / 1e6
 
-    return Job(kind="rerank", requested=requested, serves=serves, send=send, settle=settle, worst=worst,
-               cache_body={**{k: v for k, v in body.items() if k != "model"}, "documents": texts}, replay=lambda c: JSONResponse(c),
+    from .capabilities import asked
+
+    return Job(kind="rerank", requested=requested, serves=serves, send=send, settle=settle, worst=worst, asks=asked("rerank", body),
+               cache_body={**{k: v for k, v in body.items() if k != "model"}, "documents": texts, "provider_options": extra},
+               replay=lambda c: JSONResponse(c),
                tags=tags, on_model=lambda m: served.update(name=m.name))

@@ -120,6 +120,26 @@ through these steps.
   A vLLM/SGLang server you already run can be added without SkyPilot (`provisioner: static`), and a Kubernetes
   cluster with GPUs can run vLLM through KServe or llm-d (`provisioner: kubernetes`).
 
+## Provider-neutral by design
+
+Merit Order is a proxy and a framework, not a gateway to one provider's model. Each thing it serves (chat, embeddings,
+OCR, speech to text, text to speech, images, rerank) has one standard contract, and every provider behind it is an
+adapter to that contract ([decision 88](09-decisions.md#88-every-endpoint-is-provider-neutral-one-contract-declared-capabilities)):
+
+- **One request and one reply per endpoint, whichever provider serves it.** The wire format is the one most clients
+  already send (OpenAI's for chat, audio and images, Mistral's for OCR, Cohere's for rerank), so SDKs work unchanged;
+  its options are the gateway's standard options, with a meaning that doesn't depend on who answers. A provider that
+  names or shapes them differently is translated at the backend, in both directions.
+- **Each model declares which standard options it honors** (`capabilities.py`: its provider API's, or the model's own
+  `features`). `/v1/capabilities` lists every kind's standard options and each model's features; `/v1/routes` and the
+  Models page show them too.
+- **An option is never dropped silently.** A request asking for one a model can't honor skips that model's routes; if
+  no route can, it's refused with a 400 naming the option, the provider that can't, and the models that can.
+- **A provider's own extras are explicit.** Options outside the standard go in `provider_options`, passed to the
+  provider as they are and tagged on the ledger, so a request that depends on one provider says so.
+- **More than one provider, always.** Every kind ships with at least two, and with a generic route where one exists
+  (any chat model that reads images can do OCR; any OpenAI-shaped server can transcribe, speak or draw).
+
 ## Backend adapters: pass-through first
 
 Merit Order has its own adapter layer instead of depending on LiteLLM (see

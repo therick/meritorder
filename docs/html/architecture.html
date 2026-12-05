@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 01</div>
   <h1>Architecture</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#the-processes">The processes</a></li><li><a href="#inside-the-gateway">Inside the gateway</a></li><li><a href="#what-each-box-owns">What each box owns</a></li><li><a href="#why-its-split-this-way">Why it&#x27;s split this way</a></li><li><a href="#backend-adapters-pass-through-first">Backend adapters: pass-through first</a></li><li><a href="#building-blocks">Building blocks</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#the-processes">The processes</a></li><li><a href="#inside-the-gateway">Inside the gateway</a></li><li><a href="#what-each-box-owns">What each box owns</a></li><li><a href="#why-its-split-this-way">Why it&#x27;s split this way</a></li><li><a href="#provider-neutral-by-design">Provider-neutral by design</a></li><li><a href="#backend-adapters-pass-through-first">Backend adapters: pass-through first</a></li><li><a href="#building-blocks">Building blocks</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -354,6 +354,25 @@ through these steps.</p>
 <li><strong>GPU pool is optional.</strong> With no GPUs configured, the system is a cost-aware API gateway, and still useful.
   A vLLM/SGLang server you already run can be added without SkyPilot (<code>provisioner: static</code>), and a Kubernetes
   cluster with GPUs can run vLLM through KServe or llm-d (<code>provisioner: kubernetes</code>).</li>
+</ul>
+<h2 id="provider-neutral-by-design">Provider-neutral by design</h2>
+<p>Merit Order is a proxy and a framework, not a gateway to one provider's model. Each thing it serves (chat, embeddings,
+OCR, speech to text, text to speech, images, rerank) has one standard contract, and every provider behind it is an
+adapter to that contract (<a href="decisions.html#88-every-endpoint-is-provider-neutral-one-contract-declared-capabilities">decision 88</a>):</p>
+<ul>
+<li><strong>One request and one reply per endpoint, whichever provider serves it.</strong> The wire format is the one most clients
+  already send (OpenAI's for chat, audio and images, Mistral's for OCR, Cohere's for rerank), so SDKs work unchanged;
+  its options are the gateway's standard options, with a meaning that doesn't depend on who answers. A provider that
+  names or shapes them differently is translated at the backend, in both directions.</li>
+<li><strong>Each model declares which standard options it honors</strong> (<code>capabilities.py</code>: its provider API's, or the model's own
+  <code>features</code>). <code>/v1/capabilities</code> lists every kind's standard options and each model's features; <code>/v1/routes</code> and the
+  Models page show them too.</li>
+<li><strong>An option is never dropped silently.</strong> A request asking for one a model can't honor skips that model's routes; if
+  no route can, it's refused with a 400 naming the option, the provider that can't, and the models that can.</li>
+<li><strong>A provider's own extras are explicit.</strong> Options outside the standard go in <code>provider_options</code>, passed to the
+  provider as they are and tagged on the ledger, so a request that depends on one provider says so.</li>
+<li><strong>More than one provider, always.</strong> Every kind ships with at least two, and with a generic route where one exists
+  (any chat model that reads images can do OCR; any OpenAI-shaped server can transcribe, speak or draw).</li>
 </ul>
 <h2 id="backend-adapters-pass-through-first">Backend adapters: pass-through first</h2>
 <p>Merit Order has its own adapter layer instead of depending on LiteLLM (see

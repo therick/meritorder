@@ -46,6 +46,7 @@ class Outcome:
     output_tokens: int = 0
     cacheable: Any = None  # what the response cache keeps to answer the same request again (JSON), or None
     headers: dict[str, str] = field(default_factory=dict)
+    ledger: dict[str, Any] = field(default_factory=dict)  # more ledger fields for this kind (OCR's pages)
 
 
 @dataclass
@@ -62,6 +63,23 @@ class Job:
     why_worst_unknown: str = ""  # said when the per-request limit refuses for want of a bound
     # Called with the model once it's known (its kind's tier resolved): fields the request left out, from its `defaults`.
     on_model: Callable[[Any], None] | None = None
+    # (model, backend, route) -> why this route can't take the request as asked (an option its provider doesn't have),
+    # or None. Such a route is skipped; when every route is, the request is refused with the reasons, not served less.
+    route_ok: Callable[[Any, Any, Any], str | None] | None = None
+    # The standard options this request asks for that not every model can honor (capabilities.asked): routes that can't
+    # are skipped (capabilities.why_not), unless route_ok decides instead.
+    asks: set[str] = field(default_factory=set)
+
+
+def take_provider_options(body: dict) -> dict:
+    """A request's ``provider_options`` (decision 88): the provider's own options beyond the standard ones, taken out of
+    the request to be merged into what's sent, as they are. A request using them is tagged ``provider_options``."""
+    opts = body.pop("provider_options", None)
+    if opts is None:
+        return {}
+    if not isinstance(opts, dict):
+        raise MediaError(400, "'provider_options' must be an object: the provider's own options, sent to it as they are")
+    return opts
 
 
 def tier_or_model(gw, kind: str, requested: str | None):
@@ -74,7 +92,7 @@ def tier_or_model(gw, kind: str, requested: str | None):
 async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
     """One media request, from the caller's key to the ledger. ``build(gw, request, headers, team)`` reads and checks the
     request and returns its Job (or raises MediaError, or GatewayError from the gateway's own checks)."""
-    from . import alerts, datapolicy
+    from . import alerts, capabilities, datapolicy
     from .auth import AuthError
     from .backends import BackendError
     from .config import needs_price, other_version, unpriced_message
@@ -96,7 +114,7 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
     except GatewayError as e:
         return gw.reject("openai", e.status, e.message, e.kind, e.headers)
     model = tier_or_model(gw, job.kind, job.requested)
-    noun = job.kind if job.kind != "image" else "image generation"
+    noun = {"image": "image generation", "ocr": "OCR"}.get(job.kind, job.kind)
     try:
         if model is None:
             raise GatewayError(404, f"{noun} model '{job.requested}' is not configured", "not_found_error")
@@ -111,6 +129,15 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
     now = time.time()
     usable = [r for r in model.routes if r.backend in gw.backends and job.serves(gw.backends[r.backend])
               and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
+    route_ok = job.route_ok or (lambda m, b, r: capabilities.why_not(job.kind, m, b, r, job.asks)) if (job.route_ok or job.asks) else None
+    if route_ok is not None:
+        why_not = {r.backend: no for r in usable if (no := route_ok(model, gw.backends[r.backend], r))}
+        usable = [r for r in usable if r.backend not in why_not]
+        if why_not and not usable:
+            reasons = "; ".join(f"{b}: {no}" for b, no in why_not.items())
+            others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name] if job.asks else []
+            hint = f". Models that can: {', '.join(others)}" if others else ""
+            return gw.reject("openai", 400, f"'{model.name}' can't take this request as asked ({reasons}){hint}", "invalid_request_error")
     if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
         why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
         usable = [r for r in usable if r.backend not in why]
@@ -128,7 +155,8 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
             if not known:
                 return gw.reject("openai", 400, f"this request's cost can't be bounded before it's sent ({job.why_worst_unknown}), and "
                                                 f"there's a ${max_usd:,.2f} per-request limit", "invalid_request_error")
-            return gw.reject("openai", 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit",
+            hint = f"; {job.why_worst_unknown}" if job.why_worst_unknown else ""
+            return gw.reject("openai", 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit{hint}",
                              "invalid_request_error")
         usable = within
     routes = sorted(usable, key=lambda r: (not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
@@ -194,7 +222,7 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
         cost = done.cost
         r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, units=float(done.units),
                 input_tokens=done.input_tokens, output_tokens=done.output_tokens, actual_cost=cost, served_api_cost=cost,
-                baseline_cost=cost, list_cost=cost, latency_ms=int((time.monotonic() - t0) * 1000))
+                baseline_cost=cost, list_cost=cost, latency_ms=int((time.monotonic() - t0) * 1000), **done.ledger)
         gw.observe(r, spend_keys=gw.spend_keys(principal))
         gw.spawn(gw.store.record(r))
         if rc_key and done.cacheable is not None and len(json.dumps(done.cacheable)) <= CACHE_MAX_BYTES:

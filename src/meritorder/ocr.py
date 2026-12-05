@@ -29,10 +29,11 @@ MAX_PAGES = 1000  # Mistral's limit for one request: the worst case for a docume
 # The fields of Mistral's OCRRequest; anything else is refused, so a typo isn't silently ignored.
 FIELDS = {"model", "id", "document", "pages", "include_image_base64", "image_limit", "image_min_size", "bbox_annotation_format",
           "document_annotation_format", "document_annotation_prompt", "table_format", "extract_header", "extract_footer",
-          "include_blocks", "confidence_scores_granularity"}
-_BOOLS = ("include_image_base64", "extract_header", "extract_footer", "include_blocks")
+          "include_blocks", "confidence_scores_granularity",
+          "include_words", "provider_options"}  # the gateway's own (decision 88): word boxes, and a provider's options as they are
+_BOOLS = ("include_image_base64", "extract_header", "extract_footer", "include_blocks", "include_words")
 _INTS = ("image_limit", "image_min_size")
-_JSON = ("bbox_annotation_format", "document_annotation_format")
+_JSON = ("bbox_annotation_format", "document_annotation_format", "provider_options")
 _DATA_URI = re.compile(r"^data:([\w.+-]+/[\w.+-]+)?(?:;[\w-]+=[^;,]*)*;base64,", re.I)
 # What the bytes of an uploaded file say it is, when the upload doesn't.
 _MAGIC = ((b"%PDF", "application/pdf"), (b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"),
@@ -143,6 +144,8 @@ def validate(body: dict) -> None:
     for name in _BOOLS:
         if name in body and not isinstance(body[name], bool):
             raise OcrError(400, f"'{name}' must be true or false")
+    if body.get("provider_options") is not None and not isinstance(body["provider_options"], dict):
+        raise OcrError(400, "'provider_options' must be an object: the provider's own options, sent to it as they are")
     page_list(body)  # a malformed `pages` is refused here, not by the provider
 
 
@@ -267,6 +270,14 @@ def finish(resp: dict, model: str) -> dict:
 
 INLINE_ONLY = ("/providers/mistral/azure",)  # Mistral's models in Microsoft Foundry read a document only from a data URI
 CACHE_MAX_BYTES = 4 * 1024 * 1024  # a reply bigger than this (page images, say) isn't kept in the response cache
+# A vision chat model reading a page: about this many tokens in (the page as an image) and out (its text), at most.
+VISION_TOKENS_IN = 3000
+VISION_TOKENS_OUT = 2500
+# The request option each feature answers, for saying which one a model can't do.
+OPTION_OF = {"pages": "pages", "urls": "a document at a URL (send the file itself)", "blocks": "include_blocks", "words": "include_words",
+             "confidence": "confidence_scores_granularity", "word_confidence": "confidence_scores_granularity=word",
+             "tables": "table_format", "header_footer": "extract_header/extract_footer", "images": "include_image_base64",
+             "annotations": "annotations"}
 
 
 def takes_urls(backend_cfg) -> bool:
@@ -276,154 +287,102 @@ def takes_urls(backend_cfg) -> bool:
 
 
 def serves_ocr(backend) -> bool:
-    """A backend the gateway can send Mistral's OCR API to: an API (or a mock) taking OpenAI-format requests through its
-    own API (not Gemini's, nor the Responses API)."""
-    return (hasattr(backend, "ocr") and backend.format == "openai" and backend.kind in ("api", "mock")
-            and backend.cfg.api == "chat")
+    """A backend that can read a document: Mistral's OCR API, Azure Document Intelligence, or a chat model."""
+    from .ocr_providers import dialect
+
+    if backend.kind not in ("api", "mock", "self_hosted"):
+        return False
+    d = dialect(backend)
+    if d == "mistral":
+        return True
+    if d.startswith("azure-di"):
+        return hasattr(backend, "post_media") and hasattr(backend, "get_media")
+    return hasattr(backend, "send") and backend.format in ("openai", "anthropic")
 
 
-async def serve(gw, request):
-    """``POST /v1/ocr``: an OCR model's routes, the cheapest healthy one first, with fallback, as for embeddings: a request
-    names a model (or the ``ocr`` tier, the cheapest), and only backends serving that same model are tried."""
-    import time
-    import uuid
-    from datetime import UTC, datetime
+def model_features(model, backends: dict) -> list[str]:
+    """What an OCR model can do on any of its live routes, for /v1/capabilities and /v1/routes."""
+    from .capabilities import model_features as features
 
+    return features("ocr", model, {n: b for n, b in backends.items() if serves_ocr(b)})
+
+
+async def build(gw, request, headers: dict, team):
+    """``POST /v1/ocr`` as a media Job (media.py): the routes that can do what's asked, the most it can cost, and the
+    reply in the one OCR shape, from whichever provider reads it (ocr_providers.py, decision 88)."""
     from fastapi.responses import JSONResponse, Response
 
-    from . import alerts, datapolicy
-    from .auth import AuthError
-    from .backends import BackendError
-    from .config import needs_price, other_version, unpriced_message
-    from .failover import check_body
-    from .proxy import NEXT_BACKEND_ON, GatewayError, error_response, kind_for_status, request_tags
-    from .response_cache import cache_key, wanted
-    from .store import SAVINGS_FIELDS
+    from . import ocr_providers
+    from .media import Job, MediaError, Outcome
 
-    t0 = time.monotonic()
-    headers = {k.lower(): v for k, v in request.headers.items()}
-    try:
-        principal = await gw.authn.authenticate(headers)
-    except AuthError as e:
-        return gw.reject("openai", e.status, e.message, "authentication_error")
     try:
         body = await read_request(request)
         validate(body)
     except OcrError as e:
-        return gw.reject("openai", e.status, e.message, e.kind)
+        raise MediaError(e.status, e.message, e.kind)
     as_text = "text/markdown" in (headers.get("accept") or "") or "text/plain" in (headers.get("accept") or "")
-    team = gw.cfg.team(principal.team)
     requested = str(body.get("model") or "ocr")
-    model = gw.cfg.model(requested)
     annotate = annotated(body)
-    try:
-        if model is None or model.kind != "ocr":
-            raise GatewayError(404, f"OCR model '{requested}' is not configured" + ("" if body.get("model") else
-                                    " (no OCR model has a price yet: see the console's Models page)"), "not_found_error")
-        if not team.allows_model(model.name):
-            raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
-        estimate = pages_to_read(body)
-        await gw.admit(principal, team, 0)
-    except OcrError as e:
-        return gw.reject("openai", e.status, e.message, e.kind)
-    except GatewayError as e:
-        return gw.reject("openai", e.status, e.message, e.kind, e.headers)
+    estimate = pages_to_read(body)
+    want = ocr_providers.asked(body) | (set() if inline(body) else {"urls"})
+    held: dict = {}
 
-    now = time.time()
-    usable = [r for r in model.routes if r.backend in gw.backends and serves_ocr(gw.backends[r.backend])
-              and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
-    if not inline(body):
-        local = [r for r in usable if not takes_urls(gw.backends[r.backend].cfg)]
-        usable = [r for r in usable if r not in local]
-        if local and not usable:
-            return gw.reject("openai", 400, f"{', '.join(r.backend for r in local)} read a document only from the request itself: send "
-                                            "the file (a base64 data URI, or a multipart upload) rather than a URL", "invalid_request_error")
-    if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
-        why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
-        usable = [r for r in usable if r.backend not in why]
-        if why and not usable:
-            return gw.reject("openai", 403, datapolicy.refusal(policy, why), "permission_error")
-    unpriced = [r for r in usable if needs_price(r, gw.backends[r.backend].kind)]
-    usable = [r for r in usable if r not in unpriced]
-    if unpriced and not usable:
-        return gw.reject("openai", 503, unpriced_message(model.name, unpriced), "overloaded_error")
-    # The per-request limit, on the worst case: a document whose pages can't be counted may have the provider's most.
-    if (max_usd := gw.cfg.safeguards.max_request_usd) is not None and usable:
-        worst = estimate if estimate is not None else MAX_PAGES
+    def on_model(model) -> None:
+        held["prompt"] = (model.defaults or {}).get("prompt")
 
-        def cost_of(r) -> float:
-            return worst * r.cost_price().page(annotate)
+    def route_ok(model, backend, route) -> str | None:
+        can = ocr_providers.features(model, backend, route)
+        if "urls" in want and not takes_urls(backend.cfg):
+            can = can - {"urls"}
+        missing = sorted(want - can)
+        if missing == ["urls"]:
+            return "it can read a document only from the request itself: send the file (a base64 data URI, or a multipart upload)"
+        if missing:
+            return f"no {', '.join(OPTION_OF[f] for f in missing)} on {ocr_providers.dialect(backend, route)}"
+        return None
+    asks = want - {"urls"}  # for naming the models that can, in a refusal
 
-        within = [r for r in usable if cost_of(r) <= max_usd]
-        if not within:
-            cheapest = min(cost_of(r) for r in usable)
-            how = (f"{worst:,} pages" if estimate is not None else
-                   f"up to {MAX_PAGES:,} pages, since its pages can't be counted before it's read; name the 'pages' to read")
-            return gw.reject("openai", 400, f"this document could cost ${cheapest:,.2f} ({how}), above the ${max_usd:,.2f} per-request "
-                                            "limit", "invalid_request_error")
-        usable = within
-    routes = sorted(usable, key=lambda r: (not r.priced, r.cost_price().page(annotate)))
+    def worst(route) -> float:
+        p = route.cost_price()
+        pages = estimate if estimate is not None else MAX_PAGES
+        if p.per_page is not None:
+            return pages * p.page(annotate)
+        return pages * (VISION_TOKENS_IN * p.input + VISION_TOKENS_OUT * p.output) / 1e6
 
-    upgraded_from = requested if body.get("model") and other_version(model, requested) else None
-    out_headers = {"x-meritorder-model": model.name, **({"x-meritorder-upgraded-from": requested} if upgraded_from else {})}
-    tags = request_tags(headers, principal)
-    if annotate:
-        tags["ocr_annotated"] = "1"
-
-    def row(**kw) -> dict:
-        r = {f: 0 for f in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "actual_cost",
-                            "served_api_cost", "baseline_cost", "list_cost", *SAVINGS_FIELDS)}
-        r.update(id=uuid.uuid4(), ts=datetime.now(UTC), user_id=principal.user_id, team=principal.team, key_id=principal.key_id,
-                 session_id=None, tags=tags, client_format="ocr", requested_model=requested, floor=None, served_model=model.name,
-                 status=200, error=None, stream=False, upgraded=False, proxy_cache=False,
-                 latency_ms=int((time.monotonic() - t0) * 1000), ttft_ms=None)
-        r.update(kw)
-        return r
-
-    def reply(data: dict, extra: dict) -> Response:
-        hdrs = {**out_headers, **extra}
+    def reply(data: dict) -> Response:
         if as_text:
-            return Response(data.get("text") or "", media_type="text/markdown; charset=utf-8", headers=hdrs)
-        return JSONResponse(data, headers=hdrs)
+            return Response(data.get("text") or "", media_type="text/markdown; charset=utf-8")
+        return JSONResponse(data)
 
-    rc_key = None
-    if wanted(team.response_cache, headers):
-        rc_key = cache_key("ocr", {**body, "model": model.name}, principal.team, principal.user_id, team.response_cache)
-        if (hit := await gw.state.get_json(rc_key)):
-            saved = float(hit.get("cost") or 0) if "eval" not in tags else 0.0
-            r = row(backend="response-cache", backend_kind="cache", upstream_model=None, pages=0, baseline_cost=saved,
-                    savings_response_cache=saved)
-            gw.observe(r)
-            gw.spawn(gw.store.record(r))
-            return reply(hit["response"], {"x-meritorder-backend": "response-cache", "x-meritorder-request-id": str(r["id"]),
-                                           "x-meritorder-cost-usd": "0.000000", "x-meritorder-savings-usd": f"{saved:.6f}"})
+    async def send(backend, route):
+        return await ocr_providers.send(backend, route, body, held.get("prompt"))
 
-    last: BackendError | None = None
-    for route in routes[: gw.cfg.routing.max_attempts]:
-        backend = gw.backends[route.backend]
-        try:
-            resp = await backend.ocr({**body, "model": route.model})
-            check_body(resp, "openai", backend.name)
-        except BackendError as e:
-            last = e
-            if e.retryable or e.status in NEXT_BACKEND_ON:
-                gw.backend_failed(backend, route.model, e, model)
-                continue
-            break
-        if backend.record_success(route.model):
-            gw.spawn(alerts.recovered(gw.state, backend.name, None))
-            gw.spawn(alerts.recovered(gw.state, backend.name, route.model))
-        data = finish(resp.body or {}, model.name)
+    def settle(backend, route, answer) -> Outcome:
+        resp, usage = answer
+        data = finish(resp, held.get("model") or requested)
         pages = pages_processed(data, estimate)
-        cost = pages * route.cost_price().page(annotate)
-        r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, pages=pages, actual_cost=cost,
-                served_api_cost=cost, baseline_cost=cost, list_cost=cost, latency_ms=int((time.monotonic() - t0) * 1000))
-        gw.observe(r, spend_keys=gw.spend_keys(principal))
-        gw.spawn(gw.store.record(r))
-        if rc_key and len(json.dumps(data)) <= CACHE_MAX_BYTES:
-            gw.spawn(gw.state.set_json(rc_key, {"response": data, "cost": cost, "model": model.name}, team.response_cache.ttl_seconds))
-        return reply(data, {"x-meritorder-backend": backend.name, "x-meritorder-request-id": str(r["id"]),
-                            "x-meritorder-cost-usd": f"{cost:.8f}", "x-meritorder-pages": str(pages)})
-    if last is None:
-        return gw.reject("openai", 503, f"no healthy backend serves '{model.name}'", "overloaded_error")
-    return error_response("openai", last.status, last.message, kind_for_status(last.status))
+        p = route.cost_price()
+        tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+        cost = (tin * p.input + tout * p.output) / 1e6 if (tin or tout) and p.per_page is None else pages * p.page(annotate)
+        cacheable = data if len(str(data)) <= CACHE_MAX_BYTES else None
+        return Outcome(reply=reply(data), cost=cost, units=0.0, input_tokens=tin, output_tokens=tout, cacheable=cacheable,
+                       headers={"x-meritorder-pages": str(pages), "x-meritorder-ocr-provider": ocr_providers.dialect(backend, route),
+                                "x-meritorder-ocr-features": ",".join(sorted(want)) or "text"},
+                       ledger={"pages": pages})
+
+    def named(model) -> None:
+        on_model(model)
+        held["model"] = model.name
+
+    tags = {**({"ocr_annotated": "1"} if annotate else {}), **({"provider_options": "1"} if body.get("provider_options") else {})}
+    return Job(kind="ocr", requested=requested, serves=serves_ocr, send=send, settle=settle, worst=worst,
+               cache_body={k: v for k, v in body.items() if k != "model"}, replay=reply, tags=tags, on_model=named, route_ok=route_ok, asks=asks,
+               why_worst_unknown="" if estimate is not None else
+               f"up to {MAX_PAGES:,} pages, since its pages can't be counted before it's read; name the 'pages' to read")
+
+
+async def serve(gw, request):
+    """``POST /v1/ocr``."""
+    from . import media
+
+    return await media.serve(gw, request, build)
