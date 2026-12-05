@@ -245,7 +245,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                         if m.context_window and m.kind == "chat" and any(v > 0 for v in m.quality.values())), default=None)
         data = [{"id": cfg.routing.auto_model, "object": "model", "created": 0, "owned_by": "meritorder", "context_window": auto_ctx}]
         data += [{"id": m.name, "object": "model", "created": 0, "owned_by": "meritorder", "context_window": m.context_window,
-                  "quality": m.quality, "type": m.kind, "self_hostable": bool(m.hf_id)} for m in usable]
+                  "quality": m.quality, "type": m.kind, "self_hostable": bool(m.hf_id),
+                  **({"inputs": m.inputs} if m.inputs else {})} for m in usable]
         return {"object": "list", "data": data}
 
     @app.get("/v1/routes")
@@ -278,7 +279,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             return {"backend": r.backend, "model": r.model, **datapolicy.facts(b.cfg), **cost, "available": bool(b.available and b.healthy(now))}
 
         def model_row(m) -> dict:
-            return {"model": m.name, "kind": m.kind, "quality": m.quality, "routes": [x for r in m.routes if (x := route_row(r))]}
+            return {"model": m.name, "kind": m.kind, "quality": m.quality, **({"inputs": m.inputs} if m.inputs else {}),
+                    "routes": [x for r in m.routes if (x := route_row(r))]}
 
         out = {}
         for name, t in cfg.tiers.items():

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from .affinity import Replica, Warmth, share_on
 from .backends import Backend, describe
 from .cache_shaping import HOUR, needs_cache_marker
-from . import datapolicy
+from . import datapolicy, modalities
 from .classifier import Floor, classify, parse_floor
 from .config import PRIORITIES, UNPRICED, Config, ModelConfig, Price, Route, TeamConfig, current_version, needs_price
 from .learned import LearnedCall, LearnedRouter, features
@@ -88,6 +88,11 @@ def _needs(prompt_tokens: int, body: dict) -> str:
 
 def _windows(models: list[ModelConfig]) -> str:
     return ", ".join(f"{m.name} ({m.context_window:,})" for m in models)
+
+
+# Where a model of each kind other than chat is served, for a chat request that names one.
+ENDPOINTS = {"embedding": "/v1/embeddings", "ocr": "/v1/ocr", "transcription": "/v1/audio/transcriptions", "speech": "/v1/audio/speech",
+             "image": "/v1/images/generations", "rerank": "/v1/rerank"}
 
 
 class RoutingError(Exception):
@@ -907,7 +912,8 @@ class Router:
                                             f"{current_version(older)}; ask for that (routing.upgrade_versions is off)", "not_found_error")
                 raise RoutingError(404, f"model '{requested}' is not configured", "not_found_error")
             if model.kind != "chat":
-                raise RoutingError(400, f"'{model.name}' is an embedding model; use /v1/embeddings", "invalid_request_error")
+                raise RoutingError(400, f"'{model.name}' is a{'n' if model.kind[0] in 'aeiou' else ''} {model.kind} model; use "
+                                        f"{ENDPOINTS.get(model.kind, 'its own endpoint')}", "invalid_request_error")
             if not team.allows_model(model.name):
                 raise RoutingError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
             models = [model]
@@ -919,6 +925,27 @@ class Router:
         pause = 0.0 if batch else self.pauses.share(team.name)
         task = floor.task if floor else "general"
         cands: list[Candidate] = []
+        # Images, PDFs, audio or video in the conversation rule out the models known not to read them (decision 87);
+        # a model whose inputs aren't known isn't ruled out. With none at the level reading them, the best the team may
+        # use that does is taken, as when nothing meets the floor.
+        need = modalities.needs(body)
+        unable = [m for m in models if not modalities.reads(m, need)]
+        if unable and auto:
+            kinds = " and ".join(sorted(need))
+            if len(unable) < len(models):
+                models = [m for m in models if m not in unable]
+                reason += f"; ruled out {', '.join(m.name for m in unable[:4])}{' and others' if len(unable) > 4 else ''} (no {kinds} input)"
+            else:
+                allowed = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name) and modalities.reads(m, need)
+                           and any(r.backend in self.backends for r in m.routes)]
+                if allowed:
+                    best = max(m.q(floor.task if floor else 'general') for m in allowed)
+                    models = [m for m in allowed if m.q(floor.task if floor else 'general') == best]
+                    reason += f"; no model at {floor} reads {kinds}: using the best that does ({', '.join(m.name for m in models[:3])})"
+                else:
+                    reason += f"; no model the team may use is known to read {kinds}: sent anyway, the provider decides"
+        elif unable:
+            reason += f"; {unable[0].name} isn't known to read {' and '.join(sorted(need))}: sent anyway, the provider decides"
         # A long context never raises the level; it rules out the models whose window can't hold it, counted in each
         # model's own tokens (the estimate, calibrated by what its replies report).
         too_small = [m for m in models if not fits(m, n(m), reply_room(m, body))]

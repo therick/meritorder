@@ -41,7 +41,11 @@ def pi_provider(gateway: str, models: list[dict]) -> dict:
     for m in models:
         if m.get("type", "chat") != "chat":
             continue  # embedding models aren't chat models
-        entry: dict = {"id": m["id"], "name": f"{m['id']} (Merit Order)", "reasoning": True, "input": ["text", "image"]}
+        # pi sends images only to a model that says it takes them: one known to read only text says so (decision 87);
+        # auto, and a model not known either way, take them (auto routes a request with an image to a model that reads it).
+        reads_images = not m.get("inputs") or "image" in m["inputs"]
+        entry: dict = {"id": m["id"], "name": f"{m['id']} (Merit Order)", "reasoning": True,
+                       "input": ["text", "image"] if reads_images else ["text"]}
         if m.get("context_window"):
             entry["contextWindow"] = int(m["context_window"])
         entries.append(entry)
