@@ -2256,9 +2256,16 @@ provider bills tokens and reports them. The ledger records the amount in that un
 <td>character of text</td>
 <td><code>voxtral-tts</code>, <code>gemini-tts</code>, <code>gemini-tts-lite</code></td>
 </tr>
+<tr>
+<td><code>image</code></td>
+<td><code>POST /v1/images/generations</code>, <code>POST /v1/images/edits</code></td>
+<td>OpenAI's</td>
+<td>image</td>
+<td><code>gpt-image</code>, <code>gpt-image-flare</code>, <code>nano-banana</code>, <code>gemini-flash-image</code>, <code>flux</code>, <code>flux-klein</code>, <code>seedream</code></td>
+</tr>
 </tbody>
 </table></div>
-<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>, <code>speech_route</code>), and <code>/v1/routes</code> its tier with
+<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>, <code>speech_route</code>, <code>image_route</code>), and <code>/v1/routes</code> its tier with
 each route's prices (<code>price_per_unit</code>).</p>
 <h3 id="speech-to-text">Speech to text</h3>
 <pre><code class="language-bash">curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a                          # {&quot;text&quot;, &quot;usage&quot;}
@@ -2325,6 +2332,49 @@ before sending, so the per-request limit applies to the most it can cost: exact 
 token, three audio tokens a character; for one priced by the second, a tenth of a second a character. With secret
 scanning on for the team, a key in the text is replaced before it's sent, as in a chat request. The ledger counts the
 characters (<code>units</code>).</p>
+<h3 id="images">Images</h3>
+<pre><code class="language-bash">curl $GW/v1/images/generations -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
+  -d '{&quot;model&quot;: &quot;flux-klein&quot;, &quot;prompt&quot;: &quot;an orange lighthouse, flat illustration&quot;, &quot;size&quot;: &quot;1024x1024&quot;}'
+curl $GW/v1/images/edits -H &quot;authorization: Bearer $KEY&quot; -F model=gpt-image -F prompt=&quot;make it night&quot; -F &quot;image[]=@day.png&quot;
+</code></pre>
+<p>The requests are OpenAI's: a generation takes <code>prompt</code>, <code>n</code>, <code>size</code>, <code>quality</code>, <code>background</code>, <code>output_format</code>,
+<code>output_compression</code>, <code>moderation</code> and the rest of its fields (OpenRouter's <code>aspect_ratio</code>, <code>resolution</code> and <code>seed</code>
+too); an edit takes the same with <code>images: [{"image_url": ...}]</code> and <code>mask</code>, as JSON, or OpenAI's multipart upload
+(<code>image[]</code>, <code>mask</code>), sent on as JSON with the files as data URIs. A file id is refused (it belongs to one provider's
+account). The reply is OpenAI's: <code>data[].b64_json</code>, and <code>usage</code>. Streaming (<code>stream</code>, partial images) isn't supported yet.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Provider</th>
+<th>How it's sent</th>
+<th>Priced</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI (GPT Image 2.6 Sunburst and Flare), Azure OpenAI</td>
+<td>as it came</td>
+<td>by token: text and images in, the image out ($30 a million image tokens)</td>
+</tr>
+<tr>
+<td>OpenRouter (FLUX, Seedream, Gemini, GPT Image and others)</td>
+<td>its <code>/images/generations</code>, which speaks OpenAI's API; an edit as a generation with <code>input_references</code></td>
+<td>the cost it reports for each image</td>
+</tr>
+<tr>
+<td>Google (Nano Banana 2.1, Gemini 3.1 Flash Image), on the Gemini API or Vertex AI</td>
+<td><code>generateContent</code> with an image reply, one request per image; <code>size</code> as its aspect ratio and 1K, 2K or 4K</td>
+<td>by token: the image out, and its thinking at the text price</td>
+</tr>
+</tbody>
+</table></div>
+<p>Before sending, the most a request can cost is worked out from <code>n</code>, the size and the quality (GPT Image's tokens for a
+1024x1024 image: about 300 at low, 1,100 at medium, 4,200 at high, and twice high for the higher qualities and <code>auto</code>,
+scaled by area; Gemini's largest image and its thinking; an OpenRouter model's dearest variant), so the per-request limit
+applies. An OpenRouter image model's price is read from its endpoints list (<code>/images/models/&lt;id&gt;/endpoints</code>) when prices
+are refreshed. An option a provider doesn't take (a mask, <code>background</code>, JPEG on Gemini) is refused by name. With secret
+scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (<code>units</code>), and an edit is
+tagged <code>image_edit</code>.</p>
 <h2 id="when-a-model-refuses">When a model refuses</h2>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API

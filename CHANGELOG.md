@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Images: `POST /v1/images/generations` and `/v1/images/edits`, OpenAI's API (JSON or its multipart upload), on OpenAI
+  (GPT Image 2.6 Sunburst and Flare), Gemini (Nano Banana 2.1, 3.1 Flash Image, on the Gemini API or Vertex AI) and
+  OpenRouter (FLUX 3.1 and Klein, Seedream 5.5, and the rest of its image models). Priced by token, or by the cost
+  OpenRouter reports; OpenRouter image prices are read from its image endpoints list. The most a request can cost is
+  worked out from `n`, size and quality first. No model means the `image` tier (decision 86).
 - Text to speech: `POST /v1/audio/speech`, OpenAI's API, on Mistral (Voxtral TTS, per character) and Gemini (3.8 Flash
   and Flash Lite TTS on the Gemini API or Vertex AI, by token; WAV or PCM), and any OpenAI-shaped speech server. A
   model's `defaults` fill fields a request leaves out (Voxtral's voice). Secret scanning covers the text. No model means

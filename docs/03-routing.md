@@ -1523,8 +1523,9 @@ provider bills tokens and reports them. The ledger records the amount in that un
 |---|---|---|---|---|
 | `transcription` | `POST /v1/audio/transcriptions` | OpenAI's | second of audio | `gpt-transcribe`, `gpt-4o-transcribe-diarize`, `voxtral-small-transcribe`, `voxtral-mini-transcribe` |
 | `speech` | `POST /v1/audio/speech` | OpenAI's | character of text | `voxtral-tts`, `gemini-tts`, `gemini-tts-lite` |
+| `image` | `POST /v1/images/generations`, `POST /v1/images/edits` | OpenAI's | image | `gpt-image`, `gpt-image-flare`, `nano-banana`, `gemini-flash-image`, `flux`, `flux-klein`, `seedream` |
 
-`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`, `speech_route`), and `/v1/routes` its tier with
+`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`, `speech_route`, `image_route`), and `/v1/routes` its tier with
 each route's prices (`price_per_unit`).
 
 ### Speech to text
@@ -1578,6 +1579,34 @@ before sending, so the per-request limit applies to the most it can cost: exact 
 token, three audio tokens a character; for one priced by the second, a tenth of a second a character. With secret
 scanning on for the team, a key in the text is replaced before it's sent, as in a chat request. The ledger counts the
 characters (`units`).
+
+### Images
+
+```bash
+curl $GW/v1/images/generations -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -d '{"model": "flux-klein", "prompt": "an orange lighthouse, flat illustration", "size": "1024x1024"}'
+curl $GW/v1/images/edits -H "authorization: Bearer $KEY" -F model=gpt-image -F prompt="make it night" -F "image[]=@day.png"
+```
+
+The requests are OpenAI's: a generation takes `prompt`, `n`, `size`, `quality`, `background`, `output_format`,
+`output_compression`, `moderation` and the rest of its fields (OpenRouter's `aspect_ratio`, `resolution` and `seed`
+too); an edit takes the same with `images: [{"image_url": ...}]` and `mask`, as JSON, or OpenAI's multipart upload
+(`image[]`, `mask`), sent on as JSON with the files as data URIs. A file id is refused (it belongs to one provider's
+account). The reply is OpenAI's: `data[].b64_json`, and `usage`. Streaming (`stream`, partial images) isn't supported yet.
+
+| Provider | How it's sent | Priced |
+|---|---|---|
+| OpenAI (GPT Image 2.6 Sunburst and Flare), Azure OpenAI | as it came | by token: text and images in, the image out ($30 a million image tokens) |
+| OpenRouter (FLUX, Seedream, Gemini, GPT Image and others) | its `/images/generations`, which speaks OpenAI's API; an edit as a generation with `input_references` | the cost it reports for each image |
+| Google (Nano Banana 2.1, Gemini 3.1 Flash Image), on the Gemini API or Vertex AI | `generateContent` with an image reply, one request per image; `size` as its aspect ratio and 1K, 2K or 4K | by token: the image out, and its thinking at the text price |
+
+Before sending, the most a request can cost is worked out from `n`, the size and the quality (GPT Image's tokens for a
+1024x1024 image: about 300 at low, 1,100 at medium, 4,200 at high, and twice high for the higher qualities and `auto`,
+scaled by area; Gemini's largest image and its thinking; an OpenRouter model's dearest variant), so the per-request limit
+applies. An OpenRouter image model's price is read from its endpoints list (`/images/models/<id>/endpoints`) when prices
+are refreshed. An option a provider doesn't take (a mask, `background`, JPEG on Gemini) is refused by name. With secret
+scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (`units`), and an edit is
+tagged `image_edit`.
 
 ## When a model refuses
 
