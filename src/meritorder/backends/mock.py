@@ -187,6 +187,21 @@ class MockBackend(Backend):
                 usage = {"prompt_tokens": 20, "completion_tokens": 4000 * n, "total_tokens": 20 + 4000 * n, "cost": 0.008 * n}
             return UpstreamResponse(200, {"content-type": "application/json"},
                                     body={"created": 1, "data": [{"b64_json": png} for _ in range(n)], "usage": usage})
+        if path in ("rerank", "v2/rerank"):  # documents sharing more words with the query rank higher
+            words = set(str(body.get("query") or "").lower().split())
+            docs = [str(d) for d in body.get("documents") or []]
+            scored = sorted(((len(words & set(d.lower().split())) / (len(words) or 1), i) for i, d in enumerate(docs)), reverse=True)
+            top = body.get("top_n") or body.get("top_k") or len(docs)
+            rows = [{"index": i, "relevance_score": round(s, 4)} for s, i in scored[:top]]
+            tokens = sum(len(d.split()) for d in docs) + len(words) * len(docs)
+            out: dict = {"id": "rr-mock", "model": body.get("model")}
+            if "voyageai.com" in (self.cfg.base_url or ""):
+                out.update(data=rows, usage={"total_tokens": tokens})
+            else:
+                out.update(results=rows, usage={"total_tokens": tokens})
+                if "openrouter.ai" in (self.cfg.base_url or ""):
+                    out["usage"]["cost"] = tokens * 2e-08
+            return UpstreamResponse(200, {"content-type": "application/json"}, body=out)
         raise BackendError(404, f"{self.name}: the mock has no {path}")
 
     def _refusal(self, body: dict, stream: bool, prompt: int) -> UpstreamResponse:

@@ -521,7 +521,7 @@ Messages API endpoint (<code>bedrock-mantle</code>), not that one.</p>
 counts for the models the team can use.</p>
 <p>OCR (<code>/v1/ocr</code>, Mistral's OCR API or a multipart upload) is routed like embeddings and priced per page:
 <a href="routing.html#ocr">03, Routing</a>. So are the media endpoints, speech to text (<code>/v1/audio/transcriptions</code>), text to speech (<code>/v1/audio/speech</code>) and images (<code>/v1/images/generations</code>,
-<code>/v1/images/edits</code>), all OpenAI's API,
+<code>/v1/images/edits</code>), all OpenAI's API, and rerank (<code>/v1/rerank</code>, Cohere's),
 each priced in its own unit: <a href="routing.html#media-endpoints">03, Media endpoints</a>.</p>
 <p>Embedding models include two that run on your own CPUs for free: Model2Vec's <code>potion-base-32m</code> and <code>potion-base-8m</code> on
 <code>meritorder embedder</code> (the <code>local-embedder</code> backend; <a href="reporting.html#the-local-embedder">08, Reporting</a>).</p>

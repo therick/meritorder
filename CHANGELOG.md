@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rerank: `POST /v1/rerank` (and `/v2/rerank`), Cohere's API, which Jina, vLLM, OpenRouter and LiteLLM share. Cohere Rerank
+  5 Pro and Fast, Voyage Rerank 3 and Qwen3 Reranker through OpenRouter (prices from its rerank list, cost as reported),
+  and Cohere's, Voyage's and Jina's own APIs once their keys are set. Priced by token or per search. No model means the
+  `rerank` tier (decision 86).
 - Images: `POST /v1/images/generations` and `/v1/images/edits`, OpenAI's API (JSON or its multipart upload), on OpenAI
   (GPT Image 2.6 Sunburst and Flare), Gemini (Nano Banana 2.1, 3.1 Flash Image, on the Gemini API or Vertex AI) and
   OpenRouter (FLUX 3.1 and Klein, Seedream 5.5, and the rest of its image models). Priced by token, or by the cost

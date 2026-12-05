@@ -7,6 +7,21 @@
 # Prices come from LiteLLM's list (per second, character, image or search, and per token where the provider bills
 # tokens), refreshed with the rest.
 
+backends:
+  # Rerank providers' own APIs, off until their keys are set. OpenRouter serves Cohere's and Voyage's rerank models too.
+  cohere:
+    format: openai
+    base_url: https://api.cohere.com
+    auth: {type: api_key, value_env: COHERE_API_KEY}
+  voyage:                        # Voyage AI (MongoDB)
+    format: openai
+    base_url: https://api.voyageai.com/v1
+    auth: {type: api_key, value_env: VOYAGE_API_KEY}
+  jina:
+    format: openai
+    base_url: https://api.jina.ai/v1
+    auth: {type: api_key, value_env: JINA_API_KEY}
+
 models:
   # ---- speech to text: POST /v1/audio/transcriptions, priced by the second of audio heard (or by token)
   gpt-transcribe:                # OpenAI's newest transcription model
@@ -93,3 +108,29 @@ models:
     aliases: ["seedream-5.5", "seedream-5-5"]
     routes:
       - {backend: openrouter, model: bytedance-seed/seedream-5-5}
+
+  # ---- rerank: POST /v1/rerank (and /v2/rerank, Cohere's path), priced by token or per search
+  rerank-pro:                    # Cohere Rerank 5 Pro: the most accurate; 32K tokens a document
+    kind: rerank
+    aliases: ["cohere-rerank-5-pro", "rerank-v5.0-pro", "rerank-5-pro"]
+    routes:
+      - {backend: cohere, model: rerank-v5.0-pro}
+      - {backend: openrouter, model: cohere/rerank-5-pro}
+  rerank-fast:                   # Cohere Rerank 5 Fast: less than half the price
+    kind: rerank
+    aliases: ["cohere-rerank-5-fast", "rerank-v5.0-fast", "rerank-5-fast"]
+    routes:
+      - {backend: cohere, model: rerank-v5.0-fast}
+      - {backend: openrouter, model: cohere/rerank-5-fast}
+  voyage-rerank:                 # Voyage (MongoDB) Rerank 3
+    kind: rerank
+    aliases: ["rerank-3", "mongodb/rerank-3"]
+    routes:
+      - {backend: voyage, model: rerank-3}
+      - {backend: openrouter, model: mongodb/rerank-3}
+  qwen-reranker:                 # Qwen3 Reranker 8B: open weights (Apache 2.0), so it can run on your own GPUs too
+    kind: rerank
+    aliases: ["qwen3-reranker-8b"]
+    hf_id: Qwen/Qwen3-Reranker-8B
+    routes:
+      - {backend: openrouter, model: qwen/qwen3-reranker-8b}

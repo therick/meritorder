@@ -2263,9 +2263,17 @@ provider bills tokens and reports them. The ledger records the amount in that un
 <td>image</td>
 <td><code>gpt-image</code>, <code>gpt-image-flare</code>, <code>nano-banana</code>, <code>gemini-flash-image</code>, <code>flux</code>, <code>flux-klein</code>, <code>seedream</code></td>
 </tr>
+<tr>
+<td><code>rerank</code></td>
+<td><code>POST /v1/rerank</code>, <code>POST /v2/rerank</code></td>
+<td>Cohere's (Jina's, vLLM's, OpenRouter's)</td>
+<td>document</td>
+<td><code>rerank-pro</code>, <code>rerank-fast</code>, <code>voyage-rerank</code>, <code>qwen-reranker</code></td>
+</tr>
 </tbody>
 </table></div>
-<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>, <code>speech_route</code>, <code>image_route</code>), and <code>/v1/routes</code> its tier with
+<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>, <code>speech_route</code>, <code>image_route</code>,
+<code>rerank_route</code>), and <code>/v1/routes</code> its tier with
 each route's prices (<code>price_per_unit</code>).</p>
 <h3 id="speech-to-text">Speech to text</h3>
 <pre><code class="language-bash">curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a                          # {&quot;text&quot;, &quot;usage&quot;}
@@ -2375,6 +2383,20 @@ applies. An OpenRouter image model's price is read from its endpoints list (<cod
 are refreshed. An option a provider doesn't take (a mask, <code>background</code>, JPEG on Gemini) is refused by name. With secret
 scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (<code>units</code>), and an edit is
 tagged <code>image_edit</code>.</p>
+<h3 id="rerank">Rerank</h3>
+<pre><code class="language-bash">curl $GW/v1/rerank -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
+  -d '{&quot;model&quot;: &quot;rerank-fast&quot;, &quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}'
+</code></pre>
+<p>The API is Cohere's v2, which Jina, vLLM, OpenRouter and LiteLLM share (<code>/v2/rerank</code> too, the path Cohere's SDKs use):
+<code>query</code>, <code>documents</code> (strings or <code>{"text": ...}</code>, up to 1,000), <code>top_n</code>, <code>return_documents</code>, <code>max_tokens_per_doc</code>. The
+reply is <code>results</code> (each document's <code>index</code> and <code>relevance_score</code>, most relevant first, with <code>document</code> when asked for)
+and <code>usage</code>. It goes to OpenRouter (Cohere Rerank 5 Pro and Fast, Voyage Rerank 3, Qwen3 Reranker), Cohere's own API,
+Jina, a self-hosted vLLM or Text Embeddings Inference server as it came, and to Voyage AI with <code>top_n</code> as its <code>top_k</code>.
+The <code>cohere</code>, <code>voyage</code> and <code>jina</code> backends are off until their keys are set (<code>COHERE_API_KEY</code>, <code>VOYAGE_API_KEY</code>,
+<code>JINA_API_KEY</code>); OpenRouter's key already reaches the first two's models.</p>
+<p><strong>Prices</strong> are what the provider reports (OpenRouter), else per search (<code>per_query</code>: one search for each 100 documents,
+as Cohere bills), else by token. The documents' length bounds the tokens before sending, so the per-request limit
+applies. Secret scanning covers the query and the documents. The ledger counts the documents (<code>units</code>).</p>
 <h2 id="when-a-model-refuses">When a model refuses</h2>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API

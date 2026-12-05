@@ -1524,8 +1524,10 @@ provider bills tokens and reports them. The ledger records the amount in that un
 | `transcription` | `POST /v1/audio/transcriptions` | OpenAI's | second of audio | `gpt-transcribe`, `gpt-4o-transcribe-diarize`, `voxtral-small-transcribe`, `voxtral-mini-transcribe` |
 | `speech` | `POST /v1/audio/speech` | OpenAI's | character of text | `voxtral-tts`, `gemini-tts`, `gemini-tts-lite` |
 | `image` | `POST /v1/images/generations`, `POST /v1/images/edits` | OpenAI's | image | `gpt-image`, `gpt-image-flare`, `nano-banana`, `gemini-flash-image`, `flux`, `flux-klein`, `seedream` |
+| `rerank` | `POST /v1/rerank`, `POST /v2/rerank` | Cohere's (Jina's, vLLM's, OpenRouter's) | document | `rerank-pro`, `rerank-fast`, `voyage-rerank`, `qwen-reranker` |
 
-`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`, `speech_route`, `image_route`), and `/v1/routes` its tier with
+`GET /v1/capabilities` lists each kind's endpoint and models (`transcription_route`, `speech_route`, `image_route`,
+`rerank_route`), and `/v1/routes` its tier with
 each route's prices (`price_per_unit`).
 
 ### Speech to text
@@ -1607,6 +1609,25 @@ applies. An OpenRouter image model's price is read from its endpoints list (`/im
 are refreshed. An option a provider doesn't take (a mask, `background`, JPEG on Gemini) is refused by name. With secret
 scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (`units`), and an edit is
 tagged `image_edit`.
+
+### Rerank
+
+```bash
+curl $GW/v1/rerank -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -d '{"model": "rerank-fast", "query": "capital of France", "documents": ["Berlin is in Germany.", "Paris is the capital of France."], "top_n": 1}'
+```
+
+The API is Cohere's v2, which Jina, vLLM, OpenRouter and LiteLLM share (`/v2/rerank` too, the path Cohere's SDKs use):
+`query`, `documents` (strings or `{"text": ...}`, up to 1,000), `top_n`, `return_documents`, `max_tokens_per_doc`. The
+reply is `results` (each document's `index` and `relevance_score`, most relevant first, with `document` when asked for)
+and `usage`. It goes to OpenRouter (Cohere Rerank 5 Pro and Fast, Voyage Rerank 3, Qwen3 Reranker), Cohere's own API,
+Jina, a self-hosted vLLM or Text Embeddings Inference server as it came, and to Voyage AI with `top_n` as its `top_k`.
+The `cohere`, `voyage` and `jina` backends are off until their keys are set (`COHERE_API_KEY`, `VOYAGE_API_KEY`,
+`JINA_API_KEY`); OpenRouter's key already reaches the first two's models.
+
+**Prices** are what the provider reports (OpenRouter), else per search (`per_query`: one search for each 100 documents,
+as Cohere bills), else by token. The documents' length bounds the tokens before sending, so the per-request limit
+applies. Secret scanning covers the query and the documents. The ledger counts the documents (`units`).
 
 ## When a model refuses
 
