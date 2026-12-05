@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 03</div>
   <h1>Routing</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#media-endpoints">Media endpoints</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -2220,6 +2220,59 @@ charged is what the provider says it read. The ledger records the pages (<code>p
 response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
 <p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
 untrusted content, like a web fetch (<a href="auth-and-spend.html#request-screening">06</a>).</p>
+<h2 id="media-endpoints">Media endpoints</h2>
+<p>Speech, images and rerank each have an endpoint that speaks the API its clients already use, so an SDK or a framework
+points at the gateway and works unchanged. All of them are routed by the OCR rule: a model of the endpoint's kind is
+never swapped for another, a request goes only to backends serving the model it names, the cheapest healthy one first,
+with fallback, and no model (or the kind's name) is the kind's tier, the cheapest priced model of the kind unless
+<code>tiers.&lt;kind&gt;.model</code> names one. Around that, everything a chat request gets: the caller's team and its allowed models
+and backends, the data-policy headers, budgets and rate limits, the per-request cost limit (on the most the request can
+cost, worked out before it's sent), tags, the ledger and the opt-in response cache (<a href="decisions.html#86-media-endpoints-each-in-the-api-its-clients-speak-routed-like-embeddings">decision 86</a>).</p>
+<p>Each kind is priced in its provider's own unit, from LiteLLM's list like other direct-API prices, and by token where the
+provider bills tokens and reports them. The ledger records the amount in that unit (<code>units</code>) and the kind as
+<code>client_format</code>; the Models page shows the prices, and Reports by model, Requests and the live feed show the units.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Endpoint</th>
+<th>API</th>
+<th>Unit</th>
+<th>Shipped models</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>transcription</code></td>
+<td><code>POST /v1/audio/transcriptions</code></td>
+<td>OpenAI's</td>
+<td>second of audio</td>
+<td><code>gpt-transcribe</code>, <code>gpt-4o-transcribe-diarize</code>, <code>voxtral-small-transcribe</code>, <code>voxtral-mini-transcribe</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>), and <code>/v1/routes</code> its tier with
+each route's prices (<code>price_per_unit</code>).</p>
+<h3 id="speech-to-text">Speech to text</h3>
+<pre><code class="language-bash">curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a                          # {&quot;text&quot;, &quot;usage&quot;}
+curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a -F response_format=srt   # subtitles
+meritorder transcribe call.m4a --language en                                                                # the text, from the CLI
+</code></pre>
+<p>The request is OpenAI's: <code>file</code>, <code>model</code>, <code>language</code>, <code>prompt</code>, <code>response_format</code> (<code>json</code>, <code>text</code>, <code>srt</code>, <code>vtt</code>,
+<code>verbose_json</code>, <code>diarized_json</code>), <code>temperature</code>, <code>timestamp_granularities[]</code>, <code>include[]</code>, <code>chunking_strategy</code>,
+<code>known_speaker_names[]</code> with <code>known_speaker_references[]</code>, <code>keywords[]</code>. It goes to OpenAI-shaped providers (OpenAI,
+Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
+some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
+<code>srt</code> and <code>vtt</code> from its segments, <code>diarized_json</code> with its speakers (<code>diarize</code>), <code>keywords[]</code> as its <code>context_bias</code>,
+known speakers as its <code>speaker_references</code>. An option Mistral doesn't take (<code>prompt</code>, say) is refused with a 400 naming
+it, not dropped. Streaming (<code>stream=true</code>) isn't supported yet.</p>
+<p><strong>Prices</strong> are per second of audio (<code>per_second</code>), or per token where the provider bills tokens and reports them
+(<code>audio_input</code>, <code>input</code>, <code>output</code> per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
+before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
+can't be read is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports, else that
+length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). <code>x-meritorder-audio-seconds</code> gives the length.</p>
+<p>A transcript is someone else's words, so screening counts a shell command running <code>meritorder transcribe</code> as untrusted
+content, like <code>meritorder ocr</code> (<a href="auth-and-spend.html#request-screening">06</a>).</p>
 <h2 id="when-a-model-refuses">When a model refuses</h2>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API

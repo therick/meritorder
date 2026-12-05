@@ -18,7 +18,7 @@ from ..cache_shaping import has_cache_control
 from ..config import BackendConfig
 from ..formats.sse import SSEEvent, event
 from ..formats.translate import text_of
-from .base import Backend, UpstreamResponse
+from .base import Backend, BackendError, UpstreamResponse
 
 
 def _canon(v) -> bytes:
@@ -134,6 +134,39 @@ class MockBackend(Backend):
         if body.get("document_annotation_format"):
             out["document_annotation"] = json.dumps({"pages": len(pages)})
         return UpstreamResponse(200, body=out)
+
+    async def post_media(self, path: str, body: dict | None = None, files: dict | None = None) -> UpstreamResponse:
+        """The media endpoints (media.py), faked. Transcription: the audio's length from the file, in OpenAI's shape (or
+        Mistral's, for a mock whose base_url is Mistral's), with the model's name in the text; a response_format other
+        than JSON is plain text, as OpenAI's API answers it."""
+        from .. import transcription
+
+        body = dict(body or {})
+        if path == "audio/transcriptions":
+            _, data, _ = (files or {})["file"]
+            seconds = round(transcription.duration(data) or 1.0, 2)
+            text = f"[{body.get('model')}] transcript of {seconds:g} seconds"
+            if transcription.dialect(self) == "mistral":
+                segments = [{"type": "transcription_segment", "text": text, "start": 0.0, "end": seconds,
+                             **({"speaker_id": "speaker_1"} if body.get("diarize") else {})}] if body.get("timestamp_granularities") else []
+                return UpstreamResponse(200, {"content-type": "application/json"},
+                                        body={"model": body.get("model"), "text": text, "language": body.get("language") or "en", "segments": segments,
+                                              "usage": {"prompt_audio_seconds": int(round(seconds)), "prompt_tokens": 4, "completion_tokens": 9,
+                                                        "total_tokens": 13}})
+            fmt = body.get("response_format") or "json"
+            if fmt in ("text", "srt", "vtt"):
+                return UpstreamResponse(200, {"content-type": "text/plain; charset=utf-8"}, raw=text.encode())
+            if "tokens" in str(body.get("model")):  # priced by token, as GPT-4o Transcribe
+                audio = int(seconds * 10)
+                usage = {"type": "tokens", "input_tokens": audio, "input_token_details": {"audio_tokens": audio, "text_tokens": 0},
+                         "output_tokens": 9, "total_tokens": audio + 9}
+            else:
+                usage = {"type": "duration", "seconds": seconds}
+            out: dict = {"text": text, "usage": usage}
+            if fmt == "verbose_json":
+                out.update(task="transcribe", language="english", duration=seconds, segments=[{"id": 0, "start": 0.0, "end": seconds, "text": text}])
+            return UpstreamResponse(200, {"content-type": "application/json"}, body=out)
+        raise BackendError(404, f"{self.name}: the mock has no {path}")
 
     def _refusal(self, body: dict, stream: bool, prompt: int) -> UpstreamResponse:
         """Simulate a safety refusal: Claude's stop_reason "refusal" / OpenAI's "content_filter"."""

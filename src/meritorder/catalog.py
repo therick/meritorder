@@ -85,10 +85,43 @@ def ocr_price(entry: dict) -> dict | None:
     return price
 
 
+# LiteLLM's modes for the media endpoints (media.py), and its fields for their units: per second, character, image or
+# search, and per token of an image or of audio (dollars a token there, a million here).
+MEDIA_MODES = {"audio_transcription", "audio_speech", "image_generation", "rerank"}
+_MEDIA_UNITS = (("input_cost_per_second", "per_second"), ("output_cost_per_second", "per_second"),
+                ("input_cost_per_character", "per_character"), ("output_cost_per_image", "per_image"),
+                ("input_cost_per_query", "per_query"))
+_MEDIA_TOKENS = (("input_cost_per_image_token", "image_input"), ("output_cost_per_image_token", "image_output"),
+                 ("input_cost_per_audio_token", "audio_input"), ("output_cost_per_audio_token", "audio_output"))
+
+
+def media_price(entry: dict) -> dict | None:
+    """A media model's LiteLLM entry as a price: tokens where listed, and its own unit. A transcription model's seconds
+    are the audio heard (``input_cost_per_second``); a speech model's, the audio spoken (``output_cost_per_second``); a
+    model listing both a per-second and a token price is charged by tokens when the reply reports them."""
+    price: dict = {"input": _per_million(entry.get("input_cost_per_token")) or 0.0,
+                   "output": _per_million(entry.get("output_cost_per_token")) or 0.0}
+    if _per_million(entry.get("cache_read_input_token_cost")) is not None:
+        price["cache_read"] = _per_million(entry.get("cache_read_input_token_cost"))
+    speech = entry.get("mode") == "audio_speech"
+    for key, field in _MEDIA_UNITS:
+        if key == ("input_cost_per_second" if speech else "output_cost_per_second"):
+            continue
+        if (v := _non_negative(entry.get(key))) is not None:
+            price[field] = v
+    for key, field in _MEDIA_TOKENS:
+        if (v := _per_million(entry.get(key))) is not None:
+            price[field] = v
+    return price if len(price) > 2 or price["input"] or price["output"] else None
+
+
 def litellm_price(entry: dict) -> dict | None:
-    """One LiteLLM entry as a price (dollars per million tokens, or per page for OCR), with its long-prompt tiers."""
+    """One LiteLLM entry as a price (dollars per million tokens, or per page for OCR, or a media model's own unit), with
+    its long-prompt tiers."""
     if entry.get("mode") == "ocr" or entry.get("ocr_cost_per_page") is not None:
         return ocr_price(entry)
+    if entry.get("mode") in MEDIA_MODES:
+        return media_price(entry)
     if entry.get("input_cost_per_token") is None and entry.get("output_cost_per_token") is None:
         return None
     price: dict = {"input": _per_million(entry.get("input_cost_per_token")) or 0.0, "output": _per_million(entry.get("output_cost_per_token")) or 0.0}

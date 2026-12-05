@@ -46,8 +46,9 @@ COLUMN_TYPES = {
     **dict.fromkeys(("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "pages"), "Int64"),
     **dict.fromkeys(("actual_cost", "served_api_cost", "baseline_cost", "list_cost", "savings_routing", "savings_caching",
                      "savings_self_hosting", "savings_batch", "savings_compression", "savings_compression_model",
-                     "savings_response_cache"), "Float64"),
+                     "savings_response_cache", "units"), "Float64"),
 }
+_FLOATS = tuple(f for f, t in COLUMN_TYPES.items() if t == "Float64")
 ROLLUP_KEYS = ("user_id", "team", "served_model", "backend")  # usage_hourly's, as in Postgres ('' for a missing one)
 TS = "DateTime64(6, 'UTC')"
 STATE_KEY = "clickhouse_copy"  # the copy's progress, in Postgres settings: {from, through, checked_at, error, ...}
@@ -214,9 +215,13 @@ def row_binary(rows: list[dict]) -> bytes:
 
 
 def decode_row(row: dict) -> dict:
-    """A ledger row from ClickHouse with the Python types Postgres gives it (UUID, datetime, dict)."""
+    """A ledger row from ClickHouse with the Python types Postgres gives it (UUID, datetime, dict, and a float for a
+    Float64 column, which ClickHouse's JSON writes as 0 when it's zero)."""
     row["id"] = uuid.UUID(row["id"])
     row["ts"] = parse_time(row["ts"])
+    for f in _FLOATS:
+        if isinstance(row.get(f), int):
+            row[f] = float(row[f])
     return row
 
 

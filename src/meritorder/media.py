@@ -1,0 +1,207 @@
+"""The media endpoints: speech to text, text to speech, images and rerank (docs/03-routing.md#media-endpoints).
+
+Each speaks the API its clients already use (OpenAI's for audio and images, Cohere's for rerank), and each is routed the
+way embeddings and OCR are: a model of the endpoint's kind is never swapped for another, so a request goes only to the
+backends serving the model it names (or its kind's tier, the cheapest), the cheapest healthy one first, with fallback.
+Around that, the same as any request: the caller's key and team, the team's models and backends, the caller's data
+policy, budgets and rate limits, the per-request cost limit on the worst case before sending, the ledger, and the
+opt-in response cache.
+
+What differs per endpoint is a ``Job``: how to send the request to a backend, what it may cost at most before it's sent,
+and what it did cost once the provider answers. The endpoints' own modules build one (transcription.py, ...), and
+``serve`` does the rest.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi.responses import JSONResponse, Response
+
+# The unit each media kind is counted in, on the ledger (``units``) and in reports.
+UNITS = {"transcription": "second", "speech": "character", "image": "image", "rerank": "document"}
+CACHE_MAX_BYTES = 4 * 1024 * 1024  # a reply bigger than this isn't kept in the response cache
+
+
+class MediaError(Exception):
+    def __init__(self, status: int, message: str, kind: str = "invalid_request_error"):
+        super().__init__(message)
+        self.status, self.message, self.kind = status, message, kind
+
+
+@dataclass
+class Outcome:
+    """What a provider's answer comes to: the reply for the caller, what it cost, and what goes on the ledger."""
+
+    reply: Response
+    cost: float
+    units: float = 0.0  # in the kind's unit (UNITS)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cacheable: Any = None  # what the response cache keeps to answer the same request again (JSON), or None
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Job:
+    kind: str  # the model kind: transcription, speech, image, rerank
+    requested: str  # the model the caller asked for, or the kind's tier
+    serves: Callable[[Any], bool]  # a backend that can take this job
+    send: Callable[[Any, Any], Awaitable[Any]]  # (backend, route) -> the provider's answer (UpstreamResponse)
+    settle: Callable[[Any, Any, Any], Outcome]  # (backend, route, answer) -> Outcome
+    worst: Callable[[Any], float | None]  # route -> the most this request can cost there; None: can't be told
+    cache_body: dict | None = None  # the request as the response cache keys it; None: never cached
+    tags: dict[str, str] = field(default_factory=dict)
+    replay: Callable[[Any], Response] | None = None  # a cached answer (``Outcome.cacheable``) as a reply
+    why_worst_unknown: str = ""  # said when the per-request limit refuses for want of a bound
+
+
+def tier_or_model(gw, kind: str, requested: str | None):
+    """The model a request names, or with none, its kind's tier (the cheapest priced model of the kind, unless the
+    configuration names one): a model of another kind isn't one."""
+    model = gw.cfg.model(requested or kind)
+    return model if model is not None and model.kind == kind else None
+
+
+async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
+    """One media request, from the caller's key to the ledger. ``build(request, headers, team)`` reads and checks the
+    request and returns its Job (or raises MediaError)."""
+    from . import alerts, datapolicy
+    from .auth import AuthError
+    from .backends import BackendError
+    from .config import needs_price, other_version, unpriced_message
+    from .proxy import NEXT_BACKEND_ON, GatewayError, error_response, kind_for_status, request_tags
+    from .response_cache import cache_key, wanted
+    from .store import SAVINGS_FIELDS
+
+    t0 = time.monotonic()
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    try:
+        principal = await gw.authn.authenticate(headers)
+    except AuthError as e:
+        return gw.reject("openai", e.status, e.message, "authentication_error")
+    team = gw.cfg.team(principal.team)
+    try:
+        job = await build(request, headers, team)
+    except MediaError as e:
+        return gw.reject("openai", e.status, e.message, e.kind)
+    model = tier_or_model(gw, job.kind, job.requested)
+    noun = job.kind if job.kind != "image" else "image generation"
+    try:
+        if model is None:
+            raise GatewayError(404, f"{noun} model '{job.requested}' is not configured", "not_found_error")
+        if not team.allows_model(model.name):
+            raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+        await gw.admit(principal, team, 0)
+    except GatewayError as e:
+        return gw.reject("openai", e.status, e.message, e.kind, e.headers)
+
+    now = time.time()
+    usable = [r for r in model.routes if r.backend in gw.backends and job.serves(gw.backends[r.backend])
+              and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
+    if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
+        why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
+        usable = [r for r in usable if r.backend not in why]
+        if why and not usable:
+            return gw.reject("openai", 403, datapolicy.refusal(policy, why), "permission_error")
+    unpriced = [r for r in usable if needs_price(r, gw.backends[r.backend].kind)]
+    usable = [r for r in usable if r not in unpriced]
+    if unpriced and not usable:
+        return gw.reject("openai", 503, unpriced_message(model.name, unpriced), "overloaded_error")
+    worst = {id(r): job.worst(r) for r in usable}
+    if (max_usd := gw.cfg.safeguards.max_request_usd) is not None and usable:
+        within = [r for r in usable if (w := worst[id(r)]) is not None and w <= max_usd]
+        if not within:
+            known = [w for r in usable if (w := worst[id(r)]) is not None]
+            if not known:
+                return gw.reject("openai", 400, f"this request's cost can't be bounded before it's sent ({job.why_worst_unknown}), and "
+                                                f"there's a ${max_usd:,.2f} per-request limit", "invalid_request_error")
+            return gw.reject("openai", 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit",
+                             "invalid_request_error")
+        usable = within
+    routes = sorted(usable, key=lambda r: (not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
+
+    requested = job.requested
+    upgraded_from = requested if requested != job.kind and other_version(model, requested) else None
+    out_headers = {"x-meritorder-model": model.name, **({"x-meritorder-upgraded-from": requested} if upgraded_from else {})}
+    tags = {**request_tags(headers, principal), **job.tags}
+
+    def row(**kw) -> dict:
+        r = {f: 0 for f in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "actual_cost",
+                            "served_api_cost", "baseline_cost", "list_cost", *SAVINGS_FIELDS)}
+        r.update(id=uuid.uuid4(), ts=datetime.now(UTC), user_id=principal.user_id, team=principal.team, key_id=principal.key_id,
+                 session_id=None, tags=tags, client_format=job.kind, requested_model=requested, floor=None, served_model=model.name,
+                 status=200, error=None, stream=False, upgraded=False, proxy_cache=False, units=0.0,
+                 latency_ms=int((time.monotonic() - t0) * 1000), ttft_ms=None)
+        r.update(kw)
+        return r
+
+    rc_key = None
+    if job.cache_body is not None and job.replay is not None and wanted(team.response_cache, headers):
+        rc_key = cache_key(job.kind, {**job.cache_body, "model": model.name}, principal.team, principal.user_id, team.response_cache)
+        if (hit := await gw.state.get_json(rc_key)):
+            saved = float(hit.get("cost") or 0) if "eval" not in tags else 0.0
+            r = row(backend="response-cache", backend_kind="cache", upstream_model=None, baseline_cost=saved, savings_response_cache=saved)
+            gw.observe(r)
+            gw.spawn(gw.store.record(r))
+            reply = job.replay(hit["response"])
+            reply.headers.update({**out_headers, "x-meritorder-backend": "response-cache", "x-meritorder-request-id": str(r["id"]),
+                                  "x-meritorder-cost-usd": "0.000000", "x-meritorder-savings-usd": f"{saved:.6f}"})
+            return reply
+
+    last: BackendError | None = None
+    refused: MediaError | None = None  # a backend that can't take this request as asked: another may
+    for route in routes[: gw.cfg.routing.max_attempts]:
+        backend = gw.backends[route.backend]
+        try:
+            answer = await job.send(backend, route)
+        except MediaError as e:
+            refused = e
+            continue
+        except BackendError as e:
+            last = e
+            if e.retryable or e.status in NEXT_BACKEND_ON:
+                gw.backend_failed(backend, route.model, e, model)
+                continue
+            break
+        try:
+            done = job.settle(backend, route, answer)
+        except BackendError as e:
+            last = e
+            if e.retryable or e.status in NEXT_BACKEND_ON:
+                gw.backend_failed(backend, route.model, e, model)
+                continue
+            break
+        except MediaError as e:  # the provider answered with something the gateway can't read
+            last = BackendError(502, f"{backend.name}: {e.message}", retryable=True)
+            gw.backend_failed(backend, route.model, last, model)
+            continue
+        if backend.record_success(route.model):
+            gw.spawn(alerts.recovered(gw.state, backend.name, None))
+            gw.spawn(alerts.recovered(gw.state, backend.name, route.model))
+        cost = done.cost
+        r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, units=float(done.units),
+                input_tokens=done.input_tokens, output_tokens=done.output_tokens, actual_cost=cost, served_api_cost=cost,
+                baseline_cost=cost, list_cost=cost, latency_ms=int((time.monotonic() - t0) * 1000))
+        gw.observe(r, spend_keys=gw.spend_keys(principal))
+        gw.spawn(gw.store.record(r))
+        if rc_key and done.cacheable is not None and len(json.dumps(done.cacheable)) <= CACHE_MAX_BYTES:
+            gw.spawn(gw.state.set_json(rc_key, {"response": done.cacheable, "cost": cost, "model": model.name}, team.response_cache.ttl_seconds))
+        done.reply.headers.update({**out_headers, **done.headers, "x-meritorder-backend": backend.name,
+                                   "x-meritorder-request-id": str(r["id"]), "x-meritorder-cost-usd": f"{cost:.8f}"})
+        return done.reply
+    if last is None and refused is not None:
+        return gw.reject("openai", refused.status, refused.message, refused.kind)
+    if last is None:
+        return gw.reject("openai", 503, f"no healthy backend serves '{model.name}'", "overloaded_error")
+    return error_response("openai", last.status, last.message, kind_for_status(last.status))
+
+
+def json_reply(data: Any) -> Response:
+    return JSONResponse(data)

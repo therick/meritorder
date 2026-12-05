@@ -2495,7 +2495,8 @@ Messages API endpoint (<code>bedrock-mantle</code>), not that one.</p>
 <p><code>/v1/messages/count_tokens</code> refuses a model that isn't configured with a 404, as <code>/v1/messages</code> does; <code>auto</code> (or no model)
 counts for the models the team can use.</p>
 <p>OCR (<code>/v1/ocr</code>, Mistral's OCR API or a multipart upload) is routed like embeddings and priced per page:
-<a href="#routing-ocr">03, Routing</a>.</p>
+<a href="#routing-ocr">03, Routing</a>. So are the media endpoints, speech to text (<code>/v1/audio/transcriptions</code>, OpenAI's API),
+each priced in its own unit: <a href="#routing-media-endpoints">03, Media endpoints</a>.</p>
 <p>Embedding models include two that run on your own CPUs for free: Model2Vec's <code>potion-base-32m</code> and <code>potion-base-8m</code> on
 <code>meritorder embedder</code> (the <code>local-embedder</code> backend; <a href="#reporting-the-local-embedder">08, Reporting</a>).</p>
 <h3 id="request-flow-batches-work-that-can-wait">Batches: work that can wait</h3>
@@ -5025,6 +5026,59 @@ charged is what the provider says it read. The ledger records the pages (<code>p
 response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
 <p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
 untrusted content, like a web fetch (<a href="#auth-and-spend-request-screening">06</a>).</p>
+<h3 id="routing-media-endpoints">Media endpoints</h3>
+<p>Speech, images and rerank each have an endpoint that speaks the API its clients already use, so an SDK or a framework
+points at the gateway and works unchanged. All of them are routed by the OCR rule: a model of the endpoint's kind is
+never swapped for another, a request goes only to backends serving the model it names, the cheapest healthy one first,
+with fallback, and no model (or the kind's name) is the kind's tier, the cheapest priced model of the kind unless
+<code>tiers.&lt;kind&gt;.model</code> names one. Around that, everything a chat request gets: the caller's team and its allowed models
+and backends, the data-policy headers, budgets and rate limits, the per-request cost limit (on the most the request can
+cost, worked out before it's sent), tags, the ledger and the opt-in response cache (<a href="#decisions-86-media-endpoints-each-in-the-api-its-clients-speak-routed-like-embeddings">decision 86</a>).</p>
+<p>Each kind is priced in its provider's own unit, from LiteLLM's list like other direct-API prices, and by token where the
+provider bills tokens and reports them. The ledger records the amount in that unit (<code>units</code>) and the kind as
+<code>client_format</code>; the Models page shows the prices, and Reports by model, Requests and the live feed show the units.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Endpoint</th>
+<th>API</th>
+<th>Unit</th>
+<th>Shipped models</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>transcription</code></td>
+<td><code>POST /v1/audio/transcriptions</code></td>
+<td>OpenAI's</td>
+<td>second of audio</td>
+<td><code>gpt-transcribe</code>, <code>gpt-4o-transcribe-diarize</code>, <code>voxtral-small-transcribe</code>, <code>voxtral-mini-transcribe</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><code>GET /v1/capabilities</code> lists each kind's endpoint and models (<code>transcription_route</code>), and <code>/v1/routes</code> its tier with
+each route's prices (<code>price_per_unit</code>).</p>
+<h4 id="routing-speech-to-text">Speech to text</h4>
+<pre><code class="language-bash">curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a                          # {&quot;text&quot;, &quot;usage&quot;}
+curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F file=@call.m4a -F response_format=srt   # subtitles
+meritorder transcribe call.m4a --language en                                                                # the text, from the CLI
+</code></pre>
+<p>The request is OpenAI's: <code>file</code>, <code>model</code>, <code>language</code>, <code>prompt</code>, <code>response_format</code> (<code>json</code>, <code>text</code>, <code>srt</code>, <code>vtt</code>,
+<code>verbose_json</code>, <code>diarized_json</code>), <code>temperature</code>, <code>timestamp_granularities[]</code>, <code>include[]</code>, <code>chunking_strategy</code>,
+<code>known_speaker_names[]</code> with <code>known_speaker_references[]</code>, <code>keywords[]</code>. It goes to OpenAI-shaped providers (OpenAI,
+Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
+some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
+<code>srt</code> and <code>vtt</code> from its segments, <code>diarized_json</code> with its speakers (<code>diarize</code>), <code>keywords[]</code> as its <code>context_bias</code>,
+known speakers as its <code>speaker_references</code>. An option Mistral doesn't take (<code>prompt</code>, say) is refused with a 400 naming
+it, not dropped. Streaming (<code>stream=true</code>) isn't supported yet.</p>
+<p><strong>Prices</strong> are per second of audio (<code>per_second</code>), or per token where the provider bills tokens and reports them
+(<code>audio_input</code>, <code>input</code>, <code>output</code> per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
+before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
+can't be read is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports, else that
+length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). <code>x-meritorder-audio-seconds</code> gives the length.</p>
+<p>A transcript is someone else's words, so screening counts a shell command running <code>meritorder transcribe</code> as untrusted
+content, like <code>meritorder ocr</code> (<a href="#auth-and-spend-request-screening">06</a>).</p>
 <h3 id="routing-when-a-model-refuses">When a model refuses</h3>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API
@@ -7931,7 +7985,8 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 </table></div>
 <p>Untrusted content is a result from a web fetch or search tool (<code>WebFetch</code>, <code>web_search</code>, browser tools, MCP fetch
 tools), from a tool of an MCP server registered with <code>untrusted_content: true</code> (see <a href="#auth-and-spend-mcp-gateway">MCP gateway</a>), or
-from a shell command running <code>meritorder ocr</code> (a document's text, <a href="#routing-ocr">03</a>).
+from a shell command running <code>meritorder ocr</code> (a document's text, <a href="#routing-ocr">03</a>) or <code>meritorder transcribe</code> (a
+recording's, <a href="#routing-speech-to-text">03</a>).
 Once a session has read some, its requests carry <code>screen_untrusted: 1</code>.</p>
 <p><strong>Where it shows.</strong> Each request with findings gets a <code>screen</code> ledger tag (the kinds, joined with <code>+</code>, for example
 <code>after_untrusted+credential_read</code>), so Reports → Breakdown → Tag → <code>screen</code> lists them and the Requests view filters
@@ -14712,7 +14767,29 @@ fetching a URL the client names is a server-side request to guard); a sliding li
 never expire).</p>
 <p><strong>Revisit if:</strong> teams want web clients (claude.ai's connectors) through the gateway, which need <code>https</code> redirects and an
 allow-list of them; or the per-person OAuth tokens for upstream servers (decision 75's next step) are built, which this
-sign-in would carry.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+sign-in would carry.</p>
+<h3 id="decisions-86-media-endpoints-each-in-the-api-its-clients-speak-routed-like-embeddings">86. Media endpoints, each in the API its clients speak, routed like embeddings</h3>
+<p><strong>Why:</strong> services built on the gateway need more than chat and embeddings: Blackstart transcribes meetings and
+dictation, reads scans (OCR, decision 77), and reranks search results; others make images and speech. Each of these
+calls a provider with its own credentials, prices and data terms, which is what the gateway is for. Without it they'd
+hold provider keys themselves, outside the budgets, the data policy and the ledger.</p>
+<p><strong>How:</strong> one endpoint per kind, in the API most clients already speak, so SDKs and frameworks work by changing the base
+URL: OpenAI's for speech to text (<code>/v1/audio/transcriptions</code>), and in the same way, as they're added, its speech and
+images APIs and Cohere's rerank. A model has a kind (<code>transcription</code>, <code>speech</code>, <code>image</code>, <code>rerank</code>); routing is the
+embeddings rule (never another model; the named model's cheapest healthy backend, with fallback; the kind's name is its
+tier, the cheapest). <code>media.py</code> holds what's common: the key, the team's models and backends, the data-policy headers,
+budgets, the per-request limit on the most a request can cost before it's sent, fallback, the ledger and the response
+cache. Each kind's module says how to send a request, what it can cost at most, and what it did cost. Prices are in the
+provider's unit (seconds, characters, images, searches) or tokens where it bills them, from LiteLLM's list; the ledger
+keeps the amount in <code>units</code>, its unit following from the kind.</p>
+<p>A provider whose API differs is translated at the backend, as chat is: Mistral's transcription answers JSON only, so
+subtitles and speaker segments are written from it; an option it doesn't take is refused by name rather than dropped.</p>
+<p><strong>Not chosen:</strong> passing these paths through to one provider unrouted (no fallback, no budget, no data policy); one
+generic endpoint with a <code>kind</code> field (no client speaks it); converting everything to tokens (the providers don't bill
+that way, and a price per minute or per image is what people compare); fetching audio or images from URLs (as for OCR,
+the gateway never fetches what a caller points at).</p>
+<p><strong>Revisit if:</strong> streaming transcription or realtime speech is needed (OpenAI's text-to-speech models move to the Realtime
+API in January 2027), or a kind's providers converge on another API.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),

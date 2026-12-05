@@ -631,6 +631,40 @@ class Demo:
                 **dict.fromkeys(SAVINGS_FIELDS, 0.0),
             })
 
+    async def transcriptions(self) -> None:
+        """Calls and meetings transcribed through /v1/audio/transcriptions: support's customer calls on GPT Transcribe,
+        platform's meetings with speakers on GPT-4o Transcribe Diarize, priced as the gateway would."""
+        from meritorder.store import SAVINGS_FIELDS
+        from meritorder.transcription import cost_of
+
+        rng = self.rng
+        kinds = [("support-bots", email("nora.hill"), "gpt-transcribe", (150, 900)),
+                 ("platform", email("raj.patel"), "gpt-4o-transcribe-diarize", (1200, 3600))]
+        for _ in range(90):
+            team, user, name, (lo, hi) = rng.choice(kinds)
+            model = self.cfg.model(name)
+            if model is None:
+                continue
+            route = model.routes[0]
+            seconds = round(rng.uniform(lo, hi), 1)
+            usage = None
+            if name.endswith("diarize"):
+                audio = int(seconds * 10)
+                usage = {"type": "tokens", "input_tokens": audio, "input_token_details": {"audio_tokens": audio}, "output_tokens": int(seconds * 3)}
+            cost = cost_of(route.cost_price(), seconds, usage)
+            ts = self.now - timedelta(days=rng.uniform(0, 44), minutes=rng.randrange(600))
+            await self.store.record({
+                "id": self.uuid(), "ts": ts, "user_id": user, "team": team, "key_id": "demo", "session_id": None,
+                "tags": {"project": rng.choice(PROJECTS[team])}, "client_format": "transcription",
+                "requested_model": rng.choice([name, name, "transcription"]) if name == "gpt-transcribe" else name, "floor": None,
+                "route_reason": None, "served_model": model.name, "upstream_model": route.model, "backend": route.backend,
+                "backend_kind": "api", "status": 200, "error": None, "stream": False, "upgraded": False, "proxy_cache": False,
+                "input_tokens": usage["input_tokens"] if usage else 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+                "output_tokens": usage["output_tokens"] if usage else 0, "latency_ms": int(seconds * rng.uniform(40, 90)), "ttft_ms": None,
+                "actual_cost": cost, "served_api_cost": cost, "baseline_cost": cost, "list_cost": cost, "units": seconds,
+                **dict.fromkeys(SAVINGS_FIELDS, 0.0),
+            })
+
     # ------------------------------------------------------------------ GPUs
 
     async def gpus(self) -> None:
@@ -1080,6 +1114,7 @@ async def main(seed: int) -> None:
     await demo.traffic()
     await demo.batches()
     await demo.ocr()
+    await demo.transcriptions()
     demo.store.ledger.sort(key=lambda r: r["ts"])  # written as it happened: the batches and judged labels came in between
     await demo.store.rollup(full=True)
     for (hour, backend) in sorted(demo.gpu_hours):  # what the controller accrues for each replica-hour

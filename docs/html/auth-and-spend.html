@@ -578,7 +578,8 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 </table></div>
 <p>Untrusted content is a result from a web fetch or search tool (<code>WebFetch</code>, <code>web_search</code>, browser tools, MCP fetch
 tools), from a tool of an MCP server registered with <code>untrusted_content: true</code> (see <a href="#mcp-gateway">MCP gateway</a>), or
-from a shell command running <code>meritorder ocr</code> (a document's text, <a href="routing.html#ocr">03</a>).
+from a shell command running <code>meritorder ocr</code> (a document's text, <a href="routing.html#ocr">03</a>) or <code>meritorder transcribe</code> (a
+recording's, <a href="routing.html#speech-to-text">03</a>).
 Once a session has read some, its requests carry <code>screen_untrusted: 1</code>.</p>
 <p><strong>Where it shows.</strong> Each request with findings gets a <code>screen</code> ledger tag (the kinds, joined with <code>+</code>, for example
 <code>after_untrusted+credential_read</code>), so Reports → Breakdown → Tag → <code>screen</code> lists them and the Requests view filters

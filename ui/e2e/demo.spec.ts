@@ -157,6 +157,15 @@ test("OCR models are priced per page, and their pages show in Reports", async ({
   await expect(page.getByRole("row", { name: /^mistral-ocr-4-0\b/ })).toBeVisible();
 });
 
+test("Speech-to-text models are priced per second, and their audio shows in Reports and Requests", async ({ page }) => {
+  await page.goto("./#models");
+  await expect(page.getByRole("row", { name: /gpt-transcribe\s*speech to text.*\$0\.0045\/min/ })).toBeVisible();
+  await page.goto("./#reports/breakdown");
+  await page.locator("label").filter({ hasText: /^Model$/ }).click();
+  await expect(page.getByRole("columnheader", { name: "Media" })).toBeVisible();
+  await expect(page.getByRole("row", { name: /^gpt-4o-transcribe-diarize\b/ })).toBeVisible();
+});
+
 test("Reports → Work shows tasks by work type and how well they're classified", async ({ page }) => {
   await page.goto("./#reports/work");
   await expect(page.getByRole("columnheader", { name: "What the agents did" })).toBeVisible();

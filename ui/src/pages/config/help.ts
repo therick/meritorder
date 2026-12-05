@@ -135,7 +135,7 @@ export const TEAM = {
 } as const;
 
 export const MODEL = {
-  kind: "Chat models answer messages. Embedding models turn text into vectors (/v1/embeddings) and are never substituted, because vectors from different models aren't comparable. OCR models read documents and images into text (/v1/ocr, Mistral's OCR API) and are priced per page; they aren't substituted either.",
+  kind: "Chat models answer messages. Embedding models turn text into vectors (/v1/embeddings) and are never substituted, because vectors from different models aren't comparable. OCR models read documents and images into text (/v1/ocr, Mistral's OCR API) and are priced per page; they aren't substituted either. Speech to text (/v1/audio/transcriptions), text to speech (/v1/audio/speech), image (/v1/images/generations and /edits) and rerank (/v1/rerank) models serve their own endpoints, priced in their own units, and aren't substituted.",
   max_output_tokens: "Most tokens the model can write in one reply, thinking included. A request that doesn't set max_tokens gets this much, less what won't fit in the context window or under the per-request cost limit (Controls). Blank: from the price catalog.",
   context_window: "Most tokens the model takes (prompt plus reply). For `auto`, this is what a long conversation changes, never the level: the model is ruled out when the prompt plus the reply the client asked for is over 95% of this and another model at the level fits. Blank: from the price catalog.",
   aliases: "Other names clients may send for this model, as glob patterns. For example `claude-sonnet-*` makes Claude Code's dated model names land here.",
@@ -153,6 +153,14 @@ export const MODEL = {
   cache_write: "Dollars per million tokens written to the prompt cache (Anthropic charges 1.25× input for 5-minute caching). Blank: the input price.",
   cache_write_1h: "Dollars per million tokens written to Claude's 1-hour prompt cache (Anthropic charges 2× input). Blank: twice the input price.",
   per_page: "OCR: dollars for each page read (Mistral OCR 4.1 lists $0.004). The pages the provider says it processed are what's charged.",
+  per_second: "Dollars a second of audio: heard, for speech to text (GPT Transcribe lists $0.000075); spoken, for text to speech. What the provider reports is charged, else the audio's own length.",
+  per_character: "Text to speech: dollars a character of the text spoken (Voxtral TTS lists $0.000013).",
+  per_image: "Images: dollars for each image made, where the provider prices by the image rather than by token.",
+  per_query: "Rerank: dollars a search, one query over its documents (Cohere lists $0.002 for up to 100 documents).",
+  image_input: "Images: dollars per million tokens of the images sent in (edits). Blank: the input price.",
+  image_output: "Images: dollars per million tokens of the image made (GPT Image lists $30).",
+  audio_input: "Speech to text: dollars per million tokens of audio heard, where the provider bills tokens and reports them (GPT-4o Transcribe lists $6).",
+  audio_output: "Text to speech: dollars per million tokens of audio made (Gemini's TTS models).",
   per_annotated_page: "OCR: dollars a page when a request asks for annotations (structured output read from the page), which providers price higher. Blank: the page price.",
   output: "Dollars per million output tokens, reasoning tokens included.",
 } as const;
