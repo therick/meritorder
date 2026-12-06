@@ -164,6 +164,9 @@ test("Speech-to-text models are priced per second, and their audio shows in Repo
   await page.locator("label").filter({ hasText: /^Model$/ }).click();
   await expect(page.getByRole("columnheader", { name: "Media" })).toBeVisible();
   await expect(page.getByRole("row", { name: /^gpt-4o-transcribe-diarize\b/ })).toBeVisible();
+  for (const model of ["gpt-image-flare", "gemini-tts", "rerank-fast"]) {  // images, speech and rerank too
+    await expect(page.getByRole("row", { name: new RegExp(`^${model}\\b`) })).toBeVisible();
+  }
 });
 
 test("Reports → Work shows tasks by work type and how well they're classified", async ({ page }) => {
