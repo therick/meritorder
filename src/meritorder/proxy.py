@@ -819,7 +819,8 @@ class Gateway:
         except MediaError as e:
             return self.reject(client_fmt, e.status, e.message, e.kind)
         if image_model is not None:
-            return await chat_images.serve(self, principal, body, headers, client_fmt, wire, image_model, t0)
+            return await chat_images.serve(self, principal, body, headers, client_fmt, wire, image_model, t0, turn)
+        body = chat_images.without_images(body)
 
         async def run() -> Response:
             try:

@@ -5609,7 +5609,9 @@ with none, it's a new image. <code>image_config</code> takes the images API's op
 </tbody>
 </table></div>
 <p>Streamed requests get the same as events (a chunk with the images; <code>content_block_start</code> with each image;
-<code>response.output_item.done</code> with each). A stored-mode Responses chain doesn't record an image turn yet.</p>
+<code>response.output_item.done</code> with each). In a stored-mode Responses chain or conversation, an image turn is kept like
+any other: the next turn (<code>previous_response_id</code>) can refine its image. A chat model later in the same conversation gets
+it without the images (chat APIs take none from the assistant), with "[an image]" where one was.</p>
 <h4 id="routing-rerank">Rerank</h4>
 <pre><code class="language-bash">curl $GW/v1/rerank -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
   -d '{&quot;model&quot;: &quot;rerank-fast&quot;, &quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}'
