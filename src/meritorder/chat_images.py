@@ -183,7 +183,23 @@ def present(reply: dict, stream: bool, fmt: str, wire: str) -> Response:
 
 # ------------------------------------------------------------------------------------------------ the request
 
-async def serve(gw, principal, body: dict, headers: dict, fmt: str, wire: str, requested: str, t0: float) -> Response:
+def without_images(body: dict) -> dict:
+    """A chat request with the images on assistant messages (images made earlier in the conversation) left out: chat APIs
+    take no images from the assistant. A message left empty says an image was there."""
+    msgs = body.get("messages") or []
+    if not any(isinstance(m, dict) and m.get("role") == "assistant" and m.get("images") for m in msgs):
+        return body
+    out = []
+    for m in msgs:
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("images"):
+            m = {k: v for k, v in m.items() if k != "images"}
+            if not m.get("content") and not m.get("tool_calls"):
+                m["content"] = "[an image]"
+        out.append(m)
+    return {**body, "messages": out}
+
+
+async def serve(gw, principal, body: dict, headers: dict, fmt: str, wire: str, requested: str, t0: float, turn=None) -> Response:
     from . import images, media
     from .proxy import GatewayError
 
@@ -219,4 +235,21 @@ async def serve(gw, principal, body: dict, headers: dict, fmt: str, wire: str, r
     job.replay = lambda cached: present(cached, stream, fmt, wire)
     job.tags = {**job.tags, "chat_image": "1"}
     job.cache_body = {**(job.cache_body or {}), "chat_format": f"{fmt}:{wire}"}
-    return await media.run(gw, principal, headers, job, t0, fmt=fmt)
+    if turn is not None and turn.background:
+        return gw.reject(fmt, 400, "an image is made while you wait: leave out 'background'", "invalid_request_error")
+    if turn is not None:  # a stored chain or conversation: the reply keeps its id, and is kept like any turn
+        made = job.settle
+
+        def stored_settle(backend, route, answer) -> Outcome:
+            done = made(backend, route, answer)
+            reply = {**done.cacheable, "id": turn.rid, "store": turn.store}
+            held["reply"] = reply
+            done.reply, done.cacheable = present(reply, stream, fmt, wire), reply
+            return done
+
+        job.settle = stored_settle
+        job.cache_body = None  # a stored turn is its own: never answered from the cache
+    response = await media.run(gw, principal, headers, job, t0, fmt=fmt)
+    if turn is not None and held.get("reply") is not None:
+        await gw.stored.save(turn, held["reply"], None)
+    return response

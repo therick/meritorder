@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A stored Responses chain or conversation keeps its image turns: the next turn can refine the image, and a chat model
+  later in the chain gets the conversation with "[an image]" where one was.
 - Images in a chat: a chat request whose model is an image model, or that asks with `modalities: ["image"]`, gets an
   image back in its own format (OpenAI's `message.images`, Anthropic `image` blocks, Responses `image_generation_call`),
   streamed or not. The latest user message is the prompt; its images, or else the assistant's last image, are changed,

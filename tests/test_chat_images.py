@@ -144,3 +144,28 @@ def test_cli_makes_and_edits_images(live, tmp_path, capsys):
 async def test_responses_keep_the_image_options(client, gateway):
     r = await client.post("/v1/responses", headers=auth(), json={"model": "painter", "input": "x", "image_config": {"size": "1024x1024", "n": 2}})
     assert r.status_code == 200 and len(r.json()["output"]) == 2  # image_config reached the image request
+
+
+# --------------------------------------------------------------- a stored Responses chain
+
+async def test_a_stored_chain_keeps_its_images(client, gateway, monkeypatch):
+    from test_stored_responses import spy, stored_mode
+
+    monkeypatch.setenv("MERITORDER_RESPONSES_KEY", "test-responses-key")
+    stored_mode(gateway)
+    r1 = await client.post("/v1/responses", headers=auth(), json={"model": "painter", "input": "a lighthouse"})
+    assert r1.status_code == 200, r1.text
+    first = r1.json()
+    assert first["id"].startswith("resp_") and first["store"] is True
+    assert (await client.get(f"/v1/responses/{first['id']}", headers=auth())).json()["output"][0]["type"] == "image_generation_call"
+    # The next turn refines the image the chain made.
+    r2 = await client.post("/v1/responses", headers=auth(), json={"model": "painter", "input": "make it night", "previous_response_id": first["id"]})
+    assert r2.status_code == 200, r2.text
+    row = await last_row(gateway)
+    assert row["tags"]["image_edit"] == "1" and row["input_tokens"] == 520
+    # A chat model after it gets the conversation without the images (chat APIs take none from the assistant).
+    sent = spy(gateway, "mock-openai")
+    r3 = await client.post("/v1/responses", headers=auth(), json={"model": "small", "input": "thanks", "previous_response_id": r2.json()["id"]})
+    assert r3.status_code == 200, r3.text
+    assistant = [m for m in sent[-1]["messages"] if m["role"] == "assistant"]
+    assert assistant and all("images" not in m and m["content"] == "[an image]" for m in assistant)

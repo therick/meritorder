@@ -161,7 +161,14 @@ def responses_to_chat(body: dict) -> dict:
             messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
             if images:
                 pending_images.append(images)
-        # reasoning, web_search_call, image_generation_call, etc.: no Chat Completions equivalent; dropped
+        elif t == "image_generation_call" and item.get("result"):
+            # An image an earlier turn made (chat_images.py): the assistant's, as OpenRouter's `images`, so a request asking
+            # for an image can refine it; an ordinary chat request drops it (proxy.py).
+            flush_calls()
+            fmt = str(item.get("output_format") or "png").replace("svg", "svg+xml")
+            messages.append({"role": "assistant", "content": "",
+                             "images": [{"type": "image_url", "image_url": {"url": f"data:image/{fmt};base64,{item['result']}"}}]})
+        # reasoning, web_search_call, etc.: no Chat Completions equivalent; dropped
     flush_calls()
 
     out: dict[str, Any] = {"model": body.get("model"), "messages": messages}

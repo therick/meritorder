@@ -1739,7 +1739,9 @@ with none, it's a new image. `image_config` takes the images API's options (`siz
 | Responses API | `image_generation_call` output items, the image in `result` (as OpenAI's image tool returns it) |
 
 Streamed requests get the same as events (a chunk with the images; `content_block_start` with each image;
-`response.output_item.done` with each). A stored-mode Responses chain doesn't record an image turn yet.
+`response.output_item.done` with each). In a stored-mode Responses chain or conversation, an image turn is kept like
+any other: the next turn (`previous_response_id`) can refine its image. A chat model later in the same conversation gets
+it without the images (chat APIs take none from the assistant), with "[an image]" where one was.
 
 ### Rerank
 
