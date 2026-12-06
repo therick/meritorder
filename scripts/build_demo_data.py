@@ -665,6 +665,50 @@ class Demo:
                 **dict.fromkeys(SAVINGS_FIELDS, 0.0),
             })
 
+    async def media(self) -> None:
+        """Images, speech and rerank, as the gateway would record them: mobile's app art on GPT Image Flare (by token),
+        support's voice replies on Gemini TTS (by token: the text in, the audio out), platform's search reranked by Cohere
+        Rerank 5 Fast through OpenRouter (by token)."""
+        from meritorder.images import cost_of as image_cost
+        from meritorder.store import SAVINGS_FIELDS
+
+        rng = self.rng
+        kinds = [("mobile", email("lee.wong"), "image", "gpt-image-flare", 120), ("support-bots", email("nora.hill"), "speech", "gemini-tts", 160),
+                 ("platform", email("kim.nguyen"), "rerank", "rerank-fast", 400)]
+        for team, user, kind, name, count in kinds:
+            model = self.cfg.model(name)
+            if model is None:
+                continue
+            route = next((r for r in model.routes if r.backend in ("openai", "gemini", "openrouter")), model.routes[0])  # the demo's keys
+            p = route.cost_price()
+            for _ in range(count):
+                tin = tout = 0
+                tags = {"project": rng.choice(PROJECTS[team])}
+                if kind == "image":
+                    units = rng.choice([1, 1, 1, 2, 4])
+                    tin, tout = rng.randint(15, 60), units * rng.choice([272, 1056, 1056, 4160])
+                    cost = image_cost(p, {"input_tokens": tin, "output_tokens": tout}, units)[0]
+                    if rng.random() < 0.3:
+                        tags["image_edit"] = "1"
+                elif kind == "speech":  # about 25 audio tokens a second of speech, 15 characters a second
+                    units = rng.randint(80, 1200)
+                    tin, tout = units // 4, int(units * 25 / 15)
+                    cost = (tin * p.input + tout * (p.audio_output if p.audio_output is not None else p.output)) / 1e6
+                else:
+                    units = rng.randint(10, 80)
+                    tin = units * rng.randint(150, 400)
+                    cost = tin * p.input / 1e6
+                ts = self.now - timedelta(days=rng.uniform(0, 44), minutes=rng.randrange(600))
+                await self.store.record({
+                    "id": self.uuid(), "ts": ts, "user_id": user, "team": team, "key_id": "demo", "session_id": None, "tags": tags,
+                    "client_format": kind, "requested_model": rng.choice([name, name, kind]), "floor": None, "route_reason": None,
+                    "served_model": model.name, "upstream_model": route.model, "backend": route.backend, "backend_kind": "api", "status": 200,
+                    "error": None, "stream": False, "upgraded": False, "proxy_cache": False, "input_tokens": tin, "cache_read_tokens": 0,
+                    "cache_write_tokens": 0, "output_tokens": tout, "latency_ms": rng.randint(300, 9000), "ttft_ms": None,
+                    "actual_cost": cost, "served_api_cost": cost, "baseline_cost": cost, "list_cost": cost, "units": float(units),
+                    **dict.fromkeys(SAVINGS_FIELDS, 0.0),
+                })
+
     # ------------------------------------------------------------------ GPUs
 
     async def gpus(self) -> None:
@@ -1115,6 +1159,7 @@ async def main(seed: int) -> None:
     await demo.batches()
     await demo.ocr()
     await demo.transcriptions()
+    await demo.media()
     demo.store.ledger.sort(key=lambda r: r["ts"])  # written as it happened: the batches and judged labels came in between
     await demo.store.rollup(full=True)
     for (hour, backend) in sorted(demo.gpu_hours):  # what the controller accrues for each replica-hour
