@@ -450,7 +450,7 @@ config change, each deployment's new provisioner takes over its old one's launch
 | `resources.ports` | `serve.port` (8000), the gate; plus `kv_events_port` when `kv_events` is on. Nothing else. Given with each `any_of` entry, and left out for clouds where SkyPilot can't open ports (Vast, Mithril, Slurm): asking for them there would rule the cloud out, and those replicas are reached over SSH |
 | `resources.labels` | `meritorder-deployment: <backend>`, `meritorder-install: <install id>` |
 | `resources.autostop` | `{idle_minutes: autostop_minutes, down: true, wait_for: jobs}`, always |
-| `envs` | `MERITORDER_KEY_SHA256` (the key's hash, not the key), `MERITORDER_LEASE_SECONDS`, `MERITORDER_PORT`, `MERITORDER_UPSTREAM_PORT` |
+| `envs` | `MERITORDER_KEY_SHA256` (the key's hash, not the key), `MERITORDER_LEASE_SECONDS`, `MERITORDER_PORT`, `MERITORDER_UPSTREAM_PORT`. The gate also reads `MERITORDER_GRACE_SECONDS` (default 30): how long vLLM gets to stop before the gate kills it |
 | secrets | `HF_TOKEN`, from the controller's environment when it's set (a SkyPilot secret: not in the task file) |
 | `run` | Writes the gate (`replica_gate.py`) to `/tmp` and runs `python3 /tmp/meritorder_gate.py -- vllm serve <hf_id> --host 127.0.0.1 --port 8001` with the flags in [Inside the GPU pool](#inside-the-gpu-pool), then `vllm_args`, each token shell-quoted |
 

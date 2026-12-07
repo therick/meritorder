@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 03</div>
   <h1>Routing</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#images-pdfs-and-audio-in-a-chat">Images, PDFs and audio in a chat</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#media-endpoints">Media endpoints</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#images-pdfs-and-audio-in-a-chat">Images, PDFs and audio in a chat</a></li><li><a href="#requests-with-tools">Requests with tools</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#media-endpoints">Media endpoints</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -410,7 +410,14 @@ compared (<a href="#expected-total-cost-to-finish-the-task">Expected total cost<
 (<a href="decisions.html#72-named-tiers-a-route-listing-and-a-callers-data-policy">decision 72</a>). A chat tier is <code>auto</code> at a
 fixed level (frontier 5, standard 3, cheap 1), with the task (coding or general) taken from the request unless the tier
 sets one; an embedding tier is one model, by default the cheapest priced embedding model. The gateway owns the mapping:
-change <code>tiers</code> in the config and every caller follows. A model with the same name as a tier wins. <code>X-Route-Floor</code> still
+change <code>tiers</code> in the config and every caller follows.</p>
+<p>An embedding tier without a <code>model</code> stays on the model it first resolved to. Vectors from two models can't be
+compared, so a tier that followed the cheapest price would quietly fill an index with vectors that don't match the ones
+already in it. The worker records the first resolution with the prices (<code>tier_pins</code>), and every process loads it. If
+another model becomes the cheapest, or the pinned model's backends are off, the tier doesn't move: requests to it fail
+while its model can't serve, and an alert says which model it stays on and which is now cheapest. To move it, set
+<code>tiers.&lt;name&gt;.model</code>. A deployment without the worker (a YAML file only, prices from <code>meritorder prices</code>) gets its pin
+from that command; until one exists the tier is the cheapest model, so set <code>model</code> there. A model with the same name as a tier wins. <code>X-Route-Floor</code> still
 overrides a tier's level. The ledger records the tier's name as the requested model.</p>
 <pre><code class="language-yaml">tiers:
   frontier: {level: 5}
@@ -512,6 +519,11 @@ in use is the session's team's; batch requests have no session and count none.</
 </tr>
 </tbody>
 </table></div>
+<p>A warm cache is one model's on one backend. A provider keeps a cache per model, so another model on the session's
+backend is as cold as a model anywhere else, and is priced with its rebuild.</p>
+<p>The cache-read price comes from the live list. A model the list prices without a cache-read price doesn't discount
+cached input, so its cache-read price is its input price, for ranking and in the ledger alike. Only a price with no
+known source for caching (one written in the config without <code>cache_read</code>, a GPU's) defaults to a tenth of the input price.</p>
 <p>On a GPU deployment the cache belongs to one replica, so the share still cached is per replica; how it's
 known (vLLM's KV events, an estimate from its KV-cache metrics, or the cache TTL) is in
 <a href="caching-and-sessions.html#gpu-replicas-which-one-holds-the-cache">04</a>.</p>
@@ -2078,6 +2090,13 @@ floor. A model the client names is sent the request anyway, with a note in the r
 LiteLLM's (<code>supports_vision</code>, <code>supports_pdf_input</code>, <code>supports_audio_input</code>, <code>supports_video_input</code>) when prices are
 refreshed, any route's list counting; it can be set per model. A model neither list knows isn't ruled out. <code>/v1/models</code>
 and <code>/v1/routes</code> show it, and so does the Models page.</p>
+<h2 id="requests-with-tools">Requests with tools</h2>
+<p>A request that carries <code>tools</code> needs a model that calls them. When <code>auto</code> or a tier chooses, the models known not to
+are ruled out, as the ones that can't read an image are ("ruled out x (no tool calling)"). Whether a model calls tools
+comes from OpenRouter's list (<code>supported_parameters</code>, which says so either way) and LiteLLM's
+(<code>supports_function_calling</code>, counted only when true) when prices are refreshed; <code>tools: true</code> or <code>false</code> on a model
+sets it by hand. A model no list knows isn't ruled out, and when every model at the level is known not to call tools
+the request is sent anyway. A model the client names always gets the request.</p>
 <h2 id="context-windows">Context windows</h2>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
 <ul>
@@ -2343,7 +2362,10 @@ route of the same model that can, it goes there; with none, it's refused with a 
 models that can (<code>/v1/capabilities</code> lists each OCR model's features under <code>ocr_route.features</code>). Nothing asked for is
 dropped. A provider's own options beyond these go in <code>provider_options</code> (an object, passed as it is: Mistral's request
 fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>ocrHighResolution</code>, <code>queryFields</code>; a chat model's
-<code>temperature</code>), and the request is tagged <code>provider_options</code>.</p>
+<code>temperature</code>), and the request is tagged <code>provider_options</code>. They add to the request and can't replace part of it: one
+that names a standard option (<code>document</code>, <code>pages</code>, an annotation format), Document Intelligence's own name for the
+document (<code>base64Source</code>, <code>urlSource</code>), or what the gateway writes for a chat model (<code>model</code>, <code>messages</code>, <code>system</code>,
+<code>max_tokens</code>) is refused with a 400 naming it.</p>
 <p><strong>Providers.</strong> Mistral's OCR API as it is. Azure Document Intelligence (<code>azure-read</code>, <code>azure-layout</code>; the
 <code>azure-docintel</code> backend, on the Foundry resource's Document Intelligence endpoint with the Foundry key, off until
 <code>MERITORDER_AZURE_DOCINTEL=true</code>): the analysis is started and its result polled (only ever at the provider's own host);
@@ -2351,17 +2373,21 @@ its paragraphs become blocks (their roles, on layout, the block types: title, he
 its words words, its polygons the coordinates. A chat model that reads images and PDFs (<code>gemini-ocr</code>, <code>claude-ocr</code>,
 or one of your own, such as olmOCR, dots.ocr or PaddleOCR-VL on vLLM) is asked to write the document out as markdown,
 page by page; <code>defaults: {prompt: ...}</code> replaces its instructions. It gives text only, takes the document only in the
-request, and is priced by its tokens.</p>
+request, and is priced by its tokens. It may write as much as the model can (its <code>max_output_tokens</code>; with none known,
+the provider's own limit, or <code>default_max_tokens</code> on Anthropic's API, which needs one). A document longer than that
+isn't returned cut short: the request is answered with a 400 that says which page the model reached, and the ledger
+records what the provider charged. Send such a document in parts, or to a model that reads page by page.</p>
 <p><strong>Routing</strong> is the embeddings rule: OCR models (<code>kind: ocr</code>) are never swapped for one another, so a request goes only to
 backends serving the model it names, the cheapest healthy one that can honor what's asked first, with fallback. No
 model, or <code>ocr</code>, is the <code>ocr</code> tier: the cheapest priced OCR model with a backend that's on (a chat model counted at about
 3,000 tokens in and 2,500 out a page), unless <code>tiers.ocr.model</code> names one. Mistral's models in Foundry read a document
 only from the request, so a document given by URL skips them.</p>
 <p><strong>Prices</strong> are per page (<code>per_page</code>, and <code>per_annotated_page</code> for a request asking for annotations), from LiteLLM's list
-like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, or an
-inline PDF's page objects), and the per-request cost limit applies to that; a document whose pages can't be counted (at a
-URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request names its <code>pages</code>. What's
-charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
+like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, an
+inline PDF's page objects, a TIFF's pages), and the per-request cost limit applies to that. What the file is comes from
+its own bytes, not from what the request calls it: a PDF sent as an <code>image_url</code> is counted as a PDF. A document whose
+pages can't be counted (at a URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request
+names its <code>pages</code>. What's charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
 <code>client_format</code> <code>ocr</code>, and <code>ocr_annotated</code> as a tag. The data-policy headers, budgets, rate limits and the opt-in
 response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
 <p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
@@ -2371,12 +2397,19 @@ untrusted content, like a web fetch (<a href="auth-and-spend.html#request-screen
 points at the gateway and works unchanged. All of them are routed by the OCR rule: a model of the endpoint's kind is
 never swapped for another, a request goes only to backends serving the model it names, the cheapest healthy one first,
 with fallback, and no model (or the kind's name) is the kind's tier, the cheapest priced model of the kind unless
-<code>tiers.&lt;kind&gt;.model</code> names one. Around that, everything a chat request gets: the caller's team and its allowed models
+<code>tiers.&lt;kind&gt;.model</code> names one. Healthy is the embeddings rule too: a backend that's being skipped, or whose GPUs are
+stopped, isn't a route, nor is one where this model is cooling down (rate limited there, with a Retry-After); when
+every route is over capacity, the one that frees up first is tried rather than refuse. Around that, everything a chat request gets: the caller's team and its allowed models
 and backends, the data-policy headers, budgets and rate limits, the per-request cost limit (on the most the request can
 cost, worked out before it's sent), tags, the ledger and the opt-in response cache (<a href="decisions.html#86-media-endpoints-each-in-the-api-its-clients-speak-routed-like-embeddings">decision 86</a>).</p>
 <p>Each kind is priced in its provider's own unit, from LiteLLM's list like other direct-API prices, and by token where the
 provider bills tokens and reports them. The ledger records the amount in that unit (<code>units</code>) and the kind as
-<code>client_format</code>; the Models page shows the prices, and Reports by model, Requests and the live feed show the units.</p>
+<code>client_format</code>; the Models page shows the prices, and Reports by model, Requests and the live feed show the units.
+Where a provider reports neither the amount nor tokens (audio whose length can't be read, answered as plain text; a
+speech model priced by token on a server that answers the audio alone), the charge is the gateway's estimate, never
+nothing, and the row is tagged <code>usage: estimated</code>. A request the provider answered and charged for with nothing to
+return (every image declined, an OCR reply cut off) is a 400 for the caller, recorded with that cost; it doesn't count
+against the backend's health, and isn't tried again elsewhere.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -2428,7 +2461,11 @@ model that can't honor one asked for is skipped, or the request refused naming i
 <code>features</code> in its config replaces it (the shipped OpenAI transcription models declare theirs, as OpenAI's API answered
 on 5 December 2026). A provider's own options beyond the standard ones go in <code>provider_options</code> (a JSON object; a form
 field holding one, for speech to text), merged into what's sent as they are, and the request is tagged
-<code>provider_options</code>. Anything else that isn't a standard option is refused as an unknown field.</p>
+<code>provider_options</code>. They add to a request and never replace part of it: an option there that names a standard field
+(<code>model</code>, <code>input</code>, <code>prompt</code>, <code>n</code>, <code>quality</code>, <code>documents</code>, <code>top_n</code>, <code>stream</code>, ...), or a provider's own name for one
+(<code>voice_id</code>, <code>top_k</code>, <code>input_references</code>, Gemini's <code>generationConfig.candidateCount</code>), is refused with a 400 saying
+which field to use, since it would change what was checked and priced. Anything else that isn't a standard option is
+refused as an unknown field.</p>
 <p><strong>Speech to text</strong> (<code>feature</code>: the option)</p>
 <div class="table-wrap"><table>
 <thead>
@@ -2642,9 +2679,12 @@ curl $GW/v1/audio/transcriptions -H &quot;authorization: Bearer $KEY&quot; -F fi
 meritorder transcribe call.m4a --language en                                                                # the text, from the CLI
 </code></pre>
 <p>The request is OpenAI's: <code>file</code>, <code>model</code>, <code>language</code>, <code>prompt</code>, <code>response_format</code> (<code>json</code>, <code>text</code>, <code>srt</code>, <code>vtt</code>,
-<code>verbose_json</code>, <code>diarized_json</code>), <code>temperature</code>, <code>timestamp_granularities[]</code>, <code>include[]</code>, <code>chunking_strategy</code>,
-<code>known_speaker_names[]</code> with <code>known_speaker_references[]</code>, <code>keywords[]</code>. It goes to OpenAI-shaped providers (OpenAI,
-Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
+<code>verbose_json</code>, <code>diarized_json</code>), <code>temperature</code>, <code>timestamp_granularities[]</code>, <code>include[]</code>, <code>chunking_strategy</code>
+(<code>auto</code>, a JSON object, or a part per key as OpenAI's SDKs send it: <code>chunking_strategy[type]=server_vad</code>),
+<code>known_speaker_names[]</code> with <code>known_speaker_references[]</code> (each a data URI of a short clip, up to 8 MB; any other
+field up to 1 MB), <code>keywords[]</code>, and <code>languages[]</code> (several language hints, for a server that takes more than the one
+<code>language</code>; sent on as it came, and refused for Mistral, which doesn't take it). It goes to OpenAI-shaped providers
+(OpenAI, Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
 some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
 <code>srt</code> and <code>vtt</code> from its segments, <code>diarized_json</code> with its speakers (<code>diarize</code>), <code>keywords[]</code> as its <code>context_bias</code>,
 known speakers as its <code>speaker_references</code>. An option Mistral doesn't take (<code>prompt</code>, say) is refused with a 400 naming
@@ -2652,8 +2692,9 @@ it, not dropped. Streaming (<code>stream=true</code>) isn't supported yet.</p>
 <p><strong>Prices</strong> are per second of audio (<code>per_second</code>), or per token where the provider bills tokens and reports them
 (<code>audio_input</code>, <code>input</code>, <code>output</code> per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
 before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
-can't be read is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports, else that
-length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). <code>x-meritorder-audio-seconds</code> gives the length.</p>
+can't be read (WebM, say) is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports,
+else that length; when the length couldn't be read and the provider reports none (a <code>text</code>, <code>srt</code> or <code>vtt</code> reply), it's
+that longest length, and the row is tagged <code>usage: estimated</code>. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). <code>x-meritorder-audio-seconds</code> gives the length.</p>
 <p>A transcript is someone else's words, so screening counts a shell command running <code>meritorder transcribe</code> as untrusted
 content, like <code>meritorder ocr</code> (<a href="auth-and-spend.html#request-screening">06</a>).</p>
 <h3 id="text-to-speech">Text to speech</h3>
@@ -2696,11 +2737,16 @@ sends one still works.</p>
 </tbody>
 </table></div>
 <p>An option a provider doesn't take (<code>speed</code> on Mistral or Gemini, <code>aac</code> on Mistral, <code>mp3</code> on Gemini) is refused with a
-400 naming it. OpenAI's own text-to-speech models shut down on 6 January 2027, so none ships. The text's length is known
-before sending, so the per-request limit applies to the most it can cost: exact per character; for a model priced by
-token, three audio tokens a character; for one priced by the second, a tenth of a second a character. With secret
-scanning on for the team, a key in the text is replaced before it's sent, as in a chat request. The ledger counts the
-characters (<code>units</code>).</p>
+400 naming it. OpenAI's own text-to-speech models shut down on 6 January 2027, so none ships. <code>input</code> and <code>instructions</code>
+together may be 20,000 characters. The text is known before sending, so the per-request limit applies to the most it
+can cost: exact per character; for a model priced by the second, the longest the text can take to say (a tenth of a
+second for a letter, a space or plain punctuation, six tenths for anything else: a digit or a symbol is a word or
+several aloud), divided by <code>speed</code>; for one priced by token, 30 audio tokens for each of those seconds and a token for
+each 3 characters in, the instructions counted with the text. A model priced by token on a provider that reports no
+tokens (an OpenAI-shaped server) is charged from the audio's length, at 25 tokens a second, and the text's, and its row
+is tagged <code>usage: estimated</code>. With secret scanning on for the team, a key in the text is replaced before it's sent, as
+in a chat request. The ledger counts the characters (<code>units</code>). With the response cache on, a request is keyed with the
+model's defaults in it, so changing a model's default voice doesn't serve the old voice's audio.</p>
 <h3 id="images">Images</h3>
 <pre><code class="language-bash">curl $GW/v1/images/generations -H &quot;authorization: Bearer $KEY&quot; -H &quot;content-type: application/json&quot; \
   -d '{&quot;model&quot;: &quot;flux-klein&quot;, &quot;prompt&quot;: &quot;an orange lighthouse, flat illustration&quot;, &quot;size&quot;: &quot;1024x1024&quot;}'
@@ -2710,7 +2756,8 @@ curl $GW/v1/images/edits -H &quot;authorization: Bearer $KEY&quot; -F model=gpt-
 <code>output_compression</code>, <code>moderation</code> and the rest of its fields (OpenRouter's <code>aspect_ratio</code>, <code>resolution</code> and <code>seed</code>
 too); an edit takes the same with <code>images: [{"image_url": ...}]</code> and <code>mask</code>, as JSON, or OpenAI's multipart upload
 (<code>image[]</code>, <code>mask</code>), sent on as JSON with the files as data URIs. A file id is refused (it belongs to one provider's
-account). The reply is OpenAI's: <code>data[].b64_json</code>, and <code>usage</code>. Streaming (<code>stream</code>, partial images) isn't supported yet.</p>
+account). The reply is OpenAI's: <code>data[].b64_json</code>, and <code>usage</code>. Streaming (<code>stream</code>, partial images) isn't supported yet.
+Gemini answers the image itself, so <code>response_format: url</code> is refused there by name.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -2744,6 +2791,12 @@ applies. An OpenRouter image model's price is read from its endpoints list (<cod
 are refreshed. An option a provider doesn't take (a mask, <code>background</code>, JPEG on Gemini) is refused by name. With secret
 scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (<code>units</code>), and an edit is
 tagged <code>image_edit</code>.</p>
+<p>Gemini makes one image a request, so with <code>n</code> above 1 some can be made and others not. The ones made are returned and
+charged (a declined one's thinking too, as Google bills it), and the reply says how many are missing and why:
+<code>x-meritorder-images</code> (returned), <code>x-meritorder-images-declined</code> (refused under Google's content policy) and
+<code>x-meritorder-images-failed</code> (an error). Such a reply isn't kept in the response cache. When none is made because the
+prompt was declined, the answer is a 400 naming the reason (<code>IMAGE_SAFETY</code>, ...), on the ledger with what was charged;
+it isn't a backend failure, and the images aren't made again on another route.</p>
 <h3 id="images-in-a-chat">Images in a chat</h3>
 <p>A chat request that asks for an image gets one, in the client's own format: its model is an image model (<code>nano-banana</code>,
 <code>gpt-image</code>, <code>flux</code>, ..., or the <code>image</code> tier), or it asks with OpenAI's <code>modalities: ["image", "text"]</code> and names no chat
@@ -2758,7 +2811,8 @@ meritorder image &quot;make it blue&quot; --edit bike.png -o blue.png
 </code></pre>
 <p>The prompt is the latest user message's text. The images it changes are those in that message, or else the last image
 the assistant returned, so a thread refines one picture turn by turn ("make the bicycle blue, keep everything else");
-with none, it's a new image. <code>image_config</code> takes the images API's options (<code>size</code>, <code>quality</code>, <code>n</code>, <code>aspect_ratio</code>,
+with none, it's a new image. A message with more images than an edit takes (16) is refused, not cut to the first 16.
+<code>image_config</code> takes the images API's options (<code>size</code>, <code>quality</code>, <code>n</code>, <code>aspect_ratio</code>,
 <code>output_format</code>, <code>background</code>, ...; the standard options above, checked the same way). The reply:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -2793,13 +2847,17 @@ it without the images (chat APIs take none from the assistant), with "[an image]
 <p>The API is Cohere's v2, which Jina, vLLM, OpenRouter and LiteLLM share (<code>/v2/rerank</code> too, the path Cohere's SDKs use):
 <code>query</code>, <code>documents</code> (strings or <code>{"text": ...}</code>, up to 1,000), <code>top_n</code>, <code>return_documents</code>, <code>max_tokens_per_doc</code>. The
 reply is <code>results</code> (each document's <code>index</code> and <code>relevance_score</code>, most relevant first, with <code>document</code> when asked for)
-and <code>usage</code>. It goes to OpenRouter (Cohere Rerank 5 Pro and Fast, Voyage Rerank 3, Qwen3 Reranker), Cohere's own API,
-Jina, a self-hosted vLLM or Text Embeddings Inference server as it came, and to Voyage AI with <code>top_n</code> as its <code>top_k</code>.
+and <code>usage</code>. A document is its text: Cohere's v1 structured documents (other keys beside <code>text</code>, picked with
+<code>rank_fields</code>) aren't in the v2 API, so both are refused by name rather than dropped. It goes to OpenRouter (Cohere
+Rerank 5 Pro and Fast, Voyage Rerank 3, Qwen3 Reranker), Cohere's own API, Jina and a self-hosted vLLM server as it
+came, and to Voyage AI with <code>top_n</code> as its <code>top_k</code>. Text Embeddings Inference's own <code>/rerank</code> is a different shape
+(<code>texts</code> in, a bare list with <code>score</code> out) and isn't spoken: serve the model with vLLM, or put a Cohere-shaped proxy in
+front of it.
 The <code>cohere</code>, <code>voyage</code> and <code>jina</code> backends are off until their keys are set (<code>COHERE_API_KEY</code>, <code>VOYAGE_API_KEY</code>,
 <code>JINA_API_KEY</code>); OpenRouter's key already reaches the first two's models.</p>
 <p><strong>Prices</strong> are what the provider reports (OpenRouter), else per search (<code>per_query</code>: one search for each 100 documents,
-as Cohere bills), else by token. The documents' length bounds the tokens before sending, so the per-request limit
-applies. Secret scanning covers the query and the documents. The ledger counts the documents (<code>units</code>).</p>
+as Cohere bills, a document longer than 500 tokens counting once for each 500), else by token. The documents' length
+bounds the tokens and the searches before sending, so the per-request limit applies. Secret scanning covers the query and the documents. The ledger counts the documents (<code>units</code>).</p>
 <h2 id="when-a-model-refuses">When a model refuses</h2>
 <p>Some models decline requests through safety classifiers (Claude returns HTTP 200 with
 <code>stop_reason: "refusal"</code>; OpenAI-style APIs use <code>finish_reason: "content_filter"</code>; Gemini's native API
@@ -2807,7 +2865,9 @@ blocks the prompt or stops with <code>SAFETY</code>, <code>RECITATION</code> and
 <code>content_filter</code>). For <code>auto</code> requests, Merit Order retries on the next eligible model:</p>
 <ul>
 <li>Streams are buffered only until the first content arrives, so a refusal before any content is
-  retried invisibly; one that arrives after content has started streams through.</li>
+  retried invisibly; one that arrives after content has started streams through. So does one that comes after the
+  gateway stopped waiting for content (<code>routing.stream_commit_seconds</code>, 10 s:
+  <a href="request-flow.html#while-a-stream-hasnt-started">02</a>).</li>
 <li>The refused attempt is recorded in the ledger (it cost tokens), and the response carries
   <code>x-meritorder-refused-by</code>.</li>
 <li>A model the client named is never substituted. Teams can turn this off (<code>refusal_fallback: false</code>).</li>
@@ -2902,6 +2962,14 @@ Measured scores from evals (<code>source: config</code>) are on their own scale,
 <tr>
 <td><code>max_tokens</code> (or none)</td>
 <td>A client's own limit is kept (lowered only to the model's maximum). Without one, the reply may be as long as the model can write (<code>max_output_tokens</code>, from the price catalog), less what won't fit in the context window or under the per-request cost limit. <code>x-meritorder-max-tokens</code> and <code>x-meritorder-max-tokens-source</code> on the reply say how much was allowed and why. A request whose own limit could cost more than <code>safeguards.max_request_usd</code> ($25 in the shipped config) on every route is refused.</td>
+</tr>
+<tr>
+<td><code>n</code> (chat completions)</td>
+<td>The provider writes and bills every choice, so the per-request cost limit counts <code>n</code> replies: <code>max_tokens</code> × <code>n</code> with a limit set by the client, and without one the allowance is shared between them. A whole number from 1 to 128. The ledger's cost is the provider's reported usage, which covers every choice.</td>
+</tr>
+<tr>
+<td><code>service_tier</code></td>
+<td><code>auto</code>, <code>default</code>, <code>standard_only</code> and <code>flex</code> are passed on. <code>priority</code> (and any tier the gateway doesn't know) is refused with a 400: it's billed above the route's price, and the gateway has no price for it, so its cost and the limits would be wrong. A <code>flex</code> request is recorded at the route's standard price, which is more than it cost.</td>
 </tr>
 <tr>
 <td><code>X-MeritOrder-Backend: &lt;name&gt;</code> (admins, and eval runs)</td>

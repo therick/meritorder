@@ -170,6 +170,8 @@ top and [what's verified](docs/README.md#whats-verified-and-what-still-needs-liv
 | Spend | Organization, team and user monthly budgets, each one total (the ledger, running batches' reservations and, for the organization, GPU time, idle included); a GPU budget and fleet caps; a per-request cost ceiling; per-session spend caps; requests- and tokens-per-minute limits; allow and deny lists for models and backends; all editable on the console's Controls page |
 | Console | At `/ui/` (dark by default). Dispatch (merit-order stack from real traffic, live request feed, backend health, GPU fleet, needs-attention), Reports (Overview, Breakdown, Requests, Batches, Levels, Work, Security, Bills, Learned router), GPUs (with what-if and controls), Controls, Backends, Models (Models and routes, Evals, GPU break-even), Teams, People, Keys, Config (forms for Teams, Models, Backends, Routing, Access and Reporting, plus raw YAML; validate, version history, restore; every gateway reloads it), My usage |
 | Reporting | A ledger with savings by cause, and each task's work type (bug fix, tests, review, ...) from rules or a local embedding model; self-hosting savings counted after what the GPUs cost (below zero when they cost more); spend split into APIs and GPUs; a request for a model with no known price refused, never served free; spend counters checked against the ledger; a reports API; CSV; JSONL, CSV or Parquet ledger export to a file or S3; bills from Anthropic, OpenAI, AWS (Cost Explorer or CUR 2.0), GCP and Azure (Cost Management or its exports) checked against the ledger; `meritorder usage`; Prometheus metrics and a Grafana dashboard; OpenTelemetry traces; budget and spike alerts and weekly digests to a webhook; an optional ClickHouse copy of the ledger for very large deployments |
+| Security | Opt-in per team, shadow mode first: secret scanning on prompts (redact or block), input normalization (encodings, hidden Unicode, lookalikes), risky tool calls in answers held back, sessions that read untrusted content routed to the models that resist injection best, parallel moderation (shadow, route or refuse), and a sampled audit after the fact (Reports → Security) |
+| Agents and tools | An MCP gateway: agents reach MCP servers through one door, with tool definitions pinned and changes held for an admin, keys in tool arguments and results recorded or blocked, per-team tool allow-lists and per-tool limits, every call logged; agents sign in with OAuth, approved in the console; `meritorder setup` for Claude Code, Codex and pi |
 | Deployment | Docker Compose, a Helm chart, CI (tests, audits, Helm lint and render checks, a Compose smoke test, console browser tests), a release workflow for signed multi-arch images |
 
 Not built yet: resuming a Responses API background stream (`starting_after`), and batch embeddings on GPUs. The status of each area is in [docs/README.md](docs/README.md#status).
@@ -193,8 +195,9 @@ every doc in reading order, with a glossary:
 - **0.0.1 (now):** everything above is built; most of it is tested only against mocks.
 - **0.1.0:** the live checks: each provider's smoke test, a full GPU cycle on SkyPilot, Entra and Google
   sign-in from real tenants, each provider's batch API and bills, and Kubernetes on real GPUs.
-- **Next (planned):** request security, opt-in per team and in shadow mode first: secret scanning on prompts and
-  responses, input normalization, prompt-injection signals in agent sessions, parallel moderation, and a sampled audit.
+- **Request security (built; running it on real traffic is next):** opt-in per team and in shadow mode first:
+  secret scanning on prompts, input normalization, prompt-injection signals in agent sessions, parallel moderation,
+  and a sampled audit. Next there: secret scanning on responses as they stream.
 - **Later:** ideas the docs mention, such as resuming a background response's stream and batch embeddings on GPUs.
 
 ## Development

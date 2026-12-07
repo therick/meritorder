@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 07</div>
   <h1>Deployment</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#two-supported-ways-to-run-it">Two supported ways to run it</a></li><li><a href="#containers">Containers</a></li><li><a href="#topology-laptop--single-vm">Topology: laptop / single VM</a></li><li><a href="#quickstart">Quickstart</a></li><li><a href="#topology-production-kubernetes">Topology: production (Kubernetes)</a></li><li><a href="#gpus-on-your-kubernetes-cluster">GPUs on your Kubernetes cluster</a></li><li><a href="#skypilot-gpus">SkyPilot GPUs</a></li><li><a href="#performance-and-scaling">Performance and scaling</a></li><li><a href="#ingress-and-tls">Ingress and TLS</a></li><li><a href="#configuration">Configuration</a></li><li><a href="#secrets">Secrets</a></li><li><a href="#helm-values-worth-knowing">Helm values worth knowing</a></li><li><a href="#the-console-demo">The console demo</a></li><li><a href="#open-source-hygiene">Open-source hygiene</a></li><li><a href="#supply-chain-security">Supply-chain security</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#two-supported-ways-to-run-it">Two supported ways to run it</a></li><li><a href="#containers">Containers</a></li><li><a href="#topology-laptop--single-vm">Topology: laptop / single VM</a></li><li><a href="#quickstart">Quickstart</a></li><li><a href="#topology-production-kubernetes">Topology: production (Kubernetes)</a></li><li><a href="#gpus-on-your-kubernetes-cluster">GPUs on your Kubernetes cluster</a></li><li><a href="#skypilot-gpus">SkyPilot GPUs</a></li><li><a href="#performance-and-scaling">Performance and scaling</a></li><li><a href="#stopping-a-gateway">Stopping a gateway</a></li><li><a href="#ingress-and-tls">Ingress and TLS</a></li><li><a href="#configuration">Configuration</a></li><li><a href="#secrets">Secrets</a></li><li><a href="#helm-values-worth-knowing">Helm values worth knowing</a></li><li><a href="#the-console-demo">The console demo</a></li><li><a href="#open-source-hygiene">Open-source hygiene</a></li><li><a href="#supply-chain-security">Supply-chain security</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -281,11 +281,17 @@ Kubernetes, build and push them to your own registry). From then on, tag <code>v
 budgets read live in Redis, but the ledger in Postgres is the source of truth. A Redis that restarts empty seeds each
 counter from the ledger on the next request. A Redis restored from an old snapshot (an RDB file, a replica that was
 behind) would have counters that exist but are behind the ledger, and people over budget would get through. The worker
-checks every counter of the month against the ledger each cycle and corrects one that's off by the same amount twice
+checks every counter of the month against the ledger each cycle and corrects one that's off the same way twice
 running (<a href="auth-and-spend.html#budgets">06</a>), so that heals in about two minutes, but with no snapshot it doesn't
-happen at all. Nothing else in Redis needs to outlive it: sessions are routing hints, the response cache and the
+happen at all. Nothing in Redis needs to outlive it: sessions are routing hints, the response cache and the
 compression decisions are caches, and alerts that were deduplicated there may be sent once more. With a managed Redis,
 turn snapshots and AOF off, or accept the two minutes after a restore.</p>
+<p>That includes the GPU tier. What the capacity controller knows about each deployment (running or not, how many
+replicas, when it was last billed) is published to Redis for the gateways, and kept in Postgres. After a Redis restart
+the controller reads it from Postgres on its next cycle and publishes it again; nothing is stopped, the GPU time across
+the restart is billed, and the gateways route to the GPUs again within a minute
+(<a href="gpu-autoscaling.html#controller-loop-every-60-s---interval">05</a>). Before this was so, a Redis restart made every
+running deployment look off: don't run a controller older than that against a Redis without persistence.</p>
 <p>In the compose stack every Merit Order service but the compressor is built with SkyPilot in its own environment
 (<code>SKYPILOT_VERSION</code>, default 0.14.2; empty leaves it out), so the gateway prices GPUs for the console's break-even itself;
 price lookups use no credentials, so the gateway's image keeps the smaller <code>aws,gcp,kubernetes,lambda</code> extras. In the
@@ -393,7 +399,8 @@ API (the <code>vertex-gemini-native</code> backend). The Gemini API with a Googl
     gw1 &amp; gw2 &amp; gw3 --&gt; apis[&quot;API backends&quot;]
     gw1 &amp; gw2 &amp; gw3 -.-&gt; otel[&quot;OpenTelemetry →&lt;br/&gt;Grafana / Datadog / ...&quot;]</pre></figure>
 <ul>
-<li>Gateways are stateless; scale with HPA on CPU.</li>
+<li>Gateways are stateless; scale with HPA on CPU. A pod that's stopped lets its open streams finish
+  (<a href="#stopping-a-gateway">Stopping a gateway</a>).</li>
 <li>One controller is active at a time, enforced by a Postgres advisory lock; a standby is fine.</li>
 <li>Very large deployments can add ClickHouse (ClickHouse Cloud, or one you run) for reports: <code>reporting.clickhouse.url</code>. The
   chart doesn't run it. The worker copies the ledger there; Postgres stays the record.</li>
@@ -831,12 +838,60 @@ ClickHouse copy of the ledger answers the long ranges and tag breakdowns (<a hre
 </tbody>
 </table></div>
 <p>Request bodies are capped at 32 MB (<code>MERITORDER_MAX_BODY_MB</code>; Anthropic's own limit), 64 KB for
-sign-in, and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on <code>/v1/files</code>, 256 MB on
+sign-in and the OAuth endpoints agents register and get tokens at (<code>/auth/*</code>, <code>/oauth/*</code>: they answer without a key),
+and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on <code>/v1/files</code>, 256 MB on
 <code>/v1/messages/batches</code>). Larger ones get a 413 before the handler reads them (at once when the
 <code>Content-Length</code> says so, or as soon as a body sent without one passes the limit). An ingress in front needs room for those too
 (nginx: <code>nginx.ingress.kubernetes.io/proxy-body-size</code>). A backend's answer is capped the same way, at the largest of
 those (512 MB once decompressed, whole or as a stream): past it the gateway drops the connection and treats it as a
 broken one, so a backend at a <code>base_url</code> an admin set can't make a gateway hold more.</p>
+<h2 id="stopping-a-gateway">Stopping a gateway</h2>
+<p>A rollout, the autoscaler scaling in, a node drain, <code>docker compose up</code> after a change: each stops gateways that have
+streams open, some of them minutes long. A gateway told to stop (SIGTERM) does this:</p>
+<ol>
+<li>Refuses new connections and closes idle ones.</li>
+<li>Lets open requests finish, for <code>MERITORDER_SHUTDOWN_SECONDS</code> (570; <code>meritorder serve --shutdown-seconds</code>).</li>
+<li>Cuts the streams still open then. Each is written to the ledger as broken off: status 499, with what it used so far
+   (the provider bills that much), as when a client disconnects.</li>
+<li>Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
+   again (<a href="auth-and-spend.html#budgets">06</a>).</li>
+</ol>
+<p>Whatever stops the process kills it after its own grace period, and that must be longer, or the streams die anyway and
+their ledger rows with them:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Where</th>
+<th>The grace period</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Helm</td>
+<td><code>gateway.terminationGracePeriodSeconds</code></td>
+<td>600. The chart sets <code>MERITORDER_SHUTDOWN_SECONDS</code> to that minus <code>gateway.preStopSeconds</code> minus 25 (570), or to <code>gateway.shutdownSeconds</code></td>
+</tr>
+<tr>
+<td>Compose</td>
+<td><code>stop_grace_period</code> on the gateway (<code>MERITORDER_STOP_GRACE_PERIOD</code>)</td>
+<td>10m. Docker's own default is 10 seconds</td>
+</tr>
+<tr>
+<td>Anything else (systemd, ECS, Nomad)</td>
+<td>Its stop timeout</td>
+<td>Set it above <code>MERITORDER_SHUTDOWN_SECONDS</code> plus half a minute</td>
+</tr>
+</tbody>
+</table></div>
+<p>On Kubernetes a pod that's stopping is taken out of the Service's endpoints at the same moment it's told to stop, and
+proxies take a moment to notice. So the chart's <code>preStop</code> hook sleeps <code>gateway.preStopSeconds</code> (5) first: the pod keeps
+accepting requests until nothing sends it any. With nothing open a gateway stops at once; the grace period is only how
+long the longest stream may still run. A lower <code>terminationGracePeriodSeconds</code> makes rollouts faster and cuts more
+streams.</p>
+<p>Checked with a real <code>meritorder serve</code> process and a real SIGTERM in the middle of a stream
+(<code>tests/test_shutdown.py</code>): the stream is cut after the shutdown time and its row is in the ledger. Not checked on a
+cluster: the preStop hook and the endpoint timing.</p>
 <h2 id="ingress-and-tls">Ingress and TLS</h2>
 <p>Merit Order is a plain HTTP service. It runs behind whatever the organization already uses: a cloud
 load balancer, an existing ingress controller, NGINX, Envoy. Nothing requires a proxy in front of
@@ -1328,6 +1383,11 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <td><code>gateway.autoscaling</code></td>
 <td>on, 2 to 10 pods at 70% CPU</td>
 <td>HPA on CPU; <code>gateway.podDisruptionBudget.minAvailable</code> is 1</td>
+</tr>
+<tr>
+<td><code>gateway.terminationGracePeriodSeconds</code>, <code>gateway.preStopSeconds</code>, <code>gateway.shutdownSeconds</code></td>
+<td>600, 5, blank (570)</td>
+<td>How long a stopping pod's open streams may finish before they're cut and recorded (<a href="#stopping-a-gateway">Stopping a gateway</a>)</td>
 </tr>
 <tr>
 <td><code>worker.metricsPort</code></td>

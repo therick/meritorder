@@ -409,6 +409,11 @@ Built, and tested against mocks (decision 59, [03](03-routing.md#your-own-traffi
 - **SDKs and apps.** OpenAI Chat Completions, OpenAI Responses (HTTP and WebSocket), Anthropic Messages (and
   `count_tokens`), embeddings, OpenAI's Batch API and Anthropic's Message Batches. Any OpenAI-compatible client needs
   only the base URL and a key.
+- **Media, provider-neutral.** Speech to text and text to speech (OpenAI's API), images and image edits (OpenAI's API,
+  and in a chat in the client's own format), rerank (Cohere's API) and OCR (Mistral's API, on Mistral, Azure Document
+  Intelligence or any vision model, with the same boxes and coordinates from each). Each endpoint has one standard
+  request and reply; what a provider can't honor is declared, and a request needing it goes elsewhere or is refused by
+  name, never served without it. A provider's own extras pass through in `provider_options`.
 - **Translation.** When a tool and the chosen model speak the same format, the request passes through untouched, so
   Claude's cache markers and thinking signatures survive. When they differ, Merit Order converts requests, replies and
   streams both ways: messages, tool calls, images, usage and stop reasons.
@@ -428,6 +433,12 @@ Built, and tested against mocks (decision 59, [03](03-routing.md#your-own-traffi
 - **Content isn't stored by default.** The ledger and the session table hold metadata: hashes, timestamps, token
   counts, costs. The exceptions are opt-in or explicit: the response cache, the Responses API's stored mode (per team,
   sealed, with a retention the team chooses), and batch files, held sealed until a provider or GPU takes them.
+- **Request security, opt-in per team.** Secret scanning on prompts (redact or block), input normalization, risky tool
+  calls held back, sessions that read untrusted content routed to the models that resist injection best, parallel
+  moderation and a sampled audit. Each layer starts in shadow mode: it reports what it would do before it acts.
+- **An MCP gateway for agents' tools.** Agents reach MCP servers through the gateway: tool definitions are pinned and
+  changes held for an admin, keys in tool arguments and results are recorded or blocked, teams get tool allow-lists and
+  per-tool limits, every call is logged, and agents sign in with OAuth approved in the console.
 - **AGPL-3.0 source.** You can read, change and run every line. If you change it and offer it to others over a
   network, you share your changes under the same license.
 - **Every decision has a recorded reason.** Each ledger row keeps `route_reason`: the rule that set the level (and the
@@ -535,12 +546,13 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   Merit Order is 0.0.1, and most of it has been tested only against mocks.
 - **Provider breadth.** LiteLLM covers over 100 providers and OpenRouter hundreds of models. Merit Order has 14
   provider APIs plus any OpenAI-compatible server.
-- **Enterprise features.** Kong and Portkey (now part of Palo Alto Networks) have guardrails, API management and
-  security features Merit Order doesn't try to have.
+- **Enterprise features.** Kong and Portkey (now part of Palo Alto Networks) have broader guardrail catalogs and API
+  management than Merit Order's request security and MCP gateway, and hosted detectors Merit Order leaves out of the
+  request path on purpose (decision 71).
 
 ## Honest limits
 
-Merit Order is 0.0.1. About 1,820 tests run in CI (95% line coverage floor), each gateway, storage and state test
+Merit Order is 0.0.1. About 3,100 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.
 
