@@ -89,7 +89,8 @@ def test_refresh_prices_from_both_lists_and_compare_them():
     _, n, missing, data = catalog.refresh_prices(cfg, OPENROUTER, write=False, litellm=LITELLM)
     p = data["prices"]
     assert n == 3 and p["direct:claude-haiku-5-5"]["source"] == "litellm" and p["direct:claude-haiku-5-5"]["tiers"][0]["above"] == 100_000
-    assert p["azure:my-deployment"] == {"input": 1.0, "output": 5.0, "source": "litellm"}  # found by its price_key
+    # Found by its price_key. The list has no cache-read price for it: cached input costs what input does.
+    assert p["azure:my-deployment"] == {"input": 1.0, "output": 5.0, "source": "litellm", "caches": False}
     assert p["openrouter:anthropic/claude-haiku-5.5"]["source"] == "openrouter"
     assert missing == ["terra@direct (nope)"] and "direct:claude-sonnet-5-5" not in p  # an override needs no list price
     assert data["max_output"]["haiku"] == 128000 and data["sources"]["litellm"]["ok"] and data["disagreements"] == []

@@ -253,6 +253,7 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
     outputs: dict[str, int] = {}
     reasoning: set[str] = set()
     inputs: dict[str, set[str]] = {}  # a chat model's inputs beyond text, from any of its routes' lists
+    tools: dict[str, set[bool]] = {}  # whether a chat model calls tools, as each of its routes' lists says
     missing: list[str] = []
     for m in cfg.models:
         for r in m.routes:
@@ -265,7 +266,11 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                     if not overridden(r):
                         missing.append(f"{m.name}@{r.backend} ({key})")
                     continue
+                if m.kind == "chat" and "cache_read" not in price and (price.get("input") or price.get("output")):
+                    price["caches"] = False  # no cache-read price listed: cached input costs what input does
                 prices[f"{r.backend}:{r.model}"] = {**price, "source": "litellm"}
+                if m.kind == "chat" and entry.get("supports_function_calling") is True:  # absent there doesn't mean no
+                    tools.setdefault(m.name, set()).add(True)
                 if m.kind == "chat":  # "text" marks the model as known, so one that reads only text is known to
                     inputs.setdefault(m.name, {"text"}).update(litellm_inputs(entry))
                 if entry.get("max_output_tokens") and m.name not in outputs:
@@ -292,9 +297,18 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                     missing.append(f"{m.name}@{r.backend} ({r.model})")
                 continue
             p = entry.get("pricing") or {}
-            price = {"input": _per_million(p.get("prompt")) or 0.0, "output": _per_million(p.get("completion")) or 0.0}
+            p_in, p_out = _per_million(p.get("prompt")), _per_million(p.get("completion"))
+            if p_in is None or (p_out is None and (m.kind == "chat" or p.get("completion") is not None)):
+                # OpenRouter writes "-1" for a price it doesn't know (its own router, a model priced per request). Not
+                # known is not free: the route is left unpriced, and an unpriced route isn't used.
+                if not overridden(r):
+                    missing.append(f"{m.name}@{r.backend} ({r.model}: no price listed)")
+                continue
+            price = {"input": p_in, "output": p_out or 0.0}
             if _per_million(p.get("input_cache_read")):
                 price["cache_read"] = _per_million(p.get("input_cache_read"))
+            elif m.kind == "chat":
+                price["caches"] = False  # no cache-read price listed: cached input costs what input does
             if _per_million(p.get("input_cache_write")):
                 price["cache_write"] = _per_million(p.get("input_cache_write"))
             if m.kind == "rerank" and _non_negative(p.get("request")):  # a rerank model priced per search
@@ -307,6 +321,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                 outputs[m.name] = int(most)
             if "reasoning" in (entry.get("supported_parameters") or []):
                 reasoning.add(m.name)
+            if m.kind == "chat" and entry.get("supported_parameters"):  # listed: whether tools are among them is known
+                tools.setdefault(m.name, set()).add("tools" in entry["supported_parameters"])
             if m.kind == "chat":
                 inputs.setdefault(m.name, {"text"}).update(openrouter_inputs(entry))
 
@@ -320,17 +336,60 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
         "max_output": dict(sorted(outputs.items())),  # most output tokens per response
         "reasoning": sorted(reasoning),  # models that accept a reasoning effort setting
         "inputs": {name: sorted(kinds) for name, kinds in sorted(inputs.items())},  # what each chat model reads besides text
+        # Chat models known to call tools (true) or not to (false: no list says they do, and one says they don't).
+        "tools": {name: any(said) for name, said in sorted(tools.items())},
     }
     path = Path(cfg.config_dir) / cfg.prices_file
     if write:
         try:
-            kept = json.loads(path.read_text()).get("quality")  # quality scores share the file
+            before = json.loads(path.read_text())
+            kept = before.get("quality")  # quality scores share the file
         except (FileNotFoundError, json.JSONDecodeError, AttributeError):
-            kept = None
+            before, kept = {}, None
         if kept:
             data["quality"] = kept
+        data["tier_pins"], _ = pin_tiers(cfg, before.get("tier_pins"))
         path.write_text(json.dumps(data, indent=2) + "\n")
     return path, len(prices), missing, data
+
+
+def pin_tiers(cfg: Config, pins: dict | None) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
+    """Embedding tiers without a ``model`` (the default ``embed``) keep the model they first resolved to: vectors from
+    two models can't be compared, so a price refresh or a backend that's off must not move the tier. Returns the pins
+    (tier -> model: the stored ones, plus a first resolution for a tier that has none or whose model is gone) and the
+    tiers that would resolve to another model today, as (tier, pinned, cheapest now), for an alert. To move a tier
+    on purpose, set its ``model``."""
+    out: dict[str, str] = {}
+    moved: list[tuple[str, str, str]] = []
+    pins = pins if isinstance(pins, dict) else {}
+    for name, t in cfg.tiers.items():
+        if t.kind != "embedding" or t.model or cfg.tier(name) is None:
+            continue
+        now = cfg.tier_default(name)
+        pinned = next((m.name for m in cfg.models if m.name == pins.get(name) and m.kind == "embedding"), None)
+        if pinned is None:
+            if now is not None:
+                out[name] = now.name
+            continue
+        out[name] = pinned
+        if now is not None and now.name != pinned:
+            moved.append((name, pinned, now.name))
+    return out, moved
+
+
+# A refreshed price this far from the one before is more likely a mistake in a list (a unit error, a placeholder) than
+# a price change: it's held and reported (live_prices.hold_suspect), not applied.
+SUSPECT_DROP = 0.1  # below a tenth of the previous price
+SUSPECT_RISE = 10.0  # above ten times it
+
+
+def suspect(old: dict, new: dict) -> bool:
+    """Whether a route's refreshed token prices fall outside the sanity bounds against its previous ones."""
+    for field in ("input", "output"):
+        a, b = old.get(field) or 0.0, new.get(field) or 0.0
+        if a > 0 and (b < a * SUSPECT_DROP or b > a * SUSPECT_RISE):
+            return True
+    return False
 
 
 def disagreements(cfg: Config, prices: dict[str, dict]) -> list[dict]:

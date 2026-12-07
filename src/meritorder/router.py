@@ -176,7 +176,7 @@ def shadow_multiplier(util: float, knee: float, floor: float) -> float | None:
 
 def _scaled(price: Price, m: float) -> Price:
     return Price(input=price.input * m, output=price.output * m, cache_read=price.read() * m, cache_write=price.write() * m,
-                 cache_write_1h=price.write_1h() * m)
+                 cache_write_1h=price.write_1h() * m, caches=price.caches)
 
 
 def _usd(x: float) -> str:
@@ -946,6 +946,14 @@ class Router:
                     reason += f"; no model the team may use is known to read {kinds}: sent anyway, the provider decides"
         elif unable:
             reason += f"; {unable[0].name} isn't known to read {' and '.join(sorted(need))}: sent anyway, the provider decides"
+        # A request with tools goes to models that call them, as far as that's known (prices.json's `tools`): a model
+        # known not to is ruled out for auto while another can take it; an unknown one never is.
+        toolless = [m for m in models if m.tools is False] if auto and body.get("tools") else []
+        if toolless and len(toolless) < len(models):
+            models = [m for m in models if m not in toolless]
+            reason += f"; ruled out {', '.join(m.name for m in toolless[:4])}{' and others' if len(toolless) > 4 else ''} (no tool calling)"
+        elif toolless:
+            reason += f"; no model at {floor} is known to call tools: sent anyway, the provider decides"
         # A long context never raises the level; it rules out the models whose window can't hold it, counted in each
         # model's own tokens (the estimate, calibrated by what its replies report).
         too_small = [m for m in models if not fits(m, n(m), reply_room(m, body))]
@@ -1012,7 +1020,7 @@ class Router:
                 busy = backend.skipped(now, route.model)
                 if busy is not None and not busy.capacity:
                     continue  # e.g. the deployment doesn't exist there
-                if backend.draining and backend.kind != "self_hosted" and not (session and session.warm(backend.name, now)):
+                if backend.draining and backend.kind != "self_hosted" and not (session and session.warm(backend.name, now, route.model)):
                     continue  # draining: only finish sessions whose cache is already there (GPUs: in place())
                 if not route.priced and (auto or needs_price(route, backend.kind)):
                     continue  # an unknown price must never look free (a named GPU route is charged by its time)
@@ -1030,7 +1038,8 @@ class Router:
                     c.upgraded = bool(auto and floor and quality > floor.level)
                     (cooling if busy else saturated if c.queued else cands).append(c)
                     continue
-                warm = bool(session and session.warm(backend.name, now))
+                # The cache is one model's: another model on the session's backend starts cold, as one elsewhere does.
+                warm = bool(session and session.warm(backend.name, now, route.model))
                 cost = self.estimate(price, backend, n(m), session, warm, turns, route.model, new, pause)
                 (cooling if busy else cands).append(
                     Candidate(

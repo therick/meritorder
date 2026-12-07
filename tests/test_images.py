@@ -23,7 +23,8 @@ PNG = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nfake").deco
 @pytest.fixture
 def cfg(tmp_path):
     raw = copy.deepcopy(TEST_CONFIG)
-    raw["backends"]["mock-openrouter"] = {"kind": "mock", "format": "openai", "mock_latency_ms": 0, "base_url": "https://openrouter.ai/api/v1"}
+    raw["backends"]["mock-openrouter"] = {"kind": "mock", "format": "openai", "mock_latency_ms": 0, "base_url": "https://openrouter.ai/api/v1",
+                                          "billed_cost": "reported"}  # as a real OpenRouter backend is: its replies' costs are its bills
     raw["models"]["painter"] = {"kind": "image", "routes": [{"backend": "mock-openai", "model": "painter-2",
                                                              "price": {"input": 5, "image_input": 8, "image_output": 30}}]}
     raw["models"]["flux"] = {"kind": "image", "routes": [{"backend": "mock-openrouter", "model": "bfl/flux", "price": {"per_image": 0.036}}]}

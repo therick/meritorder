@@ -237,7 +237,12 @@ X-MeritOrder-Zero-Retention: required
 
 Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
 of the choice, as a team's `allowed_backends` would be. If nothing is left, the request is refused with `403` and a
-message starting `data_policy:` that names each route's reason. Embeddings follow the same rules. `GET /v1/routes`
+message starting `data_policy:` that names each route's reason. Embeddings follow the same rules.
+
+The gateway's own calls about a request follow its policy too, and the team's `allowed_backends`, since they carry
+the request's text: `/v1/messages/count_tokens` (counted by the gateway when no allowed backend can count it),
+[moderation](#moderation), the work classifier's embedding and label of the prompt, and the security audit's check of
+sampled tool results. Where no allowed route exists, the call isn't made. `GET /v1/routes`
 shows each tier's candidates with their provider, price and these facts (with `source`: `config`, `self_hosted` or
 `unknown`), so a caller can check its policy before sending; `GET /v1/capabilities` says both are offered.
 
@@ -401,8 +406,10 @@ models), tool calls held back, moderation's categories, the audit's injection ra
 ## Moderation
 
 Per team, `moderation.mode` has OpenAI's moderation endpoint (`omni-moderation-latest`, free with an OpenAI key, through
-the `openai` backend) read the prompt that starts each task: what a person wrote, not tool results
-([decision 82](09-decisions.md)).
+the `openai` backend) read what a person wrote, not tool results, each time a new prompt arrives
+([decision 82](09-decisions.md)). It reads every message of theirs in the request that the session hasn't had checked
+yet, newest first, up to `read_chars` (8,000) characters: a first request that arrives with a history has its history
+read, and after that each message is read once.
 
 | Mode | What happens |
 |---|---|
@@ -411,8 +418,18 @@ the `openai` backend) read the prompt that starts each task: what a person wrote
 | `route` | Routing waits for it, at most `wait_ms` (800); a flagged task goes only to `safe_models` (globs; default `claude-*`, `gpt-*`) for every request of the task, and is refused if none of them can take it |
 | `refuse` | A flagged task gets a 400 naming the categories |
 
+The prompt goes to the moderation backend, so it's sent only where the request's data may go. When the caller's
+[data policy](#data-policy) or the team's `allowed_backends` rules that backend out, nothing is sent and the request is
+tagged `moderation: skipped`. That is not a way around moderation: with `refuse` the request is refused (403,
+`data_policy:`), and with `route` the task goes only to `safe_models`. In `shadow` it goes as it would have.
+
+Moderation covers chat requests (`/v1/messages`, `/v1/chat/completions`, `/v1/responses`). Batches, images, speech,
+transcription, embeddings, rerank and OCR are not moderated: a team that must refuse flagged prompts should not be
+allowed those models (`allowed_models`), or should rely on the provider's own moderation there. Text beyond
+`read_chars` isn't read.
+
 A check that fails or doesn't come back in time lets the request through as it would have gone, tagged `moderation:
-failed` or `late`. `meritorder_moderation_total` counts outcomes by team. Only the categories are kept. Set `backend` to
+failed` or `late`, and is made again at the session's next prompt. `meritorder_moderation_total` counts outcomes by team. Only the categories are kept. Set `backend` to
 another OpenAI-format backend that serves `/moderations` (Azure OpenAI doesn't), and `model` for another version.
 
 ```yaml
@@ -1107,9 +1124,16 @@ GPUs can also be stopped, pinned, or stopped all at once from the console; see
 | Backend | Charged to the user's budget |
 |---|---|
 | API | Provider cost of the cached, uncached, and output tokens at the route's live list price (OpenRouter's catalog or LiteLLM's price list, refreshed every 15 minutes) or its `price:` override. OpenRouter picks among providers whose prices differ, so for OpenRouter the ledger records what it billed (`usage.cost`; with your own provider key, its fee plus the provider's charge). Set `billed_cost: reported` or `catalog` on a backend to choose |
+| Embeddings | The reply's token count at the route's input price; on a GPU, its time (the row below), whether or not the route has a price. A reply that reports no usage is counted by the gateway, never recorded as free |
 | Self-hosted | Chargeback: the GPU time the request's tokens take at `capacity_tokens_per_second`, at the replica's hourly price (SkyPilot's catalog price for the running replicas, or on Kubernetes their node type's configured price, else `gpu_cost_per_hour`), so it's not $0. Idle GPU time isn't charged to anyone; the GPU budget covers all GPU time |
 | Server-side tools | Anthropic web search at $10 per 1,000 searches (`price.web_search_per_1k`), on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled |
 | Batch requests | The route's batch price: the live list's batch price, else the provider's published discount (half; Moonshot 40%, xAI 20%), or the route's `price.batch`. On a GPU, the GPU time it took, like live GPU work |
+
+**A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
+priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
+or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
+admin API's price status records it (`prices.held`). If the list still says the same 24 hours later the new price is taken
+as real and applied. To settle it sooner either way, set the route's `price:`.
 
 **An unknown price is never served as free.** A route with no price (none in the live list yet, no `price:` override)
 on an API backend can't be used: `auto` passes it by, and a request that names its model, an embedding request and a

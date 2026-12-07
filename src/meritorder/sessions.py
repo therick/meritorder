@@ -113,6 +113,11 @@ def is_task_boundary(body: dict) -> bool:
     return True
 
 
+def warm_key(backend: str, model: str) -> str:
+    """Where a session's cache lives: one model on one backend (Session.warm_until's key)."""
+    return f"{backend}:{model}"
+
+
 @dataclass
 class Session:
     id: str
@@ -149,6 +154,7 @@ class Session:
     # Moderation (moderation.py, decision 82): the categories the task's first prompt was flagged for, kept for its later
     # requests (route: they go to safe models too).
     flagged: list[str] | None = None
+    moderated: int = 0  # how many of the conversation's messages moderation has read (moderation.unread)
 
     @property
     def state_id(self) -> str:
@@ -174,5 +180,13 @@ class Session:
             return True
         return prefix_hash(body, self.msg_count) != self.prefix_hash
 
-    def warm(self, backend: str, now: float) -> bool:
-        return self.warm_until.get(backend, 0.0) > now
+    def warm(self, backend: str, now: float, model: str | None = None) -> bool:
+        """Whether the session's prompt cache is still alive on this backend: for ``model`` (the route's upstream
+        model) when given, since a provider's cache belongs to one model; else for any model there (a GPU deployment
+        serves one). ``warm_until`` is keyed ``backend:model``; a session saved before that has plain backend keys,
+        which count for any model there until they expire."""
+        if self.warm_until.get(backend, 0.0) > now:
+            return True
+        if model is not None:
+            return self.warm_until.get(warm_key(backend, model), 0.0) > now
+        return any(t > now for k, t in self.warm_until.items() if k.startswith(backend + ":"))

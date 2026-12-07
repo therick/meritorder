@@ -282,7 +282,8 @@ Bedrock's legacy `bedrock-runtime` integration rejects it for Opus 4.6 and earli
 Messages API endpoint (`bedrock-mantle`), not that one.
 
 `/v1/messages/count_tokens` refuses a model that isn't configured with a 404, as `/v1/messages` does; `auto` (or no model)
-counts for the models the team can use.
+counts for the models the team can use. The prompt is sent only to a backend the team and the caller's data policy
+allow ([06](06-auth-and-spend.md#data-policy)); with none, the gateway's own estimate is returned.
 
 OCR (`/v1/ocr`, Mistral's OCR API or a multipart upload) is routed like embeddings and priced per page:
 [03, Routing](03-routing.md#ocr). So are the media endpoints, speech to text (`/v1/audio/transcriptions`), text to speech (`/v1/audio/speech`) and images (`/v1/images/generations`,

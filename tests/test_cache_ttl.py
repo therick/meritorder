@@ -186,7 +186,9 @@ def warm_for(gw) -> float:
     """Seconds from now that the one session's cache on backend "an" is expected to stay warm."""
     sessions = [v for k, (v, _) in gw.state._kv.items() if k.startswith("sess:")]
     assert len(sessions) == 1
-    return sessions[0]["warm_until"]["an"] - time.time()
+    (key, until), = sessions[0]["warm_until"].items()
+    assert key.startswith("an:")  # the cache is one model's on the backend
+    return until - time.time()
 
 
 BODY = {"model": "c", "max_tokens": 20, "system": "rules", "messages": [{"role": "user", "content": "hi"}]}

@@ -168,7 +168,15 @@ A caller can ask for a tier by name instead of a model: `frontier`, `standard`, 
 ([decision 72](09-decisions.md#72-named-tiers-a-route-listing-and-a-callers-data-policy)). A chat tier is `auto` at a
 fixed level (frontier 5, standard 3, cheap 1), with the task (coding or general) taken from the request unless the tier
 sets one; an embedding tier is one model, by default the cheapest priced embedding model. The gateway owns the mapping:
-change `tiers` in the config and every caller follows. A model with the same name as a tier wins. `X-Route-Floor` still
+change `tiers` in the config and every caller follows.
+
+An embedding tier without a `model` stays on the model it first resolved to. Vectors from two models can't be
+compared, so a tier that followed the cheapest price would quietly fill an index with vectors that don't match the ones
+already in it. The worker records the first resolution with the prices (`tier_pins`), and every process loads it. If
+another model becomes the cheapest, or the pinned model's backends are off, the tier doesn't move: requests to it fail
+while its model can't serve, and an alert says which model it stays on and which is now cheapest. To move it, set
+`tiers.<name>.model`. A deployment without the worker (a YAML file only, prices from `meritorder prices`) gets its pin
+from that command; until one exists the tier is the cheapest model, so set `model` there. A model with the same name as a tier wins. `X-Route-Floor` still
 overrides a tier's level. The ledger records the tier's name as the requested model.
 
 ```yaml
@@ -250,6 +258,13 @@ in use is the session's team's; batch requests have no session and count none.
 | API, cold | prefix tokens × (write price − cache-read price) |
 | Self-hosted, cold | the same, at the shadow price |
 | Self-hosted, part of the prefix probably evicted | the same for the part that's gone: × (1 − share still cached) |
+
+A warm cache is one model's on one backend. A provider keeps a cache per model, so another model on the session's
+backend is as cold as a model anywhere else, and is priced with its rebuild.
+
+The cache-read price comes from the live list. A model the list prices without a cache-read price doesn't discount
+cached input, so its cache-read price is its input price, for ranking and in the ledger alike. Only a price with no
+known source for caching (one written in the config without `cache_read`, a GPU's) defaults to a tenth of the input price.
 
 On a GPU deployment the cache belongs to one replica, so the share still cached is per replica; how it's
 known (vLLM's KV events, an estimate from its KV-cache metrics, or the cache TTL) is in
@@ -1373,6 +1388,15 @@ LiteLLM's (`supports_vision`, `supports_pdf_input`, `supports_audio_input`, `sup
 refreshed, any route's list counting; it can be set per model. A model neither list knows isn't ruled out. `/v1/models`
 and `/v1/routes` show it, and so does the Models page.
 
+## Requests with tools
+
+A request that carries `tools` needs a model that calls them. When `auto` or a tier chooses, the models known not to
+are ruled out, as the ones that can't read an image are ("ruled out x (no tool calling)"). Whether a model calls tools
+comes from OpenRouter's list (`supported_parameters`, which says so either way) and LiteLLM's
+(`supports_function_calling`, counted only when true) when prices are refreshed; `tools: true` or `false` on a model
+sets it by hand. A model no list knows isn't ruled out, and when every model at the level is known not to call tools
+the request is sent anyway. A model the client names always gets the request.
+
 ## Context windows
 
 Each model's context window comes from the live price data (`context_window`, overridable per model).
@@ -1872,6 +1896,8 @@ Measured scores from evals (`source: config`) are on their own scale, the best m
 | `X-Route-Hint: cheap` / `smart` | Nudges the classifier's floor down / up. |
 | `reasoning_effort` / `output_config.effort` | Passed through to a backend that speaks the client's format, and translated across formats: OpenAI's `reasoning_effort` becomes Anthropic's `output_config.effort`, and an Anthropic client's effort becomes `reasoning_effort` at the nearest level the model accepts (`effort_levels`; not sent where those aren't known, since some models reject the field). Merit Order only picks an effort for `auto` requests that don't set one: by floor level, low for 1–2, medium for 3, high for 4–5 (`routing.effort_by_floor`; levels 1 to 5, efforts minimal, low, medium, high, xhigh or max, anything else refused at load). |
 | `max_tokens` (or none) | A client's own limit is kept (lowered only to the model's maximum). Without one, the reply may be as long as the model can write (`max_output_tokens`, from the price catalog), less what won't fit in the context window or under the per-request cost limit. `x-meritorder-max-tokens` and `x-meritorder-max-tokens-source` on the reply say how much was allowed and why. A request whose own limit could cost more than `safeguards.max_request_usd` ($25 in the shipped config) on every route is refused. |
+| `n` (chat completions) | The provider writes and bills every choice, so the per-request cost limit counts `n` replies: `max_tokens` × `n` with a limit set by the client, and without one the allowance is shared between them. A whole number from 1 to 128. The ledger's cost is the provider's reported usage, which covers every choice. |
+| `service_tier` | `auto`, `default`, `standard_only` and `flex` are passed on. `priority` (and any tier the gateway doesn't know) is refused with a 400: it's billed above the route's price, and the gateway has no price for it, so its cost and the limits would be wrong. A `flex` request is recorded at the route's standard price, which is more than it cost. |
 | `X-MeritOrder-Backend: <name>` (admins, and eval runs) | Pins the backend, e.g. to test one provider. |
 | `X-MeritOrder-Priority: cost` / `balanced` / `speed` | How much more a faster route may cost: 2%, 20%, or 100% ([how it decides](10-how-it-decides.md#which-backend-gpu-or-api)). Overrides the team's `priority`. |
 | `x-claude-code-session-id` | Claude Code's session id; used as the session. |

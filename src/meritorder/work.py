@@ -49,6 +49,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .classifier import LEVEL_MEANINGS
+from . import datapolicy
 from .config import Config, TeamConfig, WorkType
 from .formats.translate import person_text
 from .outcomes import BUILD_CMD, EDIT_TOOLS, SHELL_TOOLS, TEST_CMD, _command, _files, calls_and_results, path_kind
@@ -245,6 +246,8 @@ class Pending:
     sample: str | None = None  # the prompt, in memory, when it's sampled for a label
     level: int | None = None
     settled: bool = False  # each attempt of a request shares it: only the answer's settles it
+    # The request's data-policy headers (datapolicy.py): its prompt's embedding and label go only where it could have.
+    policy: dict[str, str] = field(default_factory=dict)
 
 
 class WorkClassifier:
@@ -297,10 +300,11 @@ class WorkClassifier:
         rules, why = by_rules(self.types(team), text, headers)
         session.work = {"task": secrets.token_hex(6), "type": rules, "by": "rules", "did": []}
         self.gw.metrics.inc("meritorder_work_tasks_total", {"team": team.name, "work": rules, "by": f"rules:{why}"})
-        pending = Pending(team.name, session.work["task"], rules)
+        pending = Pending(team.name, session.work["task"], rules,
+                          policy={k: headers[k] for k in (datapolicy.PROVIDERS_HEADER, datapolicy.ZERO_RETENTION_HEADER) if k in headers})
         if mode == "embeddings" and text and why not in ("subagent", "command"):
             pending.model = self.model_for(team)
-            pending.future = asyncio.ensure_future(self._embed_label(team, pending.model, text))
+            pending.future = asyncio.ensure_future(self._embed_label(team, pending.model, text, pending.policy))
         s = team.classification.labels
         if (s.enabled and text and self.rng.random() < s.sample_rate
                 and (headers.get("x-claude-code-request-class") or "").lower() not in s.skip_classes):
@@ -346,15 +350,17 @@ class WorkClassifier:
 
     # -------------------------------------------------------------- the embedding classifier
 
-    async def _embed_label(self, team: TeamConfig, model: str, text: str) -> tuple[str | None, list[float]] | None:
+    async def _embed_label(self, team: TeamConfig, model: str, text: str,
+                           policy: dict[str, str] | None = None) -> tuple[str | None, list[float]] | None:
         """The type the prompt's embedding is closest to (None under min_score), and the embedding. None when it
-        couldn't be had (the model has no route the team can use, or its backends failed)."""
+        couldn't be had (the model has no route the team can use under the request's data policy, or its backends
+        failed). The types' own descriptions and examples are the operator's text, not a caller's: no policy applies."""
         t0 = time.perf_counter()
         protos = await self.prototypes(team, model)
         if protos is None:
             self.gw.metrics.inc("meritorder_work_embeddings_total", {"outcome": "no_examples"})
             return None
-        vecs = await self.gw.embed_for(team, model, [text], EMBED_USER)
+        vecs = await self.gw.embed_for(team, model, [text], EMBED_USER, policy)
         if not vecs:
             self.gw.metrics.inc("meritorder_work_embeddings_total", {"outcome": "failed"})
             return None
@@ -449,7 +455,7 @@ class WorkClassifier:
         body = {"model": self.cfg.routing.auto_model if auto else s.model, "max_tokens": 200,
                 "messages": [{"role": "system", "content": label_prompt(types)},
                              {"role": "user", "content": f"<request>\n{pending.sample}\n</request>"}]}
-        headers = {"x-session-id": f"work-label-{pending.task}", "x-meritorder-cache": "off"}
+        headers = {**pending.policy, "x-session-id": f"work-label-{pending.task}", "x-meritorder-cache": "off"}
         if auto:
             headers["x-route-floor"] = f"general:{s.level}"
         p = Principal(user, pending.team, "user", budget_usd_month=math.inf, internal=LABEL_KIND)

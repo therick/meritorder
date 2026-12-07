@@ -31,6 +31,7 @@ from typing import Any
 from fastapi.responses import JSONResponse
 
 from .backends import BackendError
+from .config import uses_reported_cost
 from .media import Job, MediaError, Outcome, Spent, reserved_fields, with_options
 
 GENERATION_FIELDS = {"model", "prompt", "n", "size", "quality", "background", "output_format", "output_compression", "moderation",
@@ -370,7 +371,9 @@ def job_for(gw, body: dict, team, edit: bool) -> Job:
             reply = answer.body if isinstance(answer.body, dict) else None
             if reply is None or not isinstance(reply.get("data"), list):
                 raise MediaError(502, "the reply had no images")
-            cost, tin, tout = cost_of(price, reply.get("usage"), len(reply["data"]))
+            # A cost in the reply is taken only from a backend whose bills are its reported costs (uses_reported_cost).
+            usage = reply.get("usage") if uses_reported_cost(backend.cfg) else {**(reply.get("usage") or {}), "cost": None}
+            cost, tin, tout = cost_of(price, usage, len(reply["data"]))
         units = len(reply["data"])
         return Outcome(reply=JSONResponse(reply), cost=cost, units=units, input_tokens=tin, output_tokens=tout, cacheable=reply,
                        keep=not short, headers={"x-meritorder-images": str(units), **short})
