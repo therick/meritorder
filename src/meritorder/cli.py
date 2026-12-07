@@ -876,16 +876,36 @@ def _models(gateway: str, key: str) -> list[dict]:
     return resp.json()["data"]
 
 
+def _keep_key(args, gateway: str, key: str) -> None:
+    """The key file the harnesses read: written the first time, and again when --key names a different key (they'd
+    otherwise go on sending the old one)."""
+    given = getattr(args, "key", None)
+    had = KEY_FILE.read_text().strip() if KEY_FILE.exists() else None
+    if had is None or (given and given != had):
+        save_key(gateway, key)
+        if had is not None:
+            print(f"Replaced the key saved in {KEY_FILE} with the one given as --key.")
+
+
 def cmd_setup(args) -> None:
+    from .harness import ConfigFileError
+
+    try:
+        _setup(args)
+    except ConfigFileError as e:
+        raise SystemExit(str(e)) from None
+
+
+def _setup(args) -> None:
     from .harness import claude_config_dir, codex_home, write_claude_code, write_codex, write_pi
 
     gateway, key = _gateway(args), _key(args)
-    if not KEY_FILE.exists():
-        save_key(gateway, key)
     if args.harness == "pi":
         models = _models(gateway, key)
         path = write_pi(gateway, models)
-        print(f"Wrote the 'meritorder' provider to {path} ({len(models)} models).")
+        _keep_key(args, gateway, key)
+        written = len(json.loads(path.read_text())["providers"]["meritorder"]["models"])  # chat models only
+        print(f"Wrote the 'meritorder' provider to {path} ({written} model{'' if written == 1 else 's'}).")
         print("In pi, open /model and pick 'auto (Merit Order)' or a specific model.")
         return
     model = None if args.model.lower() in ("", "none", "keep") else args.model
@@ -898,6 +918,7 @@ def cmd_setup(args) -> None:
             window = listed[model].get("context_window")
         home = Path(args.config_dir).expanduser() if args.config_dir else codex_home()
         path = write_codex(gateway, home / "config.toml", model, window)
+        _keep_key(args, gateway, key)
         print(f"Updated {path}: Codex uses the 'meritorder' provider ({gateway.rstrip('/')}/v1, over WebSocket), key read from {KEY_FILE}.")
         if model:
             print(f"Sessions start on '{model}'" + (f", with its {window:,}-token context window." if window else "."))
@@ -911,6 +932,7 @@ def cmd_setup(args) -> None:
         window = listed[model].get("context_window")
     config_dir = Path(args.config_dir).expanduser() if args.config_dir else claude_config_dir()
     path = write_claude_code(gateway, config_dir / "settings.json", model, window)
+    _keep_key(args, gateway, key)
     print(f"Updated {path}: ANTHROPIC_BASE_URL={gateway}, apiKeyHelper reads {KEY_FILE}.")
     if model is None:
         print("Claude Code keeps its own model names (claude-sonnet-*, claude-opus-*, ...): each goes to that model.")
@@ -1480,7 +1502,20 @@ def main(argv: list[str] | None = None) -> None:
     load_dotenv(os.environ.get("MERITORDER_ENV_FILE", ".env"))
     args = p.parse_args(argv)
     _setup_logging(args.log_level.upper())
-    args.func(args)
+    if args.cmd in ("serve", "worker", "controller"):  # the long-running ones keep their tracebacks, for the logs
+        return args.func(args)
+    try:
+        args.func(args)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:  # a gateway (or identity provider) that can't be reached: say so, without a traceback
+        try:
+            where = f"{e.request.url.scheme}://{e.request.url.netloc.decode()}"
+        except RuntimeError:
+            where = "the server"
+        raise SystemExit(f"could not reach {where} ({type(e).__name__}: {e}); check the address (--gateway or MERITORDER_URL) "
+                         "and that it's running") from None
+    except EOFError:
+        raise SystemExit("this command asks a question and there's no terminal to answer on; run it in a terminal"
+                         + (", or save a key an admin gave you with `meritorder use-key`" if args.cmd == "login" else "")) from None
 
 
 if __name__ == "__main__":

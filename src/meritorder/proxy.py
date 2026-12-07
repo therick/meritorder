@@ -426,8 +426,11 @@ class Gateway:
         return self._mcp
 
     def untrusted_tool_prefixes(self) -> tuple[str, ...]:
-        """How agents name the tools of MCP servers registered with untrusted_content (Claude Code: mcp__<server>__<tool>)."""
-        return tuple(f"mcp__{s.name.lower()}__" for s in self.cfg.mcp.servers if s.enabled and s.untrusted_content)
+        """How agents name the tools of MCP servers registered with untrusted_content (Claude Code: mcp__<server>__<tool>).
+        Agents write a character a tool name can't hold (the '.' of "my.docs") as '_', so both spellings are matched."""
+        names = {n for s in self.cfg.mcp.servers if s.enabled and s.untrusted_content
+                 for n in (s.name.lower(), re.sub(r"[^a-z0-9_-]", "_", s.name.lower()))}
+        return tuple(f"mcp__{n}__" for n in sorted(names))
 
     def spawn(self, coro) -> None:
         task = asyncio.create_task(coro)

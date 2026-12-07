@@ -2238,8 +2238,8 @@ recorded, and with `pinning: enforce` the tool is hidden and its calls refused u
 definition, having seen both. `secrets: block` refuses calls whose arguments carry a key and replaces keys in results.
 A refusal is a tool result with `isError`, which the agent reads and can explain, not a protocol error. A server's
 session ID is bound to the person who opened it. Every call is logged without its arguments or results, like request
-screening keeps only kinds. Messages otherwise pass through unchanged, event streams included, so nothing the
-protocol adds later breaks.
+screening keeps only kinds. The server's own requests and notifications pass through unchanged, so nothing the
+protocol adds there breaks; its answers are parsed and written again (decision 9x).
 
 **Not chosen:** One endpoint joining every server's tools: it would make the gateway an MCP server with its own
 sessions and tool-name prefixes, while per-server endpoints keep each server's own behaviour. OAuth for agents: they
@@ -2593,3 +2593,34 @@ instruction and the last image are what an edit needs).
 
 **Revisit if:** image models take whole conversations through their image APIs, or clients want text and images mixed in
 one reply (a caption with the picture), which a chat model's reply and an image model's could be combined into.
+
+## 9x. The MCP gateway writes every answer again, and pins a server's instructions like a tool
+
+**Why:** an audit (December 2026) found ways around the MCP gateway's checks that all came from one design: answers
+were passed through as bytes unless the gateway recognized them. A content type spelled `Application/JSON`, a byte
+order mark before the first event, or a `method` beside a `result` each sent a tool list or a tool result to the agent
+unfiltered; a `tools/call` sent as a notification skipped the allow-list, held tools, key scanning, limits and the log;
+keys past the first megabyte, or used as object keys, weren't seen; and the `instructions` a server sends when a
+session starts, which agents show the model, weren't looked at.
+
+**How:** the gateway forwards only what it parsed. A JSON answer is parsed and serialized again; an event stream is
+split on the format's own line endings (CR, LF, CRLF; `aiter_lines` also split on U+2028 inside JSON strings), and each
+event is rebuilt from the fields the gateway read, so the client can't read an event differently than the gateway
+did. A 2xx answer that is neither is refused (502), and an event that isn't a JSON-RPC message is dropped. Anything
+with a `result` or `error` is an answer. Every `tools/call` in a request is checked; one without an `id` is refused,
+since it has no answer to carry a refusal and isn't a call in JSON-RPC, and so is a batch that reuses an `id`, where
+answers couldn't be matched to requests. Scans read the whole message, object keys included; the size limits (4 MB,
+32 MB) bound the work. The server's `instructions` are pinned in the same table as tools, under the name
+`(server instructions)`, so the Tools page's review and approval work for them unchanged: recorded under `shadow`,
+left out until approved under `enforce`. Prompt, resource and resource-template listings get the description checks
+(counted, not shown per item), and `prompts/get` and `resources/read` results the key scan.
+
+**Not chosen:** passing unknown content types through (the agent's client decides what a body is, not its label, so the
+gateway can't know what it let by); refusing an unparseable event's whole stream (one bad event from a server shouldn't
+end a long call; dropping it is enough); checking an id-less `tools/call` and sending it on (a refusal has nowhere to
+go, and servers needn't act on it); a separate table and console page for instructions (one more thing to review in a
+second place); pinning prompts and resources (resource lists change as data does, so a pin would hold constantly;
+prompts are chosen by the person, not offered to the model).
+
+**Revisit if:** agents start putting prompt or resource descriptions in front of the model without the person choosing
+them, or the server's own requests (sampling, elicitation) become a way in worth filtering.
