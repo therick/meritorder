@@ -84,7 +84,7 @@ async def test_caching_savings_on_second_turn(client, gateway):
     second = (await last_row(gateway))
     assert second["savings_caching"] > 0
     session = await gateway.state.get_session(session_key("alice", "sess-1"))
-    assert session["turns"] == 2 and "mock-anthropic" in session["warm_until"]
+    assert session["turns"] == 2 and "mock-anthropic:big-1" in session["warm_until"]
 
 
 async def test_auto_routing_and_reports(client, gateway):

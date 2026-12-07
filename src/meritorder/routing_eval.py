@@ -812,7 +812,7 @@ class Simulator:
         s.prefix_tokens = prompt
         explicit = backend.format == "anthropic" or needs_cache_marker(backend.cfg, pick.route.model)
         ttl = (HOUR if s.turns > 1 and backend.cfg.cache_ttl_seconds >= HOUR else FIVE_MINUTES) if explicit else backend.cfg.cache_ttl_seconds
-        s.warm_until[backend.name] = now + ttl
+        s.warm_until[f"{backend.name}:{pick.route.model}"] = now + ttl
         s.warm_until = {k: v for k, v in s.warm_until.items() if v > now}
 
     # ---- a whole run

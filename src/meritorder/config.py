@@ -65,7 +65,11 @@ class Price(BaseModel):
 
     input: float = 0.0
     output: float = 0.0
-    cache_read: float | None = None  # default: 0.1 x input
+    cache_read: float | None = None  # default: 0.1 x input (the input price where ``caches`` is False)
+    # False: the live list has this model's prices and none for cache reads, so it doesn't discount cached input:
+    # read() is the input price, for routing (it isn't ranked as if it cached) and for accounting alike. None: not
+    # known (a price written in the config, a GPU): the 0.1 x input default stands.
+    caches: bool | None = None
     cache_write: float | None = None  # default: input (no write premium)
     # Claude's 1-hour cache writes (a marker with "ttl": "1h"). Default: 2 x input, Anthropic's price on every platform.
     cache_write_1h: float | None = None
@@ -104,7 +108,9 @@ class Price(BaseModel):
         return {f: getattr(self, f) for f in MEDIA_PRICE_FIELDS if getattr(self, f) is not None}
 
     def read(self) -> float:
-        return self.cache_read if self.cache_read is not None else self.input * 0.1
+        if self.cache_read is not None:
+            return self.cache_read
+        return self.input if self.caches is False else self.input * 0.1
 
     def write(self) -> float:
         return self.cache_write if self.cache_write is not None else self.input
@@ -132,6 +138,7 @@ class Price(BaseModel):
 
         return Price(input=b.input if b else self.input * ratio_in, output=b.output if b else self.output * ratio_out,
                      cache_read=read, cache_write=write, cache_write_1h=write_1h, web_search_per_1k=self.web_search_per_1k, tiers=tiers,
+                     caches=self.caches,
                      per_page=per_page(b.per_page if b else None, self.per_page),
                      per_annotated_page=per_page(b.per_annotated_page if b else None, self.per_annotated_page),
                      **{f: v * (1 - discount) for f, v in self.media().items()},
@@ -620,6 +627,10 @@ class ModelConfig(BaseModel):
     # models that read it (decision 87). Empty: from prices.json's `inputs` (OpenRouter's and LiteLLM's lists), else
     # unknown, and an unknown model isn't ruled out. [text] is a model known to read only text.
     inputs: list[Literal["text", "image", "pdf", "audio", "video"]] = []
+    # Whether a chat model calls tools (function calling). Unset: from prices.json's `tools` (OpenRouter's
+    # supported_parameters, LiteLLM's supports_function_calling), else unknown. `auto` sends a request that has tools
+    # only to models not known to lack them; an unknown model isn't ruled out.
+    tools: bool | None = None
     # A model of a kind other than chat: which of the kind's standard options it can honor (capabilities.py: OCR's blocks,
     # words and tables, transcription's timestamps and speakers, ...); empty: what its provider's API offers. A request
     # asking for one a model can't honor skips it, and is refused by name when no model can (decision 88).
@@ -2008,6 +2019,10 @@ class Config(BaseModel):
     # Set when loaded, from the live catalog's exploration section (benchmark.py): models newly cheapest or newly eligible at
     # a level, each tried on a share of exploring teams' task starts there before it takes the rest.
     canaries: list[dict] = []
+    # Set when loaded, from the live catalog's ``tier_pins``: the model each embedding tier without a ``model`` first
+    # resolved to (catalog.pin_tiers). The tier stays on it whatever prices and backends do later: another model's
+    # vectors can't be compared with the ones already stored.
+    tier_pins: dict[str, str] = {}
 
     @model_validator(mode="after")
     def _gpus_have_a_price(self) -> "Config":
@@ -2042,12 +2057,26 @@ class Config(BaseModel):
         return self.tiers[name]
 
     def tier_model(self, name: str | None) -> ModelConfig | None:
-        """The model a fixed tier (one with a model, or an embedding or OCR tier) sends to; None for a level tier."""
+        """The model a fixed tier (one with a model, or an embedding or OCR tier) sends to; None for a level tier.
+        An embedding tier without a model stays on the model it first resolved to (``tier_pins``) while that model is
+        configured, even when it's no longer the cheapest or its backends are off: requests then fail, rather than get
+        vectors from another model."""
         t = self.tier(name)
         if t is None or t.level is not None:
             return None
         if t.model:
             return next((m for m in self.models if m.name == t.model or m.matches(t.model)), None)
+        if t.kind == "embedding" and (pin := self.tier_pins.get(str(name))):
+            pinned = next((m for m in self.models if m.name == pin and m.kind == "embedding"), None)
+            if pinned is not None:
+                return pinned
+        return self.tier_default(name)
+
+    def tier_default(self, name: str | None) -> ModelConfig | None:
+        """What a tier without a model resolves to from today's prices and backends: the cheapest priced model of its kind."""
+        t = self.tier(name)
+        if t is None or t.level is not None or t.model:
+            return None
         unit = (lambda p: reference_cost(t.kind, p)) if t.kind in (*MEDIA_KINDS, "ocr") else (lambda p: p.input)
 
         def usable(r: Route) -> bool:  # priced, on a backend that's on: a model whose backends are all off can't serve the tier
@@ -2320,6 +2349,8 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
     prices, contexts, reasoning, outputs = parse_prices(catalog)
     apply_quality(cfg, catalog)
     cfg.canaries = [c for c in (catalog.get("exploration") or {}).get("canaries") or [] if isinstance(c, dict)]
+    pins = catalog.get("tier_pins")
+    cfg.tier_pins = {str(k): str(v) for k, v in pins.items()} if isinstance(pins, dict) else {}
     unpriced = []
     for m in cfg.models:
         if m.context_window is None:
@@ -2330,6 +2361,8 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
             m.effort_levels = ["low", "medium", "high"]
         if not m.inputs and m.kind == "chat":
             m.inputs = [k for k in (catalog.get("inputs") or {}).get(m.name) or [] if k in ("text", "image", "pdf", "audio", "video")]
+        if m.tools is None and m.kind == "chat" and isinstance((catalog.get("tools") or {}).get(m.name), bool):
+            m.tools = catalog["tools"][m.name]
         for r in m.routes:
             if r.price is None:
                 r.price = prices.get(f"{r.backend}:{r.model}")

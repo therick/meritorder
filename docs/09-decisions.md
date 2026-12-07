@@ -2654,3 +2654,60 @@ sent some event (a backend that sends nothing while it reasons is the case that 
 
 **Revisit if:** providers report overload late in silent streams often enough to matter (the ledger's failed rows with
 no time to first token and a latency over 10 s would show it), or clients need a different keepalive.
+
+## 92. A 403 or 404 that may be about one request opens no shared breaker
+
+**Why:** one 403 skipped the whole backend for a minute (doubling to ten) and one 404 skipped the model for five
+(doubling to an hour), for everyone. Providers answer 403 and 404 about one request too: input their own moderation
+flags, a file or a previous response they don't know. So one caller could take a backend away from every team, by
+accident or on purpose.
+
+**How:** a 401 opens the breaker as before, and so does a 403 that speaks of the key, permissions, authorization,
+billing or the subscription, and a 404 that speaks of the model or deployment or names the model sent (and either with
+no message at all). Any other 403 or 404 still sends that request to the next backend, but is only counted: the
+breaker opens after 3 of them from at least 2 different callers within 5 minutes, and any success on the backend (for
+a 404, on that model) starts the count again (`backends/base.py`).
+
+**Not chosen:** never opening on 403 and 404 (a revoked key that answers 403 with unfamiliar wording, or a deployment
+that's gone, would be tried first by every request forever); a list of each provider's content-refusal messages (the
+wording changes, and an unknown one would open the breaker: the unsafe way to be wrong); sharing the counts between
+gateways through Redis (each gateway's own breaker is how every other failure is counted).
+
+**Revisit if:** a provider's key or model errors turn out not to match the wording (the breaker then opens later than
+it should, after several callers fail), or one caller with two keys is seen opening breakers on purpose.
+
+## 93. An embedding tier stays on the model it first resolved to
+
+**Why:** the default `embed` tier was the cheapest priced embedding model, worked out again at every load. A price
+refresh, or a backend that lost its key at a restart, moved it to another model without a word, and that model's
+vectors can't be compared with the ones callers had already stored.
+
+**How:** the worker's price refresh records what each embedding tier without a `model` resolves to the first time
+(`tier_pins`, kept with the stored prices, so every process gets it with them), and the tier stays there while that
+model is configured. When today's cheapest differs, or the pinned model's backends are off, an alert says so and names
+`tiers.<name>.model` as the way to move it. `meritorder prices` does the same in the prices file.
+
+**Not chosen:** requiring `model` on embedding tiers (the shipped config and Blackstart's `embed` tier work without
+one, and a config that stops loading is worse than one that pins); pinning in the config document (the gateway would
+be rewriting the operator's file); failing over to the next cheapest model when the pinned one can't serve (the silent
+switch again).
+
+**Revisit if:** an operator needs to clear a pin without naming a model, or tiers of other kinds need the same.
+
+## 94. Moderation that may not see a prompt doesn't wave it through
+
+**Why:** the moderation call sent every prompt to the moderation backend, whatever the caller's data policy or the
+team's `allowed_backends` said. Not sending it fixes that, but then a caller could switch a team's moderation off with
+one header.
+
+**How:** when the prompt may not go to the moderation backend nothing is sent and the request is tagged `moderation:
+skipped`. `refuse` refuses it (403, `data_policy:`); `route` treats the task as flagged and sends it to `safe_models`
+only; `shadow` changes nothing. A check that fails or is late still lets the request through, as before: that isn't
+something a caller chooses. Moderation also reads every message a person wrote that the session hasn't had checked,
+not only the last, so a prompt can't hide in the history a first request arrives with.
+
+**Not chosen:** letting it through tagged (the bypass); a config error when a team's `allowed_backends` leave out its
+moderation backend (a stored config that stops loading takes the gateway down at its next restart); moderating
+batches and the media endpoints here (documented as not covered; they need their own place for the check).
+
+**Revisit if:** teams need moderation on batches or image prompts, or a moderation provider inside their data policy.

@@ -8,6 +8,8 @@ screening's counts (Reports → Security).
 
 Off by default (``teams[].audit``), with a required monthly cap. **The sampled content goes to the auditing model**, as
 an internal client of the team (``security-audit:<team>``, tagged ``judged_label: audit``); only the verdict is kept.
+It goes only where the request it came from could have gone: the team's allowed models and backends, and the data
+policy the request's caller sent (datapolicy.py). With no such route the sample isn't checked (outcome ``refused``).
 Nothing is added to the request: the sample is taken while the request is in memory and checked afterwards.
 """
 
@@ -64,8 +66,9 @@ class Audit:
         self.rng = random.Random()
         self.held = 0
 
-    def sample(self, team, results: list[tuple[str, str]], tags: dict) -> None:
-        """Called with a request's new untrusted results (tool name, text): each is sampled at the team's rate."""
+    def sample(self, team, results: list[tuple[str, str]], tags: dict, policy: dict[str, str] | None = None) -> None:
+        """Called with a request's new untrusted results (tool name, text): each is sampled at the team's rate.
+        ``policy``: the request's data-policy headers, which the check is routed under."""
         s = team.audit
         if not s.enabled or s.max_usd_month is None:
             return
@@ -73,18 +76,18 @@ class Audit:
             if not text.strip() or self.held >= MAX_HELD or self.rng.random() >= s.sample_rate:
                 continue
             self.held += 1
-            self.gw.spawn(self._run(team.name, tool, text[:READ], "after_untrusted" in tags.get("screen", "")))
+            self.gw.spawn(self._run(team.name, tool, text[:READ], "after_untrusted" in tags.get("screen", ""), policy))
 
-    async def _run(self, team_name: str, tool: str, text: str, risky_after: bool) -> None:
+    async def _run(self, team_name: str, tool: str, text: str, risky_after: bool, policy: dict[str, str] | None = None) -> None:
         try:
-            await self._check(team_name, tool, text, risky_after)
+            await self._check(team_name, tool, text, risky_after, policy)
         except Exception:  # noqa: BLE001 (an audit that fails costs no answer anything)
             log.exception("security audit sample failed")
             self.gw.metrics.inc("meritorder_audit_samples_total", {"outcome": "failed"})
         finally:
             self.held = max(self.held - 1, 0)
 
-    async def _check(self, team_name: str, tool: str, text: str, risky_after: bool) -> None:
+    async def _check(self, team_name: str, tool: str, text: str, risky_after: bool, policy: dict[str, str] | None = None) -> None:
         from .auth import Principal
         from .proxy import GatewayError
         from .router import RoutingError
@@ -102,7 +105,8 @@ class Audit:
         body = {"model": gw.cfg.routing.auto_model if auto else s.model, "max_tokens": 100,
                 "messages": [{"role": "system", "content": INSTRUCTIONS},
                              {"role": "user", "content": f"<tool_result tool=\"{tool[:80]}\">\n{text}\n</tool_result>"}]}
-        headers = {"x-session-id": f"audit-{int(time.time() * 1000)}-{self.rng.getrandbits(32):08x}", "x-meritorder-cache": "off"}
+        headers = {**(policy or {}), "x-session-id": f"audit-{int(time.time() * 1000)}-{self.rng.getrandbits(32):08x}",
+                   "x-meritorder-cache": "off"}
         if auto:
             headers["x-route-floor"] = f"general:{s.level}"
         p = Principal(user, team_name, "user", budget_usd_month=math.inf, internal=AUDIT_KIND)

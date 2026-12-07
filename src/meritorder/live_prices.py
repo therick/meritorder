@@ -12,14 +12,15 @@ import logging
 from datetime import UTC, datetime
 
 from . import alerts
-from .catalog import price_source, refresh_prices
+from .catalog import pin_tiers, price_source, refresh_prices, suspect
 from .config import Config
 from .configstore import current_token
 
 log = logging.getLogger("meritorder.prices")
 
 FIELDS = ("input", "output", "cache_read", "cache_write", "per_page", "per_annotated_page")
-PRICE_SECTIONS = ("prices", "context", "max_output", "reasoning", "inputs")
+PRICE_SECTIONS = ("prices", "context", "max_output", "reasoning", "inputs", "tools", "tier_pins", "held")
+HOLD_SECONDS = 24 * 3600  # a suspect price is applied once the list has said the same for this long
 
 
 def _fmt(p: dict | None) -> str:
@@ -41,6 +42,31 @@ def changes(old: dict, new: dict) -> list[str]:
     return out
 
 
+def hold_suspect(old: dict, data: dict, now: float) -> list[str]:
+    """Sanity bounds on a refresh: a route's price that drops below a tenth of its previous price, or rises above ten
+    times it, keeps the previous price. Such a jump is usually a list's mistake, and a wrong low price would win every
+    ranking. ``data["held"]`` records what the list said and since when; a list that still says the same after
+    HOLD_SECONDS is believed, and the price applied. Returns the newly held routes, in words, for an alert."""
+    before = old.get("held") or {}
+    held: dict[str, dict] = {}
+    fresh: list[str] = []
+    for key, new in list(data["prices"].items()):
+        prev = (old.get("prices") or {}).get(key)
+        if not prev or not suspect(prev, new):
+            continue
+        listed = {"input": new.get("input") or 0.0, "output": new.get("output") or 0.0}
+        was = before.get(key) or {}
+        since = float(was.get("since") or now) if was.get("listed") == listed else now
+        if now - since >= HOLD_SECONDS:
+            continue  # the list has said so for a day: it's the price
+        held[key] = {"listed": listed, "since": since}
+        data["prices"][key] = prev
+        if was.get("listed") != listed:
+            fresh.append(f"{key}: {_fmt(prev)} -> {_fmt(new)}")
+    data["held"] = held
+    return fresh
+
+
 def keep_unfetched(cfg: Config, old: dict, data: dict) -> None:
     """A list that couldn't be fetched keeps its routes' previous prices (and limits), rather than leaving them unpriced."""
     failed = {name for name, s in data.get("sources", {}).items() if not s.get("ok")}
@@ -51,7 +77,7 @@ def keep_unfetched(cfg: Config, old: dict, data: dict) -> None:
         source = price.get("source") or kinds.get(key.split(":", 1)[0], "openrouter")
         if source in failed and key not in data["prices"]:
             data["prices"][key] = price
-    for section in ("context", "max_output", "inputs"):
+    for section in ("context", "max_output", "inputs", "tools"):
         for k, v in (old.get(section) or {}).items():
             data.setdefault(section, {}).setdefault(k, v)
     data["reasoning"] = sorted(set(data.get("reasoning") or []) | set(old.get("reasoning") or [])) if "openrouter" in failed else data.get("reasoning", [])
@@ -62,6 +88,8 @@ async def refresh_once(cfg: Config, store, state, fetch=refresh_prices) -> dict:
     _, priced, missing, data = await asyncio.to_thread(fetch, cfg, None, False)
     old = await store.get_setting("prices") or {}
     keep_unfetched(cfg, old, data)
+    newly_held = hold_suspect(old, data, datetime.now(UTC).timestamp())
+    data["tier_pins"], moved = pin_tiers(cfg, old.get("tier_pins"))
     if old.get("quality"):
         data["quality"] = old["quality"]  # quality scores share the stored catalog; they're refreshed on their own schedule
     changed = changes(old.get("prices") or {}, data["prices"]) if old else []
@@ -72,6 +100,18 @@ async def refresh_once(cfg: Config, store, state, fetch=refresh_prices) -> dict:
     if old and changed:
         shown = "; ".join(changed[:8]) + (f"; and {len(changed) - 8} more" if len(changed) > 8 else "")
         await alerts.notify(f"Prices changed ({len(changed)}): {shown}", state=state, title="Prices changed", level="info", page="models")
+    if newly_held:
+        shown = "; ".join(newly_held[:8]) + (f"; and {len(newly_held) - 8} more" if len(newly_held) > 8 else "")
+        await alerts.notify(f"Price changes held back ({len(newly_held)}): {shown}. A price that drops below a tenth or rises above ten "
+                            "times its last value is usually a mistake in the price list, so routing keeps the previous price. "
+                            "If the list still says the same in 24 hours the new price is applied; to apply or refuse it now, "
+                            "set the route's price in the config.", state=state, title="Price changes held back", level="warning", page="models")
+    for tier, pinned, cheapest in moved:
+        if await alerts._once(state, f"alert:tier-pin:{tier}:{pinned}:{cheapest}", 7 * 86400):
+            await alerts.notify(f"The '{tier}' route stays on {pinned}, though {cheapest} is now the cheapest embedding model that can "
+                                f"serve it (or {pinned}'s backends are off). Vectors from different models can't be compared, so the "
+                                f"route doesn't move on its own: set tiers.{tier}.model to choose one.",
+                                state=state, title=f"'{tier}' no longer points at the cheapest model", level="warning", page="models")
     for d in data.get("disagreements", []):
         if await alerts._once(state, f"alert:price-disagree:{d['model']}:{d['backend']}:{d['field']}:{d['listed']}:{d['openrouter']}", 86400):
             await alerts.notify(f"{d['model']} on {d['backend']}: the provider's list price for {d['field']} is ${d['listed']:g} per million tokens, "
@@ -83,7 +123,8 @@ async def refresh_once(cfg: Config, store, state, fetch=refresh_prices) -> dict:
             await alerts.notify(f"Couldn't refresh prices from {name} ({s.get('error')}); routing keeps the last prices it had.",
                                 state=state, title=f"Price list unavailable: {name}", level="warning", page="models")
     status = {"checked_at": datetime.now(UTC).isoformat(timespec="seconds"), "sources": data.get("sources", {}),
-              "disagreements": data.get("disagreements", []), "missing": missing, "priced_routes": priced, "changed": changed[:50]}
+              "disagreements": data.get("disagreements", []), "missing": missing, "priced_routes": priced, "changed": changed[:50],
+              "held": data.get("held", {})}
     await store.set_setting("prices_status", status)
     if changed:
         log.info("prices changed: %s", "; ".join(changed[:20]))

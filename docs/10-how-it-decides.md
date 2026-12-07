@@ -425,6 +425,11 @@ turns     = turns so far, clamped to 3…30 (a long session is expected to keep 
 prices    = the route's live price (or its `price:` override) at this prompt's length (long-prompt tiers apply)
 ```
 
+A session's cache is warm for one model on one backend: another model on the same backend starts cold, as a model
+anywhere else does. The cache-read price is the list's; where the list prices a model and has no cache-read price for
+it, cached input costs what input does (the model isn't ranked as if it cached). A price written in the config
+without `cache_read` keeps the default of a tenth of the input price.
+
 A **GPU's price is a shadow price**: what one token "costs" given how busy the GPU is. It scales the
 `price:` written on the GPU route, which is set to the model's API-equivalent rate (GPUs have no live
 price list); a GPU route without one is never used by `auto`.
@@ -510,8 +515,8 @@ flowchart TD
     UR --> S
     R -- "402 saying how much the<br/>account can afford, and the<br/>client set no max_tokens" --> AFF["Ask the same route for that many<br/>output tokens (up to 3 times;<br/>not counted as a try)"]
     AFF --> S
-    R -- "over capacity (429/503/529),<br/>unknown model (404), 408/409/425/500" --> NEXTM["Count a failure against this model here;<br/>skip it on this backend for this request;<br/>try the next"]
-    R -- "timeout, network error, 402/502/504,<br/>bad key or no access (401/403)" --> NEXT["Count a failure against the backend;<br/>skip every candidate on it;<br/>try the next"]
+    R -- "over capacity (429/503/529),<br/>404, 408/409/425/500" --> NEXTM["Count a failure against this model here;<br/>skip it on this backend for this request;<br/>try the next"]
+    R -- "timeout, network error, 402/502/504,<br/>401/403" --> NEXT["Count a failure against the backend;<br/>skip every candidate on it;<br/>try the next"]
     R -- "200, then an error before any content<br/>(Anthropic's in-stream overload,<br/>an OpenRouter error chunk or body)" --> AS["Handled as a failure with the error's status<br/>(overload = 529; no status given = 502)"]
     AS -.-> R
     R -- "stream sends nothing within<br/>first_byte_timeout_seconds" --> NEXT
@@ -540,14 +545,25 @@ content has started, an error is passed through: switching then would repeat out
 request with the provider's error and status, and the tokens it billed. A too-long prompt
 isn't counted against the backend, and with `X-MeritOrder-Backend` set it isn't re-decided.
 
+A request's routing can be decided a second time: for a bigger window, or without an exploration or escalation that
+would put it over `max_request_usd`. The second decision is made with what the first was (the team, the client's API,
+a budget's level cap, the data policy in the request's headers) and its candidates go through the same filters: a task
+moderation flagged stays on `safe_models`, a session that read untrusted content on `untrusted_models`, a pinned
+backend stays pinned. Only the first decision explores or escalates.
+
 How long a failing backend or model is skipped:
 
 | Failure | Skipped | For |
 |---|---|---|
 | Over capacity (429, 503, 529) | That model on that backend | The provider's `Retry-After` if it sends one, else 10 s doubling; at most 5 min either way. Still tried as a last resort |
-| Model or deployment not found (404) | That model on that backend | 5 min, doubling to 1 hour while it stays missing (a model not deployed there yet is checked less and less often). Turn a backend off in `.env` (`MERITORDER_BEDROCK=false`, `MERITORDER_FOUNDRY_CLAUDE=false`) until its models exist |
-| Credentials rejected (401, 403) | The backend | 1 min doubling to 10 min |
+| Model or deployment not found: a 404 that says so (it speaks of the model or deployment, or names the model sent) | That model on that backend | 5 min, doubling to 1 hour while it stays missing (a model not deployed there yet is checked less and less often). Turn a backend off in `.env` (`MERITORDER_BEDROCK=false`, `MERITORDER_FOUNDRY_CLAUDE=false`) until its models exist |
+| Credentials rejected: a 401, or a 403 that speaks of the key, permissions, authorization, billing or the subscription (or says nothing) | The backend | 1 min doubling to 10 min |
+| Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know) | Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, with no request succeeding there in between: the backend (403) or that model on it (404) | Then as the two rows above |
 | Anything else (5xx, timeouts, network) | The model (408, 409, 425, 500) or the backend (402, 502, 504, network) | After 3 in a row: 5 s doubling to 60 s. A `Retry-After` on a retryable error (not 402) applies at once, up to 5 min |
+
+A 403 or a 404 can be about one request's content rather than the backend, so one of them must not stop everyone's
+traffic: that's the last row. One caller alone never opens it, however often their request fails, and any request
+that works on the backend (for a 404, on that model) starts the count again. The counts are each gateway's own.
 
 When something starts being skipped, an alert goes to the console's "needs attention" list, the log,
 and `MERITORDER_ALERT_WEBHOOK_URL`. It says why and where its traffic goes meanwhile. That's at most once
@@ -690,7 +706,8 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | **A team or person hits their budget** | Their requests get a 429; everyone else is unaffected |
 | **An agent loops** | The session stops at `max_session_usd`; a spend-spike alert fires when someone's hour is 5× their norm (and at least $5) |
 | **A provider's account can't cover the reply (HTTP 402)** | If it says how much it can (OpenRouter: "can only afford N tokens") and the client didn't set `max_tokens`, the same route is asked again for N (`x-meritorder-max-tokens-source: provider credit`), up to three times, since requests in flight reserve credit too and N can shrink between tries; otherwise the next backend |
-| **A request could cost more than `max_request_usd`** | With `max_tokens` set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit |
+| **A request could cost more than `max_request_usd`** | With `max_tokens` set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit. A request for several choices (`n`) counts each one |
+| **A request asks for `service_tier: priority`** (or another tier billed above the list price) | Refused with a 400: the gateway has no price for it. `auto`, `default`, `standard_only` and `flex` pass |
 | **Provisioning fails or takes > 45 min** | Shut down, 30-min cooldown, alert; traffic stays on APIs. On Kubernetes, waiting for a GPU node isn't a failure (a cluster autoscaler may be adding one) until the 45 min pass |
 | **A spot replica is preempted** | The controller launches its SkyPilot cluster again (or the Kubernetes Deployment replaces the pod); if no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile |
 | **A SkyPilot launch fails** (no capacity in any allowed cloud or region) | Whatever it made is torn down; that replica is tried again after 10 min. When every wanted replica failed, it's a failed start: 30-min cooldown |
@@ -701,7 +718,8 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | **A provider is over capacity** (429/529, or overloaded inside a stream) | The next candidate: the same model on another backend (e.g. Anthropic → Bedrock), or, for `auto`, another model. Mid-task the session keeps its model while any of its routes can answer; once every route for it is over capacity, the session moves to another qualifying model, and the busy routes are tried only if nothing else can take it. That model is skipped there for `Retry-After` (or 10 s doubling); its other models keep working; alert |
 | **A provider is down** (timeouts, connection errors, 5xx) | Same: next backend; skipped after 3 failures in a row; alert, and another when it recovers |
 | **A provider accepts a stream but never answers** | Abandoned after `first_byte_timeout_seconds` (120 s; off for self-hosted GPUs) and sent to the next backend |
-| **A provider rejects the key (401/403)** | Next backend; the backend is skipped for a minute (doubling). Fix the key; `meritorder check` shows what's usable |
+| **A provider rejects the key (401, or a 403 about the key or permissions)** | Next backend; the backend is skipped for a minute (doubling). Fix the key; `meritorder check` shows what's usable |
+| **A provider refuses one request's content (another 403), or doesn't know a file or response it names (404)** | Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same ([how long](#when-a-backend-fails-or-a-model-refuses)) |
 | **A model refuses** (`stop_reason: refusal`, `content_filter`) | `auto`: retried on the next model, refusal billed and logged. Named model: the refusal is returned |
 | **The harness compacts history** | Every cache for that session is dead, so it's a free moment to re-route |
 | **A conversation outgrows its model** (prompt plus the client's `max_tokens` > 95% of the window) | `auto`: the next turn moves to the cheapest model with room at the same floor, even mid-task, and rebuilds its cache there. The floor never rises with length. A named model is sent anyway; the provider decides |

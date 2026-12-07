@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Awaitable, Callable
 
@@ -12,6 +14,35 @@ CAPACITY_STATUS = {429, 503, 529}  # this model is busy here; others on the same
 # backend as a whole (its credentials, its network). Only these skip just that model.
 MODEL_SCOPED_STATUS = CAPACITY_STATUS | {404, 408, 409, 425, 500}
 MAX_CAPACITY_WAIT = 300.0
+# A 403 or 404 is often about one request (input the provider's moderation flagged, a file or previous response it
+# doesn't know), so one of them must not stop everyone's traffic. Unless it plainly is about the key (403) or the model
+# (404), it opens the shared breaker only after SOFT_FAILURES of them from at least SOFT_PRINCIPALS different callers
+# within SOFT_WINDOW seconds, with no success in between.
+SOFT_FAILURES = 3
+SOFT_PRINCIPALS = 2
+SOFT_WINDOW = 300.0
+_CREDENTIALS = re.compile(r"api[ _-]?key|credential|permission|authori[sz]|authenticat|access[ _]?denied|billing|subscription", re.IGNORECASE)
+_MODEL_MISSING = re.compile(r"\b(model|deployment|engine)\b.{0,80}(not found|not exist|no such|unknown|not deployed)|"
+                            r"(not found|not exist|no such|unknown).{0,40}\b(model|deployment|engine)\b|model_not_found|deploymentnotfound",
+                            re.IGNORECASE)
+
+
+def about_the_backend(status: int, message: str = "", body: dict | None = None, model: str | None = None) -> bool:
+    """Whether a 401, 403 or 404 says the backend (its key, its model) is broken for everyone, as opposed to refusing
+    this one request. A 401 always does. A 403 does when it speaks of the key, permissions or the account; a 404 when
+    it speaks of the model or deployment (or names the model sent). With no message at all, it's taken as the backend's."""
+    if status == 401:
+        return True
+    error = body.get("error") if isinstance(body, dict) else None
+    extra = json.dumps({k: error.get(k) for k in ("type", "code", "status")}, default=str) if isinstance(error, dict) else ""
+    text = f"{message or ''} {extra}".strip()
+    if not text:
+        return True
+    if status == 403:
+        return bool(_CREDENTIALS.search(text))
+    if status == 404:
+        return bool(_MODEL_MISSING.search(text)) or bool(model and model.lower() in text.lower())
+    return True
 
 
 class BackendError(Exception):
@@ -78,6 +109,8 @@ class Backend:
         self._open_until = 0.0
         self._model_failures: dict[str, int] = {}
         self._model_open: dict[str, Outage] = {}
+        # 403s (key None) and 404s (key: the model) that may be about one request: (when, who) inside SOFT_WINDOW.
+        self._soft: dict[str | None, list[tuple[float, str]]] = {}
         self.outage: Outage | None = None  # the whole backend's, while it's being skipped
         # Self-hosted deployments managed by the controller: set from published state.
         self.available = not (cfg.kind == "self_hosted" and cfg.serve is not None)
@@ -104,8 +137,12 @@ class Backend:
 
     # Circuit breaker, per backend and per model on it.
     #   capacity (429/503/529): skip that model here for Retry-After, else 10 s doubling to 5 min
-    #   model or deployment missing (404): skip that model here for 5 minutes, doubling to an hour while it stays missing
-    #   credentials rejected (401/403): skip the backend for 1 minute doubling to 10
+    #   model or deployment missing (404 that says so): skip that model here for 5 minutes, doubling to an hour while
+    #     it stays missing
+    #   credentials rejected (401, or a 403 that speaks of the key, permissions or the account): skip the backend for
+    #     1 minute doubling to 10
+    #   any other 403 or 404 (it may be about one request's content): the request goes to the next backend, and the
+    #     breaker opens as above only after 3 of them from 2 or more callers in 5 minutes with no success in between
     #   anything else (5xx, timeouts, network): after 3 in a row, skip the backend for 5 s doubling to 60 s
     def healthy(self, now: float, model: str | None = None) -> bool:
         if now < self._open_until:
@@ -126,9 +163,16 @@ class Backend:
         return {m: o for m, o in self._model_open.items() if now < o.until}
 
     def record_failure(self, now: float, model: str | None = None, status: int = 0, retry_after: float | None = None,
-                       message: str = "") -> Outage | None:
-        """Count a failure. Returns the outage if this one started skipping the backend or model (for alerts)."""
+                       message: str = "", body: dict | None = None, who: str | None = None) -> Outage | None:
+        """Count a failure. Returns the outage if this one started skipping the backend or model (for alerts).
+        ``who``: the caller whose request failed (a 403 or 404 that may be about one request, see SOFT_FAILURES)."""
         scoped = model is not None and status in MODEL_SCOPED_STATUS
+        if status in (403, 404) and not about_the_backend(status, message, body, model):
+            key = model if scoped else None
+            seen = [(t, w) for t, w in self._soft.get(key, []) if now - t < SOFT_WINDOW] + [(now, who or "")]
+            self._soft[key] = seen[-50:]
+            if len(seen) < SOFT_FAILURES or len({w for _, w in seen}) < SOFT_PRINCIPALS:
+                return None
         n = (self._model_failures.get(model, 0) if scoped else self._failures) + 1
         if scoped:
             self._model_failures[model] = n
@@ -158,7 +202,9 @@ class Backend:
         self._failures = 0
         self._open_until = 0.0
         self.outage = None
+        self._soft.pop(None, None)
         if model is not None:
+            self._soft.pop(model, None)
             self._model_failures.pop(model, None)
             self._model_open.pop(model, None)
         return recovered

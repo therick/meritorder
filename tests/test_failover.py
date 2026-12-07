@@ -247,11 +247,11 @@ def test_a_model_that_stays_missing_is_checked_less_and_less_often():
     waits = []
     for i in range(7):
         now = 1000.0 * (i + 1) * 10
-        b.record_failure(now, "m", 404, None, "does not exist")
+        b.record_failure(now, "m", 404, None, "The model 'm' does not exist")
         waits.append(b.skipped(now, "m").until - now)
     assert waits == [300, 600, 1200, 2400, 3600, 3600, 3600]
     b.record_success("m")
-    b.record_failure(0.0, "m", 404, None, "does not exist")
+    b.record_failure(0.0, "m", 404, None, "The model 'm' does not exist")
     assert b.skipped(0.0, "m").until == 300  # found again: back to the start
 
 

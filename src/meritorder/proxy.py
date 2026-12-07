@@ -64,7 +64,8 @@ from .metrics import Metrics, cost_kind
 from .telemetry import record_span
 from .pricing import Costs, Usage, attribute, chargeback, removed_cost
 from .router import FIT_SHARE, Candidate, Decision, Router, RoutingError
-from .sessions import SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, prefix_hash, session_id, session_key, thread_suffix
+from .sessions import (SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, prefix_hash, session_id, session_key, thread_suffix,
+                       warm_key)
 from .store import SAVINGS_FIELDS, month_start
 from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
@@ -102,7 +103,10 @@ def _then(close, release):
     return wrapped
 
 
-NEXT_BACKEND_ON = {401, 402, 403, 404}  # the backend's fault, not the request's: try the next one
+# Usually the backend's fault (its key, its credit, a model it doesn't have): this request tries the next one. Whether
+# everyone else's requests skip it too is the breaker's decision (backends/base.py: one 403 or 404 that may be about
+# this request's content doesn't open it).
+NEXT_BACKEND_ON = {401, 402, 403, 404}
 # How providers say a prompt doesn't fit the model's context window (Anthropic, OpenAI, Gemini, OpenRouter, vLLM).
 _TOO_LONG = re.compile(r"prompt is too long|input is too long|context.length|context.window|maximum context|"
                        r"too many (input )?tokens|exceeds the (maximum|max)", re.IGNORECASE)
@@ -123,6 +127,38 @@ _TAG_PAIR = re.compile(r"^\s*([A-Za-z0-9_.-]{1,64})\s*=\s*([^,]{0,200}?)\s*$")
 
 
 REFUSED = "refused by the model; retried on another model"  # the error recorded for a refused attempt
+MAX_CHOICES = 128  # OpenAI's own limit for ``n``
+# ``service_tier`` values that cost the route's price or less. ``priority`` (OpenAI) costs more per token than any price
+# the gateway holds, so it's refused rather than sent unpriced; ``flex`` costs less and is recorded at the route's price.
+PRICED_SERVICE_TIERS = {"auto", "default", "standard", "standard_only", "flex"}
+
+
+def choices(body: dict, strict: bool = True) -> int:
+    """How many replies the request asks for (chat completions' ``n``): the provider writes, and bills, each one."""
+    n = body.get("n")
+    if n is None:
+        return 1
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_CHOICES:
+        if strict:
+            raise GatewayError(400, f"'n' must be a whole number from 1 to {MAX_CHOICES}", "invalid_request_error")
+        return 1
+    return n
+
+
+def check_service_tier(body: dict) -> None:
+    """Refuse a service tier the gateway has no price for: it would be billed above what the ledger and the limits count."""
+    tier = body.get("service_tier")
+    if tier is not None and str(tier).lower() not in PRICED_SERVICE_TIERS:
+        raise GatewayError(400, f"service_tier '{tier}' is billed above the route's price, and the gateway has no price for it: "
+                                f"requests are counted and limited at the standard price. Use one of {', '.join(sorted(PRICED_SERVICE_TIERS))}, "
+                                "or leave it out.", "invalid_request_error")
+
+
+def policy_headers(headers: dict[str, str]) -> dict[str, str]:
+    """The caller's data policy (datapolicy.py), to carry onto the gateway's own calls about this request."""
+    return {k: headers[k] for k in (datapolicy.PROVIDERS_HEADER, datapolicy.ZERO_RETENTION_HEADER) if k in headers}
+
+
 # On a 429 that a spending limit caused (a budget used up), unlike a rate limit: waiting won't clear it.
 SPENDING_LIMIT = {"x-meritorder-limit": "budget"}
 
@@ -654,13 +690,14 @@ class Gateway:
 
     # ------------------------------------------------------------------ failures
 
-    def backend_failed(self, backend: Backend, model: str, e: BackendError, served: ModelConfig | None) -> None:
+    def backend_failed(self, backend: Backend, model: str, e: BackendError, served: ModelConfig | None, who: str | None = None) -> None:
         """Count a failure against the backend (or the model on it), and alert when it starts being skipped.
         ``served`` is the model the request was for: the alert lists its other live routes, whatever this one
-        request was limited to (a pinned backend, a team's allowed backends)."""
+        request was limited to (a pinned backend, a team's allowed backends). ``who``: the caller, so that 403s and 404s
+        that may be about one caller's requests don't stop everyone's (backends/base.py)."""
         now = time.time()
         self.metrics.inc("meritorder_failovers_total", {"backend": backend.name, "status": str(e.status)})
-        out = backend.record_failure(now, model, e.status, e.retry_after, e.message)
+        out = backend.record_failure(now, model, e.status, e.retry_after, e.message, e.body, who)
         if out is None:
             return
         scoped = e.status in MODEL_SCOPED_STATUS
@@ -868,12 +905,15 @@ class Gateway:
         models = [model] if model else [m for m in self.cfg.models if team.allows_model(m.name)]
         est = estimate({k: body.get(k) for k in ("system", "messages", "tools")})
         now = time.time()
+        policy = datapolicy.from_headers(headers)
         for m in models:
             for route in m.routes:
                 backend = self.backends.get(route.backend)
-                # The prompt goes to the backend, so the team's backend policy (e.g. data residency) applies.
+                # The prompt goes to the backend, so the team's backend policy (e.g. data residency) and the caller's data
+                # policy apply, as they do to the request being counted. With no route left, the count is made here.
                 if (backend is None or backend.format != "anthropic" or backend.kind == "mock" or not team.allows_backend(route.backend)
-                        or not backend.available or not backend.healthy(now, route.model)):
+                        or not backend.available or not backend.healthy(now, route.model)
+                        or (policy is not None and policy.refuses(backend.cfg))):
                     continue
                 try:
                     result = await backend.count_tokens({**body, "model": route.model}, headers)
@@ -910,7 +950,7 @@ class Gateway:
                 body, _ = self.redact_secrets(body, team)
             await self.admit(principal, team, count(body.get("input")))
             routes = self.embedding_routes(model, team, headers)
-            done = await self.embed_on(model, routes, body)
+            done = await self.embed_on(model, routes, body, principal.user_id)
         except GatewayError as e:
             return self.reject("openai", e.status, e.message, e.kind, e.headers)
         data, route, backend, tokens, cost = done
@@ -943,8 +983,10 @@ class Gateway:
             routes = [r for _, r in sorted(busy, key=lambda x: x[0])]
         return routes
 
-    async def embed_on(self, model: ModelConfig, routes: list, body: dict) -> tuple[dict, Any, Backend, int, float]:
-        """Send an embeddings request down these routes until one answers: (response, route, backend, tokens, cost)."""
+    async def embed_on(self, model: ModelConfig, routes: list, body: dict, who: str | None = None) -> tuple[dict, Any, Backend, int, float]:
+        """Send an embeddings request down these routes until one answers: (response, route, backend, tokens, cost).
+        A GPU's cost is its time (chargeback), as a chat request's is, whether or not its route has a price; a reply
+        that reports no usage is counted here, never taken as free."""
         last: BackendError | None = None
         for route in routes[: self.cfg.routing.max_attempts]:
             backend = self.backends[route.backend]
@@ -954,7 +996,7 @@ class Gateway:
             except BackendError as e:
                 last = e
                 if e.retryable or e.status in NEXT_BACKEND_ON:
-                    self.backend_failed(backend, route.model, e, model)
+                    self.backend_failed(backend, route.model, e, model, who)
                     continue
                 break
             if backend.record_success(route.model):
@@ -962,7 +1004,9 @@ class Gateway:
                 self.spawn(alerts.recovered(self.state, backend.name, route.model))
             data = resp.body or {}
             tokens = int((data.get("usage") or {}).get("prompt_tokens") or (data.get("usage") or {}).get("total_tokens") or 0)
-            if backend.kind == "self_hosted" and not route.priced:
+            if tokens <= 0:
+                tokens = count(body.get("input"))  # the provider didn't say: the gateway's own count of what was sent
+            if backend.kind == "self_hosted":
                 cost = chargeback(getattr(backend, "live_cost_per_hour", None) or backend.cfg.gpu_cost_per_hour,
                                   backend.cfg.capacity_tokens_per_second, Usage(input_tokens=tokens))
             else:
@@ -987,16 +1031,18 @@ class Gateway:
         self.observe(row, spend_keys=[f"{month}:user:{user_id}", f"{month}:team:{team}", f"{month}:org:all"])
         self.spawn(self.store.record(row))
 
-    async def embed_for(self, team: TeamConfig, model_name: str, texts: list[str], user_prefix: str) -> list[list[float]] | None:
+    async def embed_for(self, team: TeamConfig, model_name: str, texts: list[str], user_prefix: str,
+                        headers: dict[str, str] | None = None) -> list[list[float]] | None:
         """The gateway's own embeddings (the work classifier's, work.py): the model's routes the team may use, in one
         request. Its cost goes on the ledger as ``<user_prefix>:<team>``'s, when there is one (a local model's is $0, and
-        isn't recorded). None when the model isn't an embedding model, or no route answered."""
+        isn't recorded). None when the model isn't an embedding model, or no route answered. ``headers``: the data
+        policy of the request the text came from (policy_headers): routes it refuses aren't used."""
         model = self.cfg.model(model_name)
         if model is None or model.kind != "embedding" or not texts:
             return None
         t0 = time.monotonic()
         try:
-            data, route, backend, tokens, cost = await self.embed_on(model, self.embedding_routes(model, team), {"input": texts})
+            data, route, backend, tokens, cost = await self.embed_on(model, self.embedding_routes(model, team, headers), {"input": texts})
         except GatewayError as e:
             log.info("the work classifier's embeddings on %s failed (HTTP %s)", model_name, e.status)
             return None
@@ -1079,17 +1125,38 @@ class Gateway:
         mod = team.moderation
         mod_future: asyncio.Future | None = None
         mod_tags: dict[str, str] = {}
-        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run") and boundary and not continuing:
-            session.flagged = None
-            if (prompt_text := _recent_user_text(body, 1)).strip():
+        mod_read = 0
+        if compacted:
+            session.moderated = 0  # the history was rewritten: what a person wrote in it is read again
+        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run") and boundary:
+            if not continuing:
+                session.flagged = None  # a new task; one that carries on keeps what its earlier prompts were flagged for
+            # Every message a person wrote that hasn't been checked yet, not only the last: a first request can arrive
+            # with a history, and a flagged prompt in it is still the task's prompt.
+            prompt_text, mod_read = moderation.unread(body, session.moderated, mod.read_chars)
+            if prompt_text.strip() and (skip := moderation.skipped(self, team, headers)):
+                # The prompt may not go to the moderation backend (the caller's data policy, or the team's backends), so
+                # it isn't sent. A caller must not get past a team's moderation by sending a policy header: refuse
+                # refuses, and route treats the task as flagged.
+                self.metrics.inc("meritorder_moderation_total", {"outcome": "skipped", "team": team.name})
+                mod_tags = {"moderation": "skipped"}
+                if mod.mode == "refuse":
+                    raise GatewayError(403, f"data_policy: team '{team.name}' refuses requests that moderation flags, and this one "
+                                            f"can't be checked ({skip})", "permission_error")
+                if mod.mode == "route":
+                    session.flagged = sorted({*(session.flagged or []), moderation.UNCHECKED})
+            elif prompt_text.strip():
                 mod_future = asyncio.ensure_future(moderation.check(self, team, prompt_text))
+                if mod.mode == "shadow":
+                    session.moderated = mod_read  # route and refuse: once the result is in (below)
         # Screening before routing: whether the session has now read untrusted content decides where it may go.
-        screen_tags = self.screen(session, body, team.name) if team.screening.screens() or team.audit.enabled else {}
+        screen_tags = (self.screen(session, body, team.name, policy_headers(headers))
+                       if team.screening.screens() or team.audit.enabled else {})
         route_team = self.untrusted_team(team, session, principal, str(body.get("model") or ""))
         stepped = step_down(pre, principal, team, self.cfg) if stepping else None  # budget_step_down (decision 74)
-        decision = self.router.decide(
-            explore=explore and team.exploration.enabled,
-            explore_up=headroom(pre, principal, team, self.cfg),
+        # What every routing decision of this request is made with: the first, and any made again further down (the
+        # per-request cost limit, a prompt too long for the model). Each is then narrowed the same way (self.narrow).
+        route_args: dict[str, Any] = dict(
             level_cap=stepped[0] if stepped else None,
             requested=str(body.get("model") or ""),
             team=route_team,
@@ -1104,6 +1171,11 @@ class Gateway:
             kv=pre.get("kv"),
             client=wire or client_fmt,
             context=context,
+        )
+        decision = self.router.decide(
+            **route_args,
+            explore=explore and team.exploration.enabled,
+            explore_up=headroom(pre, principal, team, self.cfg),
             cascade=("human" if continuing else "now" if cascade and not boundary else None),
         )
         if decision.learned is not None:
@@ -1112,35 +1184,30 @@ class Gateway:
             try:
                 cats = await asyncio.wait_for(asyncio.shield(mod_future), mod.wait_ms / 1000)
                 mod_tags = moderation.tag(cats)
-                session.flagged = cats or None
+                session.flagged = sorted({*(session.flagged or []), *(cats or [])}) or None
+                if cats is not None:
+                    session.moderated = mod_read  # read; a check that failed or was late is made again at the next prompt
             except TimeoutError:
                 mod_tags = moderation.tag(None, late=True)
             mod_future = None
-        if mod.mode in ("route", "refuse") and session.flagged:
-            what = ", ".join(session.flagged)
-            if mod.mode == "refuse":
-                raise GatewayError(400, f"this request was flagged by moderation ({what}), and team '{team.name}' refuses flagged requests",
-                                   "invalid_request_error")
-            safe = [c for c in decision.candidates if allowed_by(c.model.name, mod.safe_models)]
-            if not safe:
-                raise GatewayError(400, f"this request was flagged by moderation ({what}), and none of the models team '{team.name}' "
-                                        "sends flagged requests to (moderation.safe_models) can take it", "invalid_request_error")
-            decision.candidates = safe
-            mod_tags = mod_tags or moderation.tag(session.flagged)
-        if team.screening.untrusted_models and session.untrusted and not principal.internal:
-            # After untrusted content, only the models that resist prompt injection best (decision 84).
-            safer = [c for c in decision.candidates if allowed_by(c.model.name, team.screening.untrusted_models)]
-            routed = "routed" if safer else "unavailable"
-            if safer:
-                decision.candidates = safer
-            screen_tags["untrusted_route"] = routed
-            self.metrics.inc("meritorder_untrusted_routes_total", {"team": team.name, "outcome": routed})
+        what = ", ".join(session.flagged or [])
+        if mod.mode == "refuse" and session.flagged:
+            raise GatewayError(400, f"this request was flagged by moderation ({what}), and team '{team.name}' refuses flagged requests",
+                               "invalid_request_error")
         pinned = headers.get("x-meritorder-backend")
+        # An eval run's key may pin too: a run measures each model on one route (its own provider's API).
+        if pinned and not (principal.at_least("admin") or principal.tags.get("eval_run")):
+            raise GatewayError(403, "only admins can pin a backend with X-MeritOrder-Backend", "permission_error")
+        narrowed = self.narrow(decision, team, session, principal, pinned)
+        if narrowed.get("flagged") is False:
+            raise GatewayError(400, f"this request was flagged by moderation ({what}), and none of the models team '{team.name}' "
+                                    "sends flagged requests to (moderation.safe_models) can take it", "invalid_request_error")
+        if "flagged" in narrowed:
+            mod_tags = mod_tags or moderation.tag(session.flagged)
+        if "untrusted" in narrowed:
+            screen_tags["untrusted_route"] = narrowed["untrusted"]
+            self.metrics.inc("meritorder_untrusted_routes_total", {"team": team.name, "outcome": narrowed["untrusted"]})
         if pinned:
-            # An eval run's key may too: a run measures each model on one route (its own provider's API).
-            if not (principal.at_least("admin") or principal.tags.get("eval_run")):
-                raise GatewayError(403, "only admins can pin a backend with X-MeritOrder-Backend", "permission_error")
-            decision.candidates = [c for c in decision.candidates if c.backend.name == pinned]
             if not decision.candidates:
                 live = self.backends.get(pinned)
                 out = live.skipped(now) if live else None
@@ -1160,6 +1227,8 @@ class Gateway:
                     raise GatewayError(503, f"backend '{pinned}' isn't serving now: {what}", "overloaded_error", {"retry-after": "5"})
                 raise GatewayError(400, f"backend '{pinned}' does not serve this model", "invalid_request_error")
         max_usd = self.cfg.safeguards.max_request_usd
+        n_choices = choices(body)  # refuses an n that isn't a whole number from 1 to MAX_CHOICES
+        check_service_tier(body)
 
         def tokens(c: Candidate) -> int:
             """The prompt in this candidate's model's tokens (the router counted it; the estimate if not)."""
@@ -1169,7 +1238,8 @@ class Gateway:
             if c.backend.kind == "self_hosted":
                 return 0.0  # paid for by the hour, not per request
             price = c.route.cost_price().at(tokens(c))
-            return (tokens(c) * price.input + self.output_allowance(body, c, tokens(c))[0] * price.output) / 1e6
+            # ``n`` choices are n replies, each as long as the allowance: the provider bills every one.
+            return (tokens(c) * price.input + n_choices * self.output_allowance(body, c, tokens(c))[0] * price.output) / 1e6
 
         if max_usd is not None:
             # A client's own max_tokens is a promise: refuse what could cost more than the limit. Without one, the
@@ -1177,15 +1247,16 @@ class Gateway:
             within = [c for c in decision.candidates if worst(c) <= max_usd and self.output_allowance(body, c, tokens(c))[0] > 0]
             if not within and ((decision.explore and decision.explore.get("arm") != "served") or decision.escalation):
                 # Exploring or escalating must never be why a request is refused: route it as it would have gone.
-                decision = self.router.decide(str(body.get("model") or ""), route_team, body, headers, None if is_new else session, est,
-                                              boundary and not continuing, utilization, now, queue_full, pre.get("kv"),
-                                              client=wire or client_fmt, context=context, level_cap=stepped[0] if stepped else None)
+                decision = self.router.decide(**route_args)
+                self.narrow(decision, team, session, principal, pinned)
                 within = [c for c in decision.candidates if worst(c) <= max_usd and self.output_allowance(body, c, tokens(c))[0] > 0]
             if not within and decision.candidates:
                 cheapest = min(decision.candidates, key=worst)
                 lowest = worst(cheapest)
                 asked = body.get("max_tokens") or body.get("max_completion_tokens")
                 what = f"up to {int(asked):,} output" if asked else "before any output"
+                if asked and n_choices > 1:
+                    what += f" for each of {n_choices} choices (n)"
                 raise GatewayError(400, f"this request could cost ${lowest:,.2f} ({tokens(cheapest):,} input tokens, {what}), "
                                         f"above the ${max_usd:,.2f} per-request limit. Lower max_tokens, shorten the context, or use a cheaper model.",
                                    "invalid_request_error")
@@ -1322,10 +1393,10 @@ class Gateway:
                         # Count the prompt as at least too big for this window, whatever the estimate says.
                         need = int(window / FIT_SHARE) + 1
                         bigger_est = est if est.tokens >= need else Estimate(text=need - est.media[0], media=est.media)
-                        again = self.router.decide(
-                            requested=decision.requested, team=route_team, body=body, headers=headers,
-                            session=None if is_new else session, prompt_tokens=bigger_est,
-                            boundary=True, utilization=utilization, now=now, queue_full=queue_full, kv=pre.get("kv"))
+                        # As a task start (boundary), so a session kept on this model can move; all else as the first time.
+                        again = self.router.decide(**{**route_args, "requested": decision.requested, "prompt_tokens": bigger_est,
+                                                      "boundary": True})
+                        self.narrow(again, team, session, principal, pinned)
                         bigger = [c for c in again.candidates if roomier(c) and (max_usd is None or worst(c) <= max_usd)]
                     if decision.auto and bigger:
                         failed_over.append(f"{cand.backend.name}/{cand.route.model} prompt too long")
@@ -1334,7 +1405,7 @@ class Gateway:
                     break
                 self.spawn(self.state.record_backend(cand.backend.name, False, int((time.monotonic() - t0) * 1000), None))
                 if e.retryable or e.status in NEXT_BACKEND_ON:
-                    self.backend_failed(cand.backend, cand.route.model, e, cand.model)
+                    self.backend_failed(cand.backend, cand.route.model, e, cand.model, principal.user_id)
                     if e.status in MODEL_SCOPED_STATUS:
                         failed_routes.add((cand.backend.name, cand.route.model))
                     else:
@@ -1474,7 +1545,7 @@ class Gateway:
         names = [m.name for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name) and allowed_by(m.name, only)]
         return team.model_copy(update={"allowed_models": names}) if names else team
 
-    def screen(self, session: Session, body: dict, team: str) -> dict[str, str]:
+    def screen(self, session: Session, body: dict, team: str, policy: dict[str, str] | None = None) -> dict[str, str]:
         """Request screening in shadow mode (screening.py): what's new since the session's last turn, as ledger tags and
         metrics. Never changes or refuses the request; a failure in it is logged and ignored."""
         t0 = time.perf_counter()
@@ -1487,7 +1558,7 @@ class Gateway:
             log.warning("request screening failed: %s", e)
             return {}
         if results:
-            self.audit.sample(self.cfg.team(team), results, screening.tags(found, session.untrusted))
+            self.audit.sample(self.cfg.team(team), results, screening.tags(found, session.untrusted), policy)
         for kind, n in found.items():
             self.metrics.inc("meritorder_screening_findings_total", {"kind": kind, "team": team}, n)
         self.metrics.observe("meritorder_screening_seconds", {}, time.perf_counter() - t0)
@@ -1623,6 +1694,31 @@ class Gateway:
         resp.events = replay()
         return False, resp, tracker.usage
 
+    def narrow(self, decision: Decision, team: TeamConfig, session: Session, principal: Principal, pinned: str | None) -> dict[str, Any]:
+        """Narrow a routing decision's candidates by what the router doesn't know, in place. Every decision of a request
+        goes through here, the first and any made again, so a second decision can't reach a model the first couldn't:
+
+        - a task moderation flagged (mode ``route``) goes only to ``moderation.safe_models``;
+        - a session that has read untrusted content goes only to ``screening.untrusted_models``, when one can take it;
+        - a pinned backend (X-MeritOrder-Backend) is the only one.
+
+        Returns what the caller reports: ``flagged`` (False when no safe model is left: the request is refused) and
+        ``untrusted`` ("routed" or "unavailable")."""
+        out: dict[str, Any] = {}
+        mod = team.moderation
+        if mod.mode == "route" and session.flagged:
+            decision.candidates = [c for c in decision.candidates if allowed_by(c.model.name, mod.safe_models)]
+            out["flagged"] = bool(decision.candidates)
+        if team.screening.untrusted_models and session.untrusted and not principal.internal:
+            # After untrusted content, only the models that resist prompt injection best (decision 84).
+            safer = [c for c in decision.candidates if allowed_by(c.model.name, team.screening.untrusted_models)]
+            if safer:
+                decision.candidates = safer
+            out["untrusted"] = "routed" if safer else "unavailable"
+        if pinned:
+            decision.candidates = [c for c in decision.candidates if c.backend.name == pinned]
+        return out
+
     def output_allowance(self, body: dict, cand: Candidate, prompt_tokens: int = 0, price: Price | None = None) -> tuple[int, str]:
         """The most output tokens this request may produce on this candidate (``prompt_tokens``: the prompt in its
         model's tokens), and what set it:
@@ -1653,7 +1749,8 @@ class Gateway:
         max_usd = self.cfg.safeguards.max_request_usd
         price = (price or cand.route.cost_price()).at(prompt_tokens)
         if max_usd is not None and cand.backend.kind != "self_hosted" and price.output > 0:
-            room = int((max_usd - prompt_tokens * price.input / 1e6) * 1e6 / price.output)
+            # Shared by the request's choices (``n``): each may write this much.
+            room = int((max_usd - prompt_tokens * price.input / 1e6) * 1e6 / price.output / choices(body, strict=False))
             if room < n:
                 return max(room, 0), "cost limit"
         return n, source
@@ -2224,7 +2321,7 @@ class Gateway:
             # Claude keeps what the last marker covers (most of the conversation) as long as that marker asked: a client's
             # own 5-minute markers stay 5 minutes on a backend set to an hour. Elsewhere, the backend's lifetime.
             ttl = ctx.cache_ttls[-1] if ctx.cache_ttls and backend.kind != "self_hosted" else backend.cfg.cache_ttl_seconds
-            s.warm_until[backend.name] = now + ttl
+            s.warm_until[warm_key(backend.name, ctx.cand.route.model)] = now + ttl  # the cache is that model's there
         s.warm_until = {k: v for k, v in s.warm_until.items() if v > now}
         if backend.kind == "self_hosted":
             # Where this turn ran, so the next can go back there and tell how much of its cache is left.
