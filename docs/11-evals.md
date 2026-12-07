@@ -473,12 +473,17 @@ reference: reference.py                                       # a correct soluti
   `meritorder.evals.envs.Env`: tools, `call`, and `grade`.
 - `judged`: `rubric` (concrete statements) and `reference_answer`.
 - Generated prompts (long documents built from a seed): `generate: module:function` with
-  `generate_args`.
+  `generate_args`, for Merit Order's own generators only (`meritorder.evals.generators.records:multi_hop`,
+  `meritorder.evals.generators.puzzles:logic_grid`). A suite is data: one somebody sends you can't make
+  `meritorder eval` import and call a function of its choosing.
 - Optional on any task: `effort` (instead of the level's) and `max_tokens` (only if you want the
   task to have a limit; built-in tasks don't).
 
 Run it with `meritorder eval --suite ./my-suite`, or alongside the built-in ones:
-`--suite starter,frontier,./my-suite`. Task ids must be unique across the suites in one run. Check every
+`--suite starter,frontier,./my-suite`. Task ids must be unique across the suites in one run. A suite of your own
+runs where its files are: the gateway's API and the console take the built-in suites by name and never a path, so
+the gateway reads no file a request names. `meritorder eval` records its run on the gateway all the same (it sends
+the task count and its estimate with the run), so it shows on Models → Evals and `--apply` works. Check every
 task offline before trusting it: the repository's `tests/evals/` shows how (reference solutions pass the hidden tests, deliberately wrong ones fail).
 
 **Public tasks leak.** Anything in a public repository can end up in a model's training data, which

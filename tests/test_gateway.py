@@ -192,6 +192,7 @@ async def test_admin_keys(client, gateway):
 
     gateway.store.kind = "postgres"  # the admin API requires a durable store; MemoryStore behaves the same here
     try:
+        await gateway.store.upsert_user("newbie@example.com", "default", "user")  # a lead makes keys for people on their team
         r = await client.post("/v1/admin/keys", headers=auth(LEAD_KEY), json={"user": "newbie@example.com"})
         assert r.status_code == 201, r.text
         secret, key_id = r.json()["api_key"], r.json()["id"]

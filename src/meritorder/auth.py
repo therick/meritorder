@@ -27,6 +27,11 @@ SESSION_COOKIE = "mo_session"  # over plain HTTP (a laptop)
 SECURE_SESSION_COOKIE = "__Host-mo_session"  # over HTTPS: the prefix keeps another subdomain from setting one for this host
 CSRF_HEADER = "x-meritorder-console"  # the console sends it on every call; a cross-site form or link can't
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# On a key a team lead made for someone else: the lead's id. Such a key works only while its person is on the team it was
+# made for (the lead has seen its secret, and must not follow the person to another team). Set by the gateway only, and
+# never one of the request's ledger tags.
+LEAD_KEY_TAG = "issued_by_lead"
+BOOTSTRAP_USER = "admin"  # who MERITORDER_BOOTSTRAP_ADMIN_KEY signs in as
 
 
 def lower_role(a: str, b: str) -> str:
@@ -234,7 +239,7 @@ class Authenticator:
                                                        budget_usd_month=sk.budget_usd_month)
         bootstrap = os.environ.get("MERITORDER_BOOTSTRAP_ADMIN_KEY")
         if bootstrap:
-            self.static[hash_key(bootstrap)] = Principal(user_id="admin", team="default", role="admin", key_id="static:bootstrap")
+            self.static[hash_key(bootstrap)] = Principal(user_id=BOOTSTRAP_USER, team="default", role="admin", key_id="static:bootstrap")
         self.oidc = OIDCVerifier(cfg.auth.oidc) if cfg.auth.oidc else None
         self.groups = None  # Google Groups (google_groups.py), when sign-in is Google's and reading groups is on
         if cfg.auth.oidc and cfg.auth.oidc.reads_google_groups:
@@ -247,6 +252,15 @@ class Authenticator:
         # Agents' MCP sign-ins (oauth.py), by the access token's hash: apart from keys', so a token never passes as a key.
         self._grants: dict[str, tuple[Principal, float]] = {}
         self._limits: dict[str, tuple[float | None, float]] = {}  # static-key person -> (limit from their record, expiry)
+
+    def static_identities(self, user_id: str) -> list[Principal]:
+        """Who the config file (auth.static_keys) and the bootstrap key say this id is: people who exist without a record.
+        The bootstrap admin counts whether or not its key is set now, so nobody else can be given the name."""
+        found = [Principal(user_id=sk.user, team=sk.team, role=sk.role) for sk in self.cfg.auth.static_keys
+                 if sk.user.lower() == user_id.lower()]
+        if user_id.lower() == BOOTSTRAP_USER:
+            found.append(Principal(user_id=BOOTSTRAP_USER, team="default", role="admin"))
+        return found
 
     async def authenticate(self, headers: dict[str, str]) -> Principal:
         token = bearer_token(headers)
@@ -320,8 +334,10 @@ class Authenticator:
             raise AuthError(401, "API key has been revoked")
         if row.get("expires_at") and row["expires_at"] < now:
             raise AuthError(401, "API key has expired; run 'meritorder login' for a new one")
-        principal = Principal(user_id=row["user_id"], team=row["team"], role=row["role"], key_id=row["id"], tags=row.get("tags") or {})
-        principal = await self._apply_user_record(principal, key_role=row["role"])
+        tags = dict(row.get("tags") or {})
+        by_lead = tags.pop(LEAD_KEY_TAG, None)
+        principal = Principal(user_id=row["user_id"], team=row["team"], role=row["role"], key_id=row["id"], tags=tags)
+        principal = await self._apply_user_record(principal, key_role=row["role"], only_team=row["team"] if by_lead else None)
         self._cache[h] = (principal, time.time() + 60)
         return principal
 
@@ -369,11 +385,16 @@ class Authenticator:
     def forget_session(self, token: str) -> None:
         self._sessions.pop(hash_key(token), None)
 
-    async def _apply_user_record(self, p: Principal, key_role: str | None = None) -> Principal:
+    async def _apply_user_record(self, p: Principal, key_role: str | None = None, only_team: str | None = None) -> Principal:
         """The user's record (from the sign-in mappings at login, or set by an admin) decides team and role, so moving
         or disabling someone takes effect within a minute, whatever their keys say. For a key (``key_role``, the role it
-        was issued with) the record may only lower the role: the key acts as the lower of the two."""
+        was issued with) the record may only lower the role: the key acts as the lower of the two. A key a team lead made
+        for someone (``only_team``, the team it was made for) is refused once its person isn't on that team, or has no
+        record: the lead knows the key, and manages only their own team's people."""
         user = await self.store.get_user(p.user_id)
+        if only_team is not None and (not user or user["team"] != only_team):
+            raise AuthError(401, f"this key was made by a team lead for team '{only_team}', and its person isn't on that team "
+                                 "now; run 'meritorder login' or ask for a new key")
         if not user:
             return p
         if user.get("disabled_at"):

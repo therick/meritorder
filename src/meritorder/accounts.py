@@ -16,7 +16,7 @@ the console still accepts one, but exchanges it for a session instead of keeping
 * GET  /auth/sso/callback                back from it: a session, then the console
 * POST /auth/exchange (email, password)  a short-lived key for `meritorder login` on a gateway with local accounts
 * POST /auth/invite/info                 who an invite or password-reset link is for (the token in the body, never the URL)
-* POST /auth/invite/accept               set a password with it, and sign in
+* POST /auth/invite/accept               set a password with it, and sign in (with two-factor on, a code too)
 * GET  /v1/admin/invites                 open invite and reset links (admin: all; team lead: their team's)
 * POST /v1/admin/invites                 invite someone (a one-time link, shown once)
 * DELETE /v1/admin/invites/{id}          withdraw one
@@ -201,6 +201,7 @@ class InviteToken(BaseModel):
 class SetPassword(InviteToken):
     password: str = Field(max_length=MAX_PASSWORD)
     name: str | None = Field(default=None, max_length=200)
+    code: str | None = Field(default=None, max_length=40)  # an authenticator or recovery code, when the account has two-factor on
 
 
 class ChangePassword(BaseModel):
@@ -476,8 +477,10 @@ def build_router(gateway) -> APIRouter:
         require_local()
         _, inv = await live_invite(body.token)
         user = await gateway.store.get_user(inv["user_id"]) or {}
+        cred = await gateway.store.get_credential(inv["user_id"])
         return {"kind": inv["kind"], "email": user.get("email") or inv["user_id"], "team": user.get("team"), "role": user.get("role"),
-                "expires_at": _iso(inv["expires_at"]), "min_password_length": local_cfg().min_password_length}
+                "expires_at": _iso(inv["expires_at"]), "min_password_length": local_cfg().min_password_length,
+                "two_factor": bool(cred and cred.get("totp_enabled_at"))}  # the form asks for a code too
 
     @router.post("/auth/invite/accept")
     async def accept_invite(request: Request, response: Response, body: SetPassword):
@@ -497,6 +500,12 @@ def build_router(gateway) -> APIRouter:
                 raise HTTPException(403, "this link was made by a team lead, and this account's team or role has changed since; "
                                          "ask an admin for a new link")
             cap = "user"
+        # With two-factor on, a link alone sets no password and opens no session (decision 73): whoever holds it (the lead
+        # or admin who made it, or someone who read the email) also needs the person's authenticator or a recovery code.
+        # Without one, an admin's "Reset two-factor" comes first.
+        cred = await gateway.store.get_credential(user["id"])
+        if cred and cred.get("totp_enabled_at"):
+            await link_second_factor(gateway, user["id"], cred, body.code)
         if why := password_problem(body.password, user.get("email") or user["id"], local_cfg().min_password_length):
             raise HTTPException(422, why)
         hashed = await hash_password(body.password)
@@ -554,6 +563,14 @@ def build_router(gateway) -> APIRouter:
             may_manage(p, existing["team"], existing["role"])
             team, role = existing["team"], existing["role"]
         else:
+            # Someone the config file names (a static key whose user is this address) exists without a record. Only an
+            # admin may give them a password, and their record is made with the team and role their key has: made with
+            # the invite's, it would move the key to the inviter's team and lower it.
+            static = gateway.authn.static_identities(email)
+            if static and p.role != "admin":
+                raise HTTPException(403, "only an admin can do this for them")
+            if static:
+                team, body.role = static[0].team, static[0].role
             may_manage(p, team, body.role)
             role = body.role
             await gateway.store.upsert_user(email, team, role, email=email, source="ensure")
@@ -633,6 +650,20 @@ async def second_factor_ok(gateway, user_id: str, cred: dict, code: str) -> bool
     mine = secrets.token_hex(8)
     held = await gateway.state.set_json_once({f"totp-used:{user_id}:{step}": mine}, ttl=120)
     return held.get(f"totp-used:{user_id}:{step}") == mine  # a code seen once already is refused
+
+
+async def link_second_factor(gateway, user_id: str, cred: dict, code: str | None) -> None:
+    """The second factor for a password link on an account with two-factor on. Wrong codes count against the account's
+    sign-in attempts, so a link isn't a way to guess codes without limit."""
+    if not (code or "").strip():
+        raise HTTPException(401, "this account has two-factor sign-in on: enter the code from your authenticator app (or a recovery "
+                                 "code) to set a new password. Without the device or a code, ask an admin to reset two-factor first.",
+                            headers={TWO_FACTOR_HEADER: "required"})
+    if await gateway.state.rate_hit(f"login:{user_id}", 900) > LOGIN_TRIES_PER_ACCOUNT:
+        raise HTTPException(429, "too many failed sign-ins; wait a few minutes and try again", headers={"retry-after": "300"})
+    if not await second_factor_ok(gateway, user_id, cred, code or ""):
+        raise HTTPException(401, "that code isn't right (or was already used)", headers={TWO_FACTOR_HEADER: "required"})
+    await gateway.state.rate_hit(f"login:{user_id}", 900, -1)
 
 
 async def password_sign_in(gateway, request: Request, email: str, password: str, code: str | None = None) -> tuple[dict, str | None]:

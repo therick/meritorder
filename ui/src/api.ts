@@ -203,7 +203,7 @@ export type AuthConfig = { oidc: { issuer: string; client_id: string } | null; l
   /** The console's SSO button: who people sign in with, and where it starts. Null when browser sign-in isn't set up. */
   sso?: { provider: "google" | "entra" | "oidc"; start: string } | null };
 export type InviteInfo = { kind: "invite" | "reset"; email: string; team: string | null; role: string | null; expires_at: string;
-  min_password_length: number };
+  min_password_length: number; two_factor?: boolean };
 /** An open invite or password-reset link. `token` and `path` only in the answer that created it: shown once. */
 export type Invite = { id: string; user: string; kind: "invite" | "reset"; team: string | null; role: string | null;
   created_by: string | null; created_at: string | null; expires_at: string; token?: string; path?: string; note?: string };
@@ -693,7 +693,7 @@ export const auth = {
   logout: () => post<{ signed_out: boolean }>("/auth/logout"),
   // The token goes in the body, never the URL, so no access log or proxy records it.
   invite: (token: string) => post<InviteInfo>("/auth/invite/info", { token }),
-  acceptInvite: (token: string, body: { password: string; name?: string }) =>
+  acceptInvite: (token: string, body: { password: string; name?: string; code?: string }) =>
     post<{ user: string; role: string }>("/auth/invite/accept", { token, ...body }),
   changePassword: (current: string, next: string) => post<{ changed: boolean; other_sessions_ended: number }>("/auth/password", { current, new: next }),
   twoFactorSetup: () => post<{ secret: string; uri: string }>("/auth/two-factor/setup"),

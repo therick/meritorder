@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..auth import AuthError, Principal
 from ..proxy import error_body
-from .service import BatchError, anthropic_object, file_object, openai_object, parse_anthropic, parse_openai_file
+from .service import BatchError, anthropic_object, file_object, openai_object, owns, parse_anthropic, parse_openai_file
 
 ANTHROPIC = "anthropic"
 OPENAI = "openai"
@@ -99,7 +99,7 @@ def build_router(gw) -> APIRouter:
 
     async def file_of(p: Principal, file_id: str) -> dict:
         f = await gw.store.get_batch_file(file_id)
-        if f is None or f["user_id"] != p.user_id:
+        if f is None or not owns(p, f):
             raise BatchError(404, f"no such file: {file_id}", "not_found_error")
         return f
 
@@ -119,7 +119,7 @@ def build_router(gw) -> APIRouter:
     async def list_files(request: Request, purpose: str | None = None, limit: int = Query(10000, ge=1, le=10000)):
         p = await who(request)
         rows = [file_object(f) for f in await gw.store.list_batch_files(p.user_id, purpose if purpose != "batch_output" else None, limit)
-                if purpose != "batch_output" or f["kind"] != "input"]
+                if owns(p, f) and (purpose != "batch_output" or f["kind"] != "input")]
         return {"object": "list", "data": rows, "first_id": rows[0]["id"] if rows else None, "last_id": rows[-1]["id"] if rows else None,
                 "has_more": False}
 
@@ -179,7 +179,7 @@ def build_router(gw) -> APIRouter:
     @guarded(OPENAI)
     async def list_openai(request: Request, after: str | None = None, limit: int = Query(20, ge=1, le=100)):
         p = await who(request)
-        rows = await gw.store.list_batches(user_id=p.user_id, client_format=OPENAI, limit=limit + 1, after=after)
+        rows = await gw.store.list_batches(user_id=p.user_id, team=p.team, client_format=OPENAI, limit=limit + 1, after=after)
         data = [openai_object(b) for b in rows[:limit]]
         return {"object": "list", "data": data, "first_id": data[0]["id"] if data else None, "last_id": data[-1]["id"] if data else None,
                 "has_more": len(rows) > limit}
@@ -213,7 +213,7 @@ def build_router(gw) -> APIRouter:
     @guarded(ANTHROPIC)
     async def list_anthropic(request: Request, limit: int = Query(20, ge=1, le=1000), before_id: str | None = None, after_id: str | None = None):
         p = await who(request)
-        rows = [b for b in await gw.store.list_batches(user_id=p.user_id, client_format=ANTHROPIC, limit=None)
+        rows = [b for b in await gw.store.list_batches(user_id=p.user_id, team=p.team, client_format=ANTHROPIC, limit=None)
                 if not (b.get("metadata") or {}).get("deleted")]
         ids = [b["id"] for b in rows]  # newest first: after_id pages on to older batches, before_id back to newer ones
         if before_id in ids:
@@ -240,7 +240,7 @@ def build_router(gw) -> APIRouter:
     @guarded(ANTHROPIC)
     async def results_anthropic(request: Request, batch_id: str):
         p, b = await batch_of(request, batch_id, ANTHROPIC)
-        if b["user_id"] != p.user_id:
+        if not owns(p, b):
             raise BatchError(403, "only the person who made a batch can read its results", "permission_error")
         if b["status"] not in ("finalizing", "ended"):
             raise BatchError(400, "the batch hasn't ended yet; its results_url is set once it has")
@@ -250,7 +250,7 @@ def build_router(gw) -> APIRouter:
     @guarded(ANTHROPIC)
     async def delete_anthropic(request: Request, batch_id: str):
         p, b = await batch_of(request, batch_id, ANTHROPIC)
-        if b["user_id"] != p.user_id:  # admins may see and cancel it, but its results are its owner's to delete
+        if not owns(p, b):  # admins may see and cancel it, but its results are its owner's to delete
             raise BatchError(403, "only the person who made a batch can delete it", "permission_error")
         if b["status"] != "ended":
             raise BatchError(400, "a batch can be deleted once it has ended; cancel it first")

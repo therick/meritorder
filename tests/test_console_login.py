@@ -135,6 +135,29 @@ async def test_lead_invites_only_users_on_their_team(client, durable):
     assert (await accept(client, inv["token"])).status_code == 404
 
 
+async def test_a_lead_cant_invite_a_static_keys_user(client, durable):
+    """Regression: someone with a static key in the config file has no record. A lead's invite for their address made one
+    on the lead's team with the user role, which the static key then followed (an admin's stopped being an admin's), and
+    gave the lead a link to set that person's password."""
+    from meritorder.auth import Authenticator
+    from meritorder.config import StaticKey
+
+    durable.cfg.auth.static_keys.append(StaticKey(key="mo-ana-static-key", user="ana@example.com", team="ops", role="admin"))
+    durable.authn = Authenticator(durable.cfg, durable.store)
+    for body in ({"email": "ana@example.com"}, {"email": "Ana@Example.com", "team": "default", "role": "user"}):
+        r = await client.post("/v1/admin/invites", json=body, headers=auth(LEAD_KEY))
+        assert r.status_code == 403 and r.json()["detail"] == "only an admin can do this for them"
+    assert await durable.store.get_user("ana@example.com") is None
+    ana = await durable.authn.authenticate(auth("mo-ana-static-key"))
+    assert (ana.team, ana.role) == ("ops", "admin")
+    # An admin's invite gives them a password; their record takes the team and role their key has, whatever the form said.
+    inv = await invite(client, "ana@example.com", team="default", role="user")
+    assert (inv["team"], inv["role"]) == ("ops", "admin")
+    durable.authn.forget_user("ana@example.com")
+    ana = await durable.authn.authenticate(auth("mo-ana-static-key"))
+    assert (ana.team, ana.role) == ("ops", "admin")
+
+
 async def test_reset_link_and_password_change_end_other_sessions(client, durable):
     inv = await invite(client, "rae@example.com")
     await accept(client, inv["token"])

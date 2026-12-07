@@ -76,8 +76,15 @@ def _check_task(t: dict) -> None:
         raise ValueError(f"task {t.get('id', '?')} ({kind}) is missing {', '.join(sorted(missing))}")
 
 
-def _call(path: str, **kwargs):
+GENERATORS = "meritorder.evals.generators."  # where a task's `generate` function must live
+
+
+def _call(path: str, /, **kwargs):
+    """A task's generator, ``module:function``. Only Merit Order's own (GENERATORS): a suite is data,
+    and one somebody hands you must not be able to import and call whatever it names (``os:system``)."""
     module, _, name = path.partition(":")
+    if not module.startswith(GENERATORS) or not name.isidentifier() or name.startswith("_"):
+        raise ValueError(f"generate: {path!r} isn't one of Merit Order's generators ({GENERATORS}<module>:<function>)")
     return getattr(importlib.import_module(module), name)(**kwargs)
 
 

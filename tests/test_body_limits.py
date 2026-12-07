@@ -38,6 +38,43 @@ async def test_sign_in_exchange_is_small_and_type_checked(client):
     assert (await client.post("/auth/exchange", content=b"not json")).status_code == 400
 
 
+async def test_oauth_endpoints_take_small_bodies(client):
+    """Regression: /oauth/register, /oauth/token and /oauth/revoke answer without a key, and took the API's 32 MB: that much
+    nested JSON cost some 700 MB of memory to parse."""
+    from meritorder.guards import _limit
+
+    for path in ("/oauth/register", "/oauth/token", "/oauth/revoke"):
+        assert _limit(path, 32 * 1024 * 1024) == 64 * 1024
+        r = await client.post(path, content=b'{"a":[' + b"[]," * 30_000 + b"[]]}", headers={"content-type": "application/json"})
+        assert r.status_code == 413 and r.json()["error"]["type"] == "request_too_large", path
+    r = await client.post("/oauth/register", json={"client_name": "an agent", "redirect_uris": ["http://127.0.0.1:7777/callback"]})
+    assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize("depth", [500, 5000])
+async def test_a_body_nested_too_deeply_is_a_400(client, depth):
+    """Regression: JSON nested hundreds of levels deep parsed, then overflowed the stack where the request was walked:
+    a 500 from a chat endpoint."""
+    nest = "[" * depth + "]" * depth
+    deep_schema = '{"a":' * depth + "1" + "}" * depth
+    bodies = [("/v1/messages", '{"model":"big","max_tokens":5,"messages":[{"role":"user","content":%s}]}' % nest),
+              ("/v1/chat/completions", '{"model":"small","messages":[{"role":"user","content":%s}]}' % nest),
+              ("/v1/chat/completions", '{"model":"small","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function",'
+                                       '"function":{"name":"x","parameters":%s}}]}' % deep_schema),
+              ("/v1/embeddings", '{"model":"embed-small","input":%s}' % nest),
+              ("/v1/messages/count_tokens", '{"model":"big","messages":[{"role":"user","content":%s}]}' % nest)]
+    for path, body in bodies:
+        r = await client.post(path, content=body, headers={**auth(), "content-type": "application/json"})
+        assert r.status_code in (200, 400), (path, r.status_code)  # some paths never walk it; none may answer 500
+        if r.status_code == 400:
+            assert r.json()["error"]["type"] == "invalid_request_error"
+    r = await client.post("/v1/messages", content=bodies[0][1], headers={**auth(), "content-type": "application/json"})
+    assert r.status_code == 400 and "nested too deeply" in r.json()["error"]["message"]
+    # The gateway is fine afterwards.
+    ok = await client.post("/v1/chat/completions", json={"model": "small", "messages": [{"role": "user", "content": "hi"}]}, headers=auth())
+    assert ok.status_code == 200
+
+
 async def test_console_cannot_be_framed(client):
     r = await client.get("/ui/")
     if r.status_code == 200:  # only when the UI has been built

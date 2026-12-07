@@ -43,11 +43,44 @@ def test_lower_role_takes_the_lower_rank():
     assert lower_role("finance", "team_lead") == "team_lead" and lower_role("admin", "admin") == "admin"
 
 
-async def test_a_key_a_lead_minted_stays_a_user_key_when_its_person_signs_in_as_admin(idp, oidc_cfg, client, durable):
-    """A lead mints a `user` key for someone who hasn't signed in yet (Entra object IDs are readable by every member of the
-    tenant). When that person signs in and the mappings make them an admin, the lead's copy still acts as a user."""
+async def test_a_lead_cannot_mint_a_key_for_someone_who_has_not_signed_in(idp, oidc_cfg, client, durable, monkeypatch):
+    """Entra object IDs are readable by every member of the tenant. A lead minted a key for one that had no record yet;
+    once that person signed in (on another team), the lead's copy acted as them: their batch files, their request rows."""
+    monkeypatch.setenv("MERITORDER_BATCH_KEY", "not-a-real-key-for-tests-only-xxxxxxxx")
     durable.cfg.auth.oidc = oidc_cfg
     durable.authn = Authenticator(durable.cfg, durable.store)
+    r = await client.post("/v1/admin/keys", json={"user": "oid-victim", "role": "user"}, headers=auth(LEAD_KEY))
+    assert r.status_code == 403 and await durable.store.get_user("oid-victim") is None
+    # A key made the old way (no mark on it; the record it left on the lead's team) follows the person as before, but a
+    # lead's key made now is marked, and stops working when its person isn't on the team it was made for.
+    await durable.store.upsert_user("oid-victim", "default", "user")
+    r = await client.post("/v1/admin/keys", json={"user": "oid-victim", "role": "user"}, headers=auth(LEAD_KEY))
+    assert r.status_code == 201 and r.json()["team"] == "default", r.text
+    leads_copy = r.json()["api_key"]
+    p = await durable.authn.authenticate(auth(leads_copy))
+    assert (p.user_id, p.team, p.tags) == ("oid-victim", "default", {})  # the mark isn't one of the request's tags
+    r = await client.post("/auth/exchange", json={"id_token": token({"oid": "oid-victim", "groups": ["g-ops"]})})
+    assert r.status_code == 200 and r.json()["team"] == "ops", r.text
+    own = r.json()["api_key"]
+    line = b'{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"big","messages":[{"role":"user","content":"ops only"}]}}\n'
+    fid = (await client.post("/v1/files", files={"file": ("b.jsonl", line)}, data={"purpose": "batch"}, headers=auth(own))).json()["id"]
+    assert (await client.get(f"/v1/files/{fid}/content", headers=auth(own))).status_code == 200
+    for path in (f"/v1/files/{fid}/content", "/v1/reports/requests", "/v1/reports/me"):
+        r = await client.get(path, headers=auth(leads_copy))
+        assert r.status_code == 401 and "made by a team lead for team 'default'" in r.text, path
+    # Back on the lead's team, the key works again: it is the team's to manage.
+    await durable.store.update_user("oid-victim", team="default")
+    durable.authn.forget_user("oid-victim")
+    assert (await durable.authn.authenticate(auth(leads_copy))).team == "default"
+    assert (await client.get(f"/v1/files/{fid}/content", headers=auth(leads_copy))).status_code == 404  # made on team ops
+
+
+async def test_a_key_a_lead_minted_stays_a_user_key_when_its_person_becomes_an_admin(idp, oidc_cfg, client, durable):
+    """A lead mints a `user` key for someone on their team. When that person signs in and the mappings make them an
+    admin, the lead's copy still acts as a user."""
+    durable.cfg.auth.oidc = oidc_cfg
+    durable.authn = Authenticator(durable.cfg, durable.store)
+    await durable.store.upsert_user("oid-boss", "default", "user")
     r = await client.post("/v1/admin/keys", json={"user": "oid-boss", "role": "user"}, headers=auth(LEAD_KEY))
     assert r.status_code == 201 and r.json()["role"] == "user", r.text
     leads_copy = r.json()["api_key"]
