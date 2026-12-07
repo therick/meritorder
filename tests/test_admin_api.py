@@ -29,10 +29,12 @@ async def test_lead_cannot_mint_a_key_that_acts_as_an_admin_or_another_team(clie
         r = await mint(client, {"user": user})
         assert r.status_code == 403 and "only an admin" in r.text, user
     assert not await durable.store.list_keys(user_id="boss")
-    # Their own team's users, new people, and themselves are fine.
+    # Their own team's users and themselves are fine. A key of their own doesn't lower their static key to its role.
     await durable.store.upsert_user("erin", "default", "user")
-    for user in ("erin", "newcomer@example.com", "lee"):
+    for user in ("erin", "lee"):
         assert (await mint(client, {"user": user})).status_code == 201, user
+    lee = await durable.authn.authenticate(auth(LEAD_KEY))
+    assert (lee.team, lee.role) == ("default", "team_lead") and (await durable.store.get_user("lee"))["role"] == "team_lead"
     # An admin can mint for anyone; the key takes the record's team and acts as the lower of the two roles, and the
     # response says so.
     r = await mint(client, {"user": "boss", "role": "user"}, ADMIN_KEY)
@@ -44,7 +46,38 @@ async def test_lead_cannot_mint_a_key_that_acts_as_an_admin_or_another_team(clie
     assert r.json()["role"] == "admin" and p.role == "admin"
 
 
+async def test_lead_cannot_mint_a_key_for_someone_without_a_record(client, durable):
+    """Regression: a lead could mint a key for any id with no record yet. For a static key's user or the bootstrap admin
+    that made a record on the lead's team with the user role, which their own key then followed (the admin's static key
+    stopped being an admin's); for an SSO id it was a key that acted as that person once they signed in."""
+    before = (await mint(client, {"user": "boss-nobody-has-heard-of"})).json()["detail"]
+    for user in ("root", "alice", "admin", "newcomer@example.com", "oid-of-someone-yet-to-sign-in"):
+        r = await mint(client, {"user": user})
+        # The same refusal whoever it is, so a lead can't learn who exists on other teams.
+        assert r.status_code == 403 and r.json()["detail"] == before.replace("boss-nobody-has-heard-of", user), user
+    assert await durable.store.list_users() == [] and await durable.store.list_keys() == []
+    durable.authn.forget_user("root")
+    root = await durable.authn.authenticate(auth(ADMIN_KEY))
+    assert (root.team, root.role) == ("ops", "admin")
+    # An admin's key for a static key's user, or for themselves, makes the record with the team and role the static key
+    # has: the new key is a user's, the static key stays what it was.
+    r = await mint(client, {"user": "root", "role": "user"}, ADMIN_KEY)
+    assert r.status_code == 201 and (r.json()["team"], r.json()["role"]) == ("ops", "user")
+    durable.authn.forget_user("root")
+    root = await durable.authn.authenticate(auth(ADMIN_KEY))
+    assert (root.team, root.role) == ("ops", "admin") and (await client.get("/v1/admin/config", headers=auth(ADMIN_KEY))).status_code == 200
+    assert (await durable.authn.authenticate(auth(r.json()["api_key"]))).role == "user"
+    # A record that says "default, user" for the admin's name (as the bug left it) doesn't open the door either.
+    await durable.store.update_user("root", team="default", role="user")
+    assert (await mint(client, {"user": "root"})).status_code == 403
+    # The tag that marks a lead's key for someone else is the gateway's to set.
+    await durable.store.upsert_user("erin", "default", "user")
+    assert (await mint(client, {"user": "erin", "tags": {"issued_by_lead": "x"}})).status_code == 422
+    assert (await mint(client, {"user": "erin", "tags": {"issued_by_lead": "x"}}, ADMIN_KEY)).status_code == 422
+
+
 async def test_key_lifecycle_and_scoping(client, durable):
+    await durable.store.upsert_user("zed", "default", "user")
     r = await mint(client, {"user": "zed", "name": "ci", "tags": {"project": "x"}, "expires_days": 7})
     assert r.status_code == 201 and r.json()["expires_at"] and "Shown once" in r.json()["note"]
     lead_key = r.json()["id"]

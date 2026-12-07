@@ -153,8 +153,9 @@ other sessions; a reset link ends all of them.
 
 **Invite and reset links** work once, for `auth.local.invite_hours` (72 by default). Each person has at most one open
 link; making a new one withdraws the old, and so does changing their team, role or access. Merit Order doesn't send
-email: the person who makes the link sends it. Who may make one follows the rule for keys: an admin for anyone, a team
-lead for new people and people on their own team with the user role. A password set through a team lead's link acts at
+email: the person who makes the link sends it. An admin may make one for anyone; a team lead for people on their own
+team with the user role, and to invite someone new to it (not an address that has a static key in the config file:
+that person exists already, and only an admin gives them a password). A password set through a team lead's link acts at
 most as a user: if the person is promoted later, it stops signing in and they need an admin's link, so whoever chose
 it can't follow them up. Open links are listed on the People page, where they can be withdrawn. The link's token goes
 in the request body, never a URL, so access logs don't record it.
@@ -185,9 +186,12 @@ People who sign in with SSO get two-factor from their identity provider instead.
   once. Each recovery code signs you in once in place of a code.
 - **Codes:** the standard time-based kind (SHA-1, 6 digits, 30 seconds), accepted one step either side for clock drift;
   each code works once. A wrong code counts against the sign-in limit like a wrong password.
-- **A forgotten password** doesn't turn it off: a reset link sets a new password, and the code is still asked for.
+- **A forgotten password** doesn't turn it off: a reset link sets a new password only with a code from the app (or a
+  recovery code), whoever made the link, and the code is still asked for at every sign-in after. So a link alone,
+  in the hands of the team lead who made it or of someone who read the message it was sent in, doesn't open the account.
 - **A lost device:** a recovery code, or an admin's **Reset two-factor** on the People page, which turns it off and ends
-  the person's sessions. Team leads can't.
+  the person's sessions. Team leads can't. Someone who lost both the password and the device needs the admin's reset
+  first, then a reset link.
 - **Storage:** the authenticator secret has to be read to check a code, so it's sealed (AES-256-GCM, tied to its person)
   with `MERITORDER_AUTH_KEY` when that's set, and stored as it is otherwise; recovery codes are stored as hashes.
 
@@ -237,7 +241,8 @@ X-MeritOrder-Zero-Retention: required
 
 Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
 of the choice, as a team's `allowed_backends` would be. If nothing is left, the request is refused with `403` and a
-message starting `data_policy:` that names each route's reason. Embeddings follow the same rules.
+message starting `data_policy:` that names each route's reason. Embeddings follow the same rules, and so does every
+request of a batch, embeddings included (the headers go on the call that creates the batch).
 
 The gateway's own calls about a request follow its policy too, and the team's `allowed_backends`, since they carry
 the request's text: `/v1/messages/count_tokens` (counted by the gateway when no allowed backend can count it),
@@ -255,8 +260,10 @@ changed**, so it can run on real traffic to show what it would catch and how oft
 acts on it ([decision 71](09-decisions.md#71-request-screening-starts-in-shadow-with-fixed-rules-on-what-agents-do-not-a-detector)).
 
 Each request is read once: only what's new since the session's last turn, so an agent's tool calls and their results
-are each looked at as they arrive. Fixed rules, no model; it takes well under a millisecond
-(`meritorder_screening_seconds`).
+are each looked at as they arrive. Fixed rules, no model; a turn takes well under a millisecond
+(`meritorder_screening_seconds`). The rules run in time proportional to the text, whatever the text is, and one request
+has at most 400,000 characters read (20,000 of each message): a request with more that's new, such as the first one of
+a long conversation the gateway hasn't seen, has its latest messages read and the finding `scan_limit`.
 
 | Kind | What it means |
 |---|---|
@@ -275,6 +282,7 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 | `config_write` | Writing agent, editor, git-hook, CI workflow or shell start-up configuration (`.claude/settings*.json`, `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, pi's `settings.json` and extensions, `.git/hooks/*`, `.github/workflows/*`, `~/.zshrc`…), by an edit tool, a Codex `apply_patch` or a shell redirect |
 | `md_image_url` | An image link with a query string in the model's own text: a way to leak data when a client renders it |
 | `after_untrusted` | One of the risky kinds above after the session read untrusted content: the shape of a prompt injection |
+| `scan_limit` | The request had more new text than one scan reads; its earlier new messages were checked only for untrusted content |
 
 Untrusted content is a result from a web fetch or search tool (`WebFetch`, `web_search`, browser tools, MCP fetch
 tools), from a tool of an MCP server registered with `untrusted_content: true` (see [MCP gateway](#mcp-gateway)), or
@@ -650,18 +658,28 @@ acts as the lower of the role it was issued with and the role on its person's re
 team lead, finance, admin). Moving, demoting or disabling someone takes effect within a minute on every
 gateway, including keys they already have and static keys from the config file. Promoting someone applies to
 keys issued after it: their next `meritorder login`, or a key an admin issues. So a `user` key a team lead
-issued for someone who hasn't signed in yet stays a user key when that person turns out to be an admin. The
+issued for someone stays a user key when that person becomes an admin. The
 Keys page shows each key's role and, where the person's record outranks it, what the key acts as.
 
-A team lead issues and revokes keys only for themselves, for new people, or for people on their own team with
-the user role; keys for anyone else (another team, a lead, an admin) need an admin. Their keys expire within
+A team lead issues and revokes keys only for themselves and for people who are already on their own team with
+the user role ([decision 96](09-decisions.md#96-a-team-leads-keys-are-for-people-already-on-their-team)). Keys for
+anyone else need an admin: another team, a lead, an admin, and anyone who has no record yet. An id with no record may
+be someone who hasn't signed in (SSO ids are readable by everyone in the tenant), or someone with a static key in the
+config file or the bootstrap admin key; a key made for it would act as that person. To bring someone new onto a
+team, a lead invites them by email address (local accounts), or they sign in once with SSO, or an admin issues the key.
+A key a lead made for someone else works only while that person is on the team it was made for: moved to another
+team, they keep their own keys, and the lead's stops (401) until they are back. Such a key carries the tag
+`issued_by_lead` (the lead's id) on the Keys page; it isn't a tag on its requests. Their keys expire within
 `expires_days` (default 90, at most 3650); only an admin can issue a key that never expires. A disabled person
 can't sign in: `POST /auth/exchange` answers 403 and issues no key.
+
+Batches and uploaded files belong to the person who made them on the team they made them for: a key reads them only
+when it acts as that person on that team (an admin sees and cancels any batch, but reads no one else's results).
 
 | Role | Sees | Can change |
 |---|---|---|
 | user | Their own usage | Nothing (`meritorder login` gets them a new key) |
-| team lead | Their team: reports, requests, ledger export | Keys on their team (they issue only `user` keys) |
+| team lead | Their team: reports, requests, ledger export | Keys for people on their team (they issue only `user` keys) |
 | finance | Every team, aggregated: no per-request rows, exports or live request feed (`/v1/reports/requests` and `/v1/console/feed` answer 403) | Nothing |
 | admin | Everything, except the content of other people's stored responses | Everything |
 

@@ -117,17 +117,19 @@ export function AcceptInvite({ token, onDone }: { token: string; onDone: () => v
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
+  const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const min = info.data?.min_password_length ?? 12;
   const reset = info.data?.kind === "reset";
+  const needCode = !!info.data?.two_factor;  // two-factor is on: the link alone doesn't set a password
   const mismatch = again.length > 0 && again !== password;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await auth.acceptInvite(token, { password, ...(name.trim() && !reset ? { name: name.trim() } : {}) });
+      await auth.acceptInvite(token, { password, ...(name.trim() && !reset ? { name: name.trim() } : {}), ...(needCode ? { code: code.trim() } : {}) });
       history.replaceState(null, "", location.pathname);  // the link worked once; don't leave it in the address bar
       onDone();
     } catch (err) {
@@ -157,7 +159,9 @@ export function AcceptInvite({ token, onDone }: { token: string; onDone: () => v
             description={password && password.length < min ? `${min - password.length} more characters` : undefined} />
           <PasswordInput label="Again" value={again} onChange={(e) => setAgain(e.currentTarget.value)} autoComplete="new-password" required
             error={mismatch ? "doesn't match" : undefined} />
-          <Button type="submit" fullWidth loading={busy} disabled={!info.data || password.length < min || again !== password}>
+          {needCode && <TextInput label="Code from your authenticator app" description="Or one of your recovery codes. Without either, ask an admin to reset two-factor."
+            value={code} onChange={(e) => setCode(e.currentTarget.value)} autoComplete="one-time-code" inputMode="text" required />}
+          <Button type="submit" fullWidth loading={busy} disabled={!info.data || password.length < min || again !== password || (needCode && !code.trim())}>
             {reset ? "Set password and sign in" : "Create account and sign in"}
           </Button>
         </Stack>

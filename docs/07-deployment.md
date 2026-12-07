@@ -436,7 +436,8 @@ Connection pools, all per process:
 | Postgres | 10 | `MERITORDER_DB_POOL_SIZE`; with many processes, put PgBouncer in front |
 
 Request bodies are capped at 32 MB (`MERITORDER_MAX_BODY_MB`; Anthropic's own limit), 64 KB for
-sign-in, and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on `/v1/files`, 256 MB on
+sign-in and the OAuth endpoints agents register and get tokens at (`/auth/*`, `/oauth/*`: they answer without a key),
+and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on `/v1/files`, 256 MB on
 `/v1/messages/batches`). Larger ones get a 413 before the handler reads them (at once when the
 `Content-Length` says so, or as soon as a body sent without one passes the limit). An ingress in front needs room for those too
 (nginx: `nginx.ingress.kubernetes.io/proxy-body-size`). A backend's answer is capped the same way, at the largest of

@@ -37,7 +37,8 @@ from ..backends import BackendError
 from ..formats.responses import ResponsesError, chat_to_responses, responses_to_chat
 from ..formats.responses_tools import without_internal
 from ..formats.translate import anthropic_to_openai_response, openai_to_anthropic_response
-from ..proxy import api_batch_price, kind_for_status, parse_tags
+from .. import datapolicy
+from ..proxy import api_batch_price, kind_for_status, request_tags
 from ..router import Candidate, Decision, RoutingError
 from ..sessions import Session
 from ..tokens import Estimate, count, estimate
@@ -60,6 +61,12 @@ class BatchError(Exception):
     def __init__(self, status: int, message: str, kind: str = "invalid_request_error", headers: dict | None = None):
         super().__init__(message)
         self.status, self.message, self.kind, self.headers = status, message, kind, headers or {}
+
+
+def owns(p: Principal, row: dict) -> bool:
+    """Whether a batch or file is this caller's: made by them, on the team they act for now. Both, so a key that names
+    the same person on another team (or one whose person has since moved) doesn't reach it."""
+    return row["user_id"] == p.user_id and row.get("team") == p.team
 
 
 def new_id(prefix: str) -> str:
@@ -356,7 +363,7 @@ class Batches:
     def _route(self, line: Line, team, headers: dict, now: float, util: dict[str, float] | None = None) -> None:
         cfg = self.gw.cfg
         if line.kind == "embeddings":
-            return self._route_embedding(line, team)
+            return self._route_embedding(line, team, headers)
         line.est = estimate(line.body)
         try:
             # A new task each, leveled as a live one would be (the learned router's level too, in route mode). It gets no
@@ -392,7 +399,7 @@ class Batches:
             cands = within
         line.cands = cands
 
-    def _route_embedding(self, line: Line, team) -> None:
+    def _route_embedding(self, line: Line, team, headers: dict | None = None) -> None:
         m = self.gw.cfg.model(line.requested)
         if m is None or m.kind != "embedding":
             line.error = (404, "not_found_error", f"embedding model '{line.requested}' is not configured")
@@ -401,14 +408,22 @@ class Batches:
             line.error = (403, "permission_error", f"model '{m.name}' is not allowed for team '{team.name}'")
             return
         tokens = count(line.body.get("input"))
+        policy = datapolicy.from_headers(headers or {})  # the caller's data policy, as a live embedding has it (decision 72)
+        refused: dict[str, str] = {}
         cands = []
         for r in m.routes:
             b = self.gw.backends.get(r.backend)
             if (b is None or not getattr(APIS.get(b.batch_api or ""), "embeddings", False) or not team.allows_backend(r.backend)
                     or not b.healthy(0)):
                 continue
+            if policy is not None and (no := policy.refuses(b.cfg)):
+                refused[r.backend] = no
+                continue
             cands.append(Candidate(model=m, route=r, backend=b, cost=tokens * r.batch_price(b.cfg).input / 1e6, warm=False, quality=0,
                                    prompt_tokens=tokens))
+        if not cands and refused:
+            line.error = (403, "permission_error", datapolicy.refusal(policy, refused))
+            return
         if not cands:
             line.error = (400, "invalid_request_error", f"no route for '{m.name}' has a batch API that takes embeddings "
                                                         "(OpenAI's, Mistral's, OpenRouter's and the Gemini API's do; Azure's, "
@@ -565,7 +580,7 @@ class Batches:
             raise BatchError(first[0], f"no request in this batch can go to a provider with a batch API: {first[2]}", first[1])
         routed = sum(1 for ln in lines if ln.error is None)
         await self._check_budgets(p, team, planned, routed)
-        tags = {**parse_tags(headers.get("x-meritorder-tags", "")), **p.tags}
+        tags = request_tags(headers, p)  # as a live request's: without the tags only the gateway sets (screen, judged...)
         b = {"id": bid, "created_at": now, "user_id": p.user_id, "team": p.team, "key_id": p.key_id, "tags": tags, "client_format": client_fmt,
              "endpoint": endpoint, "status": "in_progress", "expires_at": now + WINDOW, "metadata": metadata or {},
              "input_file_id": input_file["id"] if input_file else None, "request_count": len(lines), "estimated_cost": planned,
@@ -682,7 +697,7 @@ class Batches:
 
     def visible(self, p: Principal, b: dict | None, fmt: str | None = None) -> dict:
         """The batch, if this caller may see it (its owner, or an admin) and it was made through this API."""
-        if b is None or (fmt and b["client_format"] != fmt) or not (b["user_id"] == p.user_id or p.at_least("admin")):
+        if b is None or (fmt and b["client_format"] != fmt) or not (owns(p, b) or p.at_least("admin")):
             raise BatchError(404, "no such batch", "not_found_error")
         return b
 

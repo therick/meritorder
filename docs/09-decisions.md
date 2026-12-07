@@ -2187,8 +2187,9 @@ team on local accounts had only passwords.
 **How:** Authenticator-app codes (TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds, one step of drift either side), turned on
 by each person from the account menu, confirmed with a first code, and asked for at every password sign-in, in the
 console and in `meritorder login`. Each step's code works once (a two-minute Redis key). Ten one-time recovery codes,
-stored as hashes, are shown when it's turned on. A reset link keeps two-factor on, so holding a link isn't enough to
-take an account over; a lost device means a recovery code or an admin's reset. The secret is sealed with
+stored as hashes, are shown when it's turned on. A reset link keeps two-factor on and takes a code itself before it
+sets a password or opens a session, so holding a link isn't enough to take an account over; a lost device means a
+recovery code or an admin's reset. The secret is sealed with
 `MERITORDER_AUTH_KEY` (AES-256-GCM, sealing.py, with the person's id as associated data) when it's set, and stored as
 it is otherwise: then whoever can read the database still needs the person's password, which is hashed. Turning it
 on ends the person's other sessions.
@@ -2735,3 +2736,29 @@ drained, or that a cooldown is running).
 
 **Revisit if:** the controller needs to act more often than once a minute, when a write to Postgres per deployment per
 cycle would start to matter.
+
+## 96. A team lead's keys are for people already on their team
+
+**Why:** a key acts as its person's record. A lead could issue a key for any id that had no record yet, and "no record
+yet" doesn't mean "nobody": people with a static key in the config file and the bootstrap admin have none, and people who
+sign in with SSO have none until their first sign-in (and their ids are readable by everyone in the tenant). The key made
+a record on the lead's team with the user role. A static key follows its person's record, so the admin's own key became
+a user's on the lead's team; and a key made for an SSO id acted as that person, on their team, once they signed in, with
+their batch files and request rows.
+
+**How:** a lead issues keys for themselves and for people whose record already says their team and the user role;
+everyone else needs an admin, with one refusal that doesn't say why (so a lead learns nothing about other teams). An id
+the config file names is checked against the file too, whatever its record says. A key a lead made for someone else is
+marked (`issued_by_lead`) and works only while its person is on the team it was made for: the lead has seen the secret,
+and manages that team only. A record made for someone with a static key (an admin's key for them, an invite) takes the
+team and role the file gives them, so it never lowers their key. Batches and files are their maker's on the team they
+were made for, not their maker's wherever a key says that person is. To bring someone new onto a team a lead invites
+them by email address, or they sign in once.
+
+**Not chosen:** letting a lead issue keys for unknown ids and only marking them (the key dies when the person turns out to be
+on another team, but until then the lead holds a working key in a stranger's name, and a typed id that later belongs
+to someone on the lead's own team is theirs to use); binding every key to the team it was issued for (moving someone
+would end the keys they got from `meritorder login`, for no gain: those were never anyone else's).
+
+**Revisit if:** leads need service keys that belong to no person (a team-owned key with its own id space would do it,
+rather than free-form user ids).

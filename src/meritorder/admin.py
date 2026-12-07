@@ -11,12 +11,13 @@ from typing import Literal
 
 import asyncio
 import copy
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .auth import ROLE_RANK, AuthError, Principal, lower_role
+from .auth import LEAD_KEY_TAG, ROLE_RANK, AuthError, Principal, lower_role
 from .configstore import ConfigError, load_active, parse_and_validate, parse_document, summarize, to_yaml
 from . import learned_jobs, spend
 from .evals import jobs as eval_jobs
@@ -24,6 +25,8 @@ from .evals.runner import BUILTIN as BUILTIN_SUITES
 from .evals.runner import DEFAULT_SUITE
 from .evals.runner import MIN_HARD
 from .store import ANY_VERSION, ConfigConflict
+
+log = logging.getLogger("meritorder.admin")
 
 
 class NewKey(BaseModel):
@@ -88,7 +91,9 @@ def _public(k: dict) -> dict:
 
 class EvalRunRequest(BaseModel):
     models: list[str] = Field(min_length=1, max_length=50)
-    suite: str = Field(DEFAULT_SUITE, max_length=500)  # built-in names or paths, comma-separated
+    # Built-in suite names, comma-separated. For a run the CLI makes itself (executor=cli), whatever it was given: the
+    # gateway keeps it as the run's label and never opens it (_plan).
+    suite: str = Field(DEFAULT_SUITE, max_length=500)
     repeat: int = Field(1, ge=1, le=10)
     only: list[str] | None = Field(None, max_length=100)  # task id patterns, e.g. "c5-*"
     judges: list[str] | None = Field(None, max_length=4)
@@ -100,6 +105,10 @@ class EvalRunRequest(BaseModel):
     # The most the run may spend: no new task starts once it has. Required to start one, so nobody runs an eval
     # without having seen what it costs (the estimate gives a default, 1.5x itself).
     max_cost_usd: float | None = Field(None, gt=0, le=100_000)
+    # From `meritorder eval` for a suite of its own (files on its machine, not the gateway's): how many tasks it will run
+    # and its estimate, which the gateway can't work out without the suite. Ignored for built-in suites.
+    tasks: int | None = Field(None, ge=1, le=100_000)
+    estimate_usd: float | None = Field(None, ge=0, le=10_000_000)
 
 
 class EvalRunReport(BaseModel):
@@ -178,6 +187,8 @@ def build_router(gateway) -> APIRouter:
         p = await principal(request)
         if "eval_run" in body.tags:  # set only on the worker's keys for eval runs, which may choose a backend
             raise HTTPException(422, "the eval_run tag is reserved for eval runs' own keys")
+        if LEAD_KEY_TAG in body.tags:
+            raise HTTPException(422, f"the {LEAD_KEY_TAG} tag is set by the gateway, on keys a team lead makes for someone else")
         _require_db("key management", "in-memory keys don't survive restarts")
         team = body.team or p.team
         if p.role != "admin":
@@ -188,15 +199,28 @@ def build_router(gateway) -> APIRouter:
             if body.expires_days is None:
                 raise HTTPException(403, "only an admin can create a key that never expires; set expires_days (up to 3650)")
         expires = datetime.now(UTC) + timedelta(days=body.expires_days) if body.expires_days else None
-        if p.role != "admin" and body.user != p.user_id:
-            # A key acts as its user's record (team and role), so a lead may only mint keys for people on
-            # their own team with the user role; otherwise a lead could mint a working key for an admin.
-            current = await gateway.store.get_user(body.user)
-            if current and (current["team"] != p.team or ROLE_RANK.get(current["role"], 0) > ROLE_RANK["user"]):
-                raise HTTPException(403, f"{body.user} is on team '{current['team']}' with role '{current['role']}'; "
-                                         "only an admin can create keys for them")
-        await gateway.store.upsert_user(body.user, team, body.role, source="ensure")
         existing = await gateway.store.get_user(body.user)
+        # People with no record still exist: the config file's static keys and the bootstrap admin key say who they are.
+        static = gateway.authn.static_identities(body.user)
+        by_lead = p.role != "admin" and body.user != p.user_id
+        if by_lead:
+            # A key acts as its person's record (team and role), so a lead may only make keys for people who are already
+            # on their own team with the user role. Not for an id with no record yet: it may be someone's who hasn't
+            # signed in (SSO, SCIM), and the key would act as them once they do. Not for anyone the config file gives
+            # another team or a higher role: the record the key needs would move and lower their static key. The refusal
+            # doesn't say which, so a lead can't learn who is on other teams.
+            known = [(existing["team"], existing["role"])] if existing else []
+            known += [(i.team, i.role) for i in static]
+            if not existing or any(t != p.team or ROLE_RANK.get(r, 0) > ROLE_RANK["user"] for t, r in known):
+                raise HTTPException(403, f"a team lead can create keys for themselves and for people already on their team "
+                                         f"with the user role; only an admin can create one for {body.user}")
+        if existing is None:
+            # Their record, made now. Someone with a static key (or the caller, for a key of their own) keeps the team and
+            # role they act with: the record must not lower them to the new key's.
+            mine = [(p.team, p.role)] if body.user == p.user_id else []
+            rec_team, rec_role = next(iter(mine or [(i.team, i.role) for i in static]), (team, body.role))
+            await gateway.store.upsert_user(body.user, rec_team, rec_role, source="ensure")
+            existing = await gateway.store.get_user(body.user)
         role = body.role
         if existing and (existing["team"] != team or existing["role"] != body.role):
             # The record decides the team; the key acts as the lower of its own role and the record's (auth.lower_role),
@@ -205,6 +229,8 @@ def build_router(gateway) -> APIRouter:
             role_note = f" (existing user: team {team}, role {existing['role']}; this key acts as {role})"
         else:
             role_note = ""
+        if by_lead:  # valid only while its person is on this team (auth.by_key_hash)
+            body.tags[LEAD_KEY_TAG] = p.user_id
         key_id, secret = await gateway.store.create_key(body.user, team, role, body.name, body.tags, expires)
         return {"id": key_id, "api_key": secret, "user": body.user, "team": team, "role": role,
                 "expires_at": expires.isoformat() if expires else None,
@@ -336,7 +362,9 @@ def build_router(gateway) -> APIRouter:
         out = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in row.items() if results or k != "results"}
         return out
 
-    async def _plan(body: EvalRunRequest) -> tuple[dict, dict, list[str]]:
+    async def _plan(body: EvalRunRequest, own: bool = False) -> tuple[dict, dict | None, list[str]]:
+        """The models' view, the suite's tasks and the judges for a run. ``own``: a run the CLI records may be of a suite
+        of its own; there is no suite to load then (None), and the CLI says how many tasks and what it estimates."""
         view = models_view()
         unknown = [m for m in body.models if m not in view]
         if unknown:
@@ -344,10 +372,19 @@ def build_router(gateway) -> APIRouter:
         dead = [m for m in body.models if not any(r["live"] for r in view[m]["routes"])]
         if dead:
             raise HTTPException(409, f"no live route for {', '.join(dead)}; see the Backends page")
+        # Over the API a suite is a built-in one, by name. A path would be read from the gateway's own disk: whether a
+        # file exists, lines of it in the YAML error, and a task's `generate` run in the gateway.
+        names = [s.strip() for s in body.suite.split(",") if s.strip()]
+        if not names or any(s not in BUILTIN_SUITES for s in names):
+            if own and names and body.tasks is not None and body.estimate_usd is not None:
+                return view, None, eval_jobs.pick_judges(view, body.judges)
+            raise HTTPException(422, f"suite must be one or more of {', '.join(BUILTIN_SUITES)} (comma-separated). A suite of "
+                                     "your own runs where its files are: `meritorder eval --suite <path>`")
         try:
             suite = await asyncio.to_thread(eval_jobs.plan, body.model_dump())
-        except Exception as e:  # noqa: BLE001 (a bad suite name or path is the caller's mistake)
-            raise HTTPException(422, f"couldn't load the suite: {e}")
+        except Exception as e:  # noqa: BLE001 (a built-in suite that won't load: say which, without the file's contents)
+            log.warning("couldn't load the eval suite %s: %s", body.suite, e)
+            raise HTTPException(422, f"couldn't load the suite {body.suite} on this gateway; its log says why")
         if not suite["tasks"]:
             raise HTTPException(422, "no tasks match that filter")
         return view, suite, eval_jobs.pick_judges(view, body.judges)
@@ -410,8 +447,8 @@ def build_router(gateway) -> APIRouter:
     async def eval_start(request: Request, body: EvalRunRequest):
         """Queue a run for the worker, or (executor=cli) record one that `meritorder eval` runs itself."""
         p = await principal(request, "admin")
-        view, suite, judges = await _plan(body)
-        est = eval_jobs.estimate(view, suite, body.models, body.repeat, judges)
+        view, suite, judges = await _plan(body, own=body.executor == "cli")
+        est = eval_jobs.estimate(view, suite, body.models, body.repeat, judges) if suite else {"usd": body.estimate_usd, "tasks": body.tasks}
         if body.max_cost_usd is None:
             raise HTTPException(422, f"this run is estimated at about ${est['usd']:,.2f} ({eval_jobs.ROUGH}); set max_cost_usd, "
                                      f"the most it may spend (for example ${eval_jobs.default_cap(est['usd']):,.0f}), to start it")

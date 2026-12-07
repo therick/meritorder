@@ -309,8 +309,9 @@ providers and GPUs, and joins the results back.
 Both SDKs work unchanged (the tests drive them). Batch objects carry an extra `meritorder` field: the estimated cost,
 what's still reserved, what the results cost and saved (the batch discount, and what GPUs took off the batch price), and
 how many requests went to each provider or GPU; the create call's response also has `x-meritorder-estimated-cost-usd`.
-Each line can name a model or use `auto`. `X-Route-Floor`, `X-Route-Hint` and `X-MeritOrder-Tags` on the create call
-apply to every line.
+Each line can name a model or use `auto`. `X-Route-Floor`, `X-Route-Hint`, `X-MeritOrder-Tags` and the data policy
+headers (`X-MeritOrder-Allowed-Providers`, `X-MeritOrder-Zero-Retention`) on the create call apply to every line. Tags
+are taken as on a live request: the ones only the gateway sets (`screen`, `moderation` and the like) are left out.
 
 ```mermaid
 sequenceDiagram

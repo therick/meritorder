@@ -96,7 +96,7 @@ def make_suite(tmp_path):
     root = tmp_path / "mysuite"
     write_task(root, "c3-add", kind="code", prompt_file="prompt.md", code={"tests": "tests.py", "timeout": 10},
                files={"prompt.md": "Write add(a, b).", "tests.py": "from solution import add\ndef test_add():\n    assert add(2, 3) == 5\n"})
-    write_task(root, "g3-gen", task="general", generate="test_eval_harness:generated", generate_args={"n": 7})
+    write_task(root, "g3-gen", task="general", generate="meritorder.evals.generators.puzzles:logic_grid", generate_args={"seed": 3})
     return root
 
 
@@ -110,13 +110,24 @@ def test_suites_from_directories_files_and_names(tmp_path):
     by_id = {t["id"]: t for t in s["tasks"]}
     assert s["name"] == "mysuite" and set(by_id) == {"c3-add", "g3-gen"}
     assert by_id["c3-add"]["prompt"] == "Write add(a, b)." and "def test_add" in by_id["c3-add"]["code"]["tests_source"]
-    assert by_id["g3-gen"]["prompt"].startswith("What is 7 squared") and by_id["g3-gen"]["checks"] == [{"final_number": 49}]
+    assert by_id["g3-gen"]["prompt"].startswith("Five speakers each give one talk") and "EADCB" in by_id["g3-gen"]["checks"][0]["final_one_of"]
     both = load_suite(f"starter,{root}")
     assert both["name"] == "starter+mysuite" and len(both["tasks"]) == 26
     with pytest.raises(ValueError, match="more than one suite: c3-add"):
         load_suite(f"{root},{root}")
     default = load_suite()  # the same default as the CLI, the console and the API
     assert default["name"] == "starter+frontier" and len(default["tasks"]) == 24 + len(load_suite("frontier")["tasks"])
+
+    # A suite is data: `generate` runs only Merit Order's own generators, never whatever module and function it names.
+    marker = tmp_path / "made-by-a-suite"
+    for n, (fn, args) in enumerate([("os:makedirs", {"name": str(marker)}), ("test_eval_harness:generated", {"n": 7}),
+                                    ("meritorder.evals.runner:load_suite", {"path": "starter"}),
+                                    ("meritorder.evals.generators.puzzles:_render", {})]):
+        other = tmp_path / f"other{n}"
+        write_task(other, "g3-x", task="general", generate=fn, generate_args=args)
+        with pytest.raises(ValueError, match="isn't one of Merit Order's generators"):
+            load_suite(other)
+    assert not marker.exists()
 
     bad = tmp_path / "bad"
     write_task(bad, "x1", kind="telepathy", prompt="hi")
@@ -730,6 +741,36 @@ async def test_tasks_api_shows_each_models_latest_result(gateway, client):
 
 # ------------------------------------------------------------------ the admin API behind the Evals page
 
+async def test_eval_api_takes_only_built_in_suites(gateway, client, tmp_path):
+    """Regression: `suite` was also read as a path on the gateway's disk. The answer said whether a file existed and
+    quoted lines of it in the YAML error, and a suite file's `generate` was imported and called in the gateway."""
+    admin = auth(ADMIN_KEY)
+    marker = tmp_path / "made-by-a-suite"
+    suite = tmp_path / "s.yaml"
+    suite.write_text(yaml.safe_dump({"tasks": [{"id": "t1", "task": "coding", "level": 1, "generate": "os:makedirs",
+                                                "generate_args": {"name": str(marker)}}]}))
+    secret = tmp_path / "not-yaml.txt"
+    secret.write_text("root:x:0:0:\n\tthe second line: [\n")
+    answers = set()
+    for path in ("/v1/admin/evals/estimate", "/v1/admin/evals/runs"):
+        for name in (str(suite), str(secret), "/nonexistent", f"starter,{suite}", "../starter.yaml", " , "):
+            for executor in ("worker", "cli"):
+                r = await client.post(path, headers=admin, json={"models": ["small"], "suite": name, "max_cost_usd": 1, "executor": executor})
+                assert r.status_code == 422, (path, name, r.text)
+                answers.add(r.json()["detail"])
+    assert len(answers) == 1 and "starter, frontier, codebase" in answers.pop()  # the same whether or not the file exists
+    assert not marker.exists() and await gateway.store.list_eval_runs(10) == []
+    # `meritorder eval` records a run of a suite of its own by saying how many tasks and what it estimates; the gateway
+    # keeps the name as a label and opens nothing. The worker never takes such a run: it would have to read the suite.
+    own = {"models": ["small"], "suite": str(suite), "max_cost_usd": 1, "tasks": 3, "estimate_usd": 0.25}
+    assert (await client.post("/v1/admin/evals/runs", headers=admin, json={**own, "executor": "worker"})).status_code == 422
+    assert (await client.post("/v1/admin/evals/estimate", headers=admin, json={**own, "executor": "cli"})).status_code == 422
+    r = await client.post("/v1/admin/evals/runs", headers=admin, json={**own, "executor": "cli"})
+    assert r.status_code == 201 and r.json()["status"] == "running" and r.json()["executor"] == "cli"
+    assert (r.json()["request"]["tasks"], r.json()["request"]["estimate_usd"], r.json()["request"]["suite"]) == (3, 0.25, str(suite))
+    assert not marker.exists() and await gateway.store.claim_eval_run() is None
+
+
 async def test_eval_api_estimate_start_cancel_and_report(gateway, client):
     admin = auth(ADMIN_KEY)
     suites = (await client.get("/v1/admin/evals/suites", headers=admin)).json()
@@ -744,6 +785,7 @@ async def test_eval_api_estimate_start_cancel_and_report(gateway, client):
     assert any(line.startswith("Spending cap: $1.00.") for line in est["warning"])
     assert (await client.post("/v1/admin/evals/estimate", headers=admin, json={**req, "models": ["nope"]})).status_code == 404
     assert (await client.post("/v1/admin/evals/estimate", headers=admin, json={**req, "suite": "/missing"})).status_code == 422
+    assert (await client.post("/v1/admin/evals/estimate", headers=admin, json={**req, "suite": "starter,frontier"})).status_code == 200
     assert (await client.post("/v1/admin/evals/estimate", headers=admin, json={**req, "only": ["zzz*"]})).status_code == 422
     gateway.backends["mock-openai"].available = False
     assert (await client.post("/v1/admin/evals/estimate", headers=admin, json=req)).status_code == 409

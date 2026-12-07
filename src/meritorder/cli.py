@@ -1068,8 +1068,10 @@ def cmd_eval(args) -> None:
         elif input("Run it? [y/N] ").strip().lower() != "y":
             raise SystemExit("cancelled")
 
+    # tasks and estimate_usd: for a suite of your own, which the gateway never reads (it has built-in suites only).
     request = {"models": models, "suite": args.suite, "repeat": args.repeat, "only": only, "judges": judges,
-               "concurrency": args.concurrency, "executor": "cli", "max_cost_usd": cap}
+               "concurrency": args.concurrency, "executor": "cli", "max_cost_usd": cap, "tasks": len(suite["tasks"]),
+               "estimate_usd": est["usd"]}
     created = httpx.post(f"{gateway}/v1/admin/evals/runs", headers=h, json=request, timeout=60)
     run_id = created.json().get("id") if created.status_code == 201 else None
     if run_id is None and created.status_code != 404:
