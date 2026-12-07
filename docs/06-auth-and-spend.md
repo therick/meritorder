@@ -531,7 +531,7 @@ stream for the server's own messages, and DELETE to end a session. Servers that 
 serves them over HTTP.
 
 The gateway parses every answer and writes it again, so nothing reaches the agent that the checks didn't read
-([decision 9x](09-decisions.md)). The media type is compared without case or parameters. A 2xx answer that is neither
+([decision 90](09-decisions.md)). The media type is compared without case or parameters. A 2xx answer that is neither
 JSON-RPC in `application/json` nor `text/event-stream` gets a 502; an error status keeps its status, with the
 gateway's own message in place of a body it couldn't read. In an event stream, lines end at CR, LF or CRLF only, a
 leading byte order mark is dropped, each event is written again from its `event`, `id`, `retry` and `data` fields, and

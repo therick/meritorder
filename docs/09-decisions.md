@@ -2239,7 +2239,7 @@ definition, having seen both. `secrets: block` refuses calls whose arguments car
 A refusal is a tool result with `isError`, which the agent reads and can explain, not a protocol error. A server's
 session ID is bound to the person who opened it. Every call is logged without its arguments or results, like request
 screening keeps only kinds. The server's own requests and notifications pass through unchanged, so nothing the
-protocol adds there breaks; its answers are parsed and written again (decision 9x).
+protocol adds there breaks; its answers are parsed and written again (decision 90).
 
 **Not chosen:** One endpoint joining every server's tools: it would make the gateway an MCP server with its own
 sessions and tool-name prefixes, while per-server endpoints keep each server's own behaviour. OAuth for agents: they
@@ -2594,7 +2594,7 @@ instruction and the last image are what an edit needs).
 **Revisit if:** image models take whole conversations through their image APIs, or clients want text and images mixed in
 one reply (a caption with the picture), which a chat model's reply and an image model's could be combined into.
 
-## 9x. The MCP gateway writes every answer again, and pins a server's instructions like a tool
+## 90. The MCP gateway writes every answer again, and pins a server's instructions like a tool
 
 **Why:** an audit (December 2026) found ways around the MCP gateway's checks that all came from one design: answers
 were passed through as bytes unless the gateway recognized them. A content type spelled `Application/JSON`, a byte
