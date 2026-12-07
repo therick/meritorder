@@ -224,7 +224,11 @@ async def test_the_controller_sweeps_kubernetes_every_cycle(probe):
     cfg, cluster = k8s_config(), FakeCluster()
     prov = provisioner(cfg, cluster)
     cluster.objects = {f"{ISVC}/meritorder-old": owned("meritorder-old", "ab12")}
-    await tick(cfg, MemoryStore(), MemoryState(), [Deployment(cfg.backends[0], cfg.models[0], prov)], ksweep=Sweeper("ab12", prov.api))
+    store, state, sweeper = MemoryStore(), MemoryState(), Sweeper("ab12", prov.api)
+    # The first cycle has no record of the deployment yet: it asks the cluster what runs, and deletes nothing.
+    await tick(cfg, store, state, [Deployment(cfg.backends[0], cfg.models[0], prov)], ksweep=sweeper)
+    assert not [c for c in cluster.calls if c[0] == "DELETE"]
+    await tick(cfg, store, state, [Deployment(cfg.backends[0], cfg.models[0], prov)], ksweep=sweeper)
     assert ("DELETE", f"{ISVC}/meritorder-old") in cluster.calls
 
 

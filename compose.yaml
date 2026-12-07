@@ -70,6 +70,10 @@ services:
     ports:
       - "${MERITORDER_BIND:-127.0.0.1}:${MERITORDER_PORT:-8080}:8080"   # MERITORDER_BIND=0.0.0.0 to open it to your network
     restart: unless-stopped
+    # Stopping it (docker compose up after a change, down, restart): open streams get MERITORDER_SHUTDOWN_SECONDS
+    # (default 570) to finish, then they're cut and written to the ledger as broken off. Docker kills the container
+    # after stop_grace_period, 10 seconds unless set: keep it above the shutdown time. With nothing open it stops at once.
+    stop_grace_period: ${MERITORDER_STOP_GRACE_PERIOD:-10m}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}

@@ -148,7 +148,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         for task in (batches, stored):
             if task is not None:
                 task.cancel()
-        await gw.drain()
+        await gw.drain(streams=5.0)  # streams the server just cut (serve --shutdown-seconds) write their rows first
         try:
             await gw.save_token_calibration()
         except Exception:

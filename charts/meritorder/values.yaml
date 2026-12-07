@@ -68,6 +68,13 @@ gateway:
     targetCPUUtilizationPercentage: 70
   podDisruptionBudget:
     minAvailable: 1
+  # Stopping a gateway pod (a rollout, the autoscaler scaling in, a node drain) without losing what it's serving
+  # (docs/07-deployment.md#stopping-a-gateway). Kubernetes kills the pod terminationGracePeriodSeconds after it starts to
+  # stop. Until then: preStopSeconds for the Service to stop sending it requests, then open streams may finish for
+  # shutdownSeconds; the ones still open are cut and written to the ledger as broken off (status 499).
+  terminationGracePeriodSeconds: 600  # as long as your longest stream should be allowed to finish, plus half a minute
+  preStopSeconds: 5                   # 0: no preStop hook
+  shutdownSeconds: null               # blank: terminationGracePeriodSeconds - preStopSeconds - 25 (570 by default)
 
 worker:
   enabled: true

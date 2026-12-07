@@ -677,11 +677,31 @@ class Gateway:
                 full.add(b.name)
         return util, full
 
-    async def drain(self) -> None:
-        """Finish background work (ledger writes, telemetry). Backends retired by a config change are
-        closed now rather than after their grace period, so shutdown doesn't wait for it."""
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+    @property
+    def ledger_queue(self):
+        """Ledger rows whose write failed, written again until they land (ledgerqueue.py)."""
+        queue = self.__dict__.get("_ledger_queue")
+        if queue is None:
+            from .ledgerqueue import LedgerQueue
+
+            queue = self.__dict__["_ledger_queue"] = LedgerQueue(self)
+        return queue
+
+    async def drain(self, streams: float = 0.0) -> None:
+        """Finish background work (ledger writes, telemetry), and write the ledger rows that were waiting to be written
+        again. Backends retired by a config change are closed now rather than after their grace period, so shutdown
+        doesn't wait for it.
+
+        ``streams``: at shutdown, how many seconds to wait first for streams that were just cut (the server cancels the
+        ones still open after `serve --shutdown-seconds`, and goes on at once). Each closes its upstream connection and
+        only then starts its ledger write: until it has, there's no task here to wait for, and the row would be lost."""
+        deadline = time.monotonic() + streams
+        while streams and any(self.inflight.counts().values()) and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        while self._tasks:  # a task may start another (a stream's row, then its replay)
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            await asyncio.sleep(0)  # tasks already done leave the set in their callbacks, which run once this yields
+        await self.ledger_queue.flush()
         for task, backends in list(self._retired.items()):
             task.cancel()
             for b in backends:
@@ -2259,10 +2279,8 @@ class Gateway:
         # Spend counters were seeded from the ledger when the request was admitted; one round trip adds to them.
         self.observe(row, ctx.trace_carrier, spend_keys=self.spend_keys(ctx.principal, session_key(ctx.principal.user_id, ctx.session.id),
                                                                         thread), extra=extra)
-        try:
-            await self.store.record(row)
-        except Exception:
-            log.exception("failed to write ledger row %s", ctx.request_id)
+        # A write that fails is kept and tried again (ledgerqueue.py): the row's cost is in the counters already.
+        await self.ledger_queue.write(row)
         features = self.route_features(ctx, status) if error != REFUSED else None
         replay = None
         if features is not None and ctx.sample is not None:

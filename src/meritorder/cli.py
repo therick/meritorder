@@ -83,7 +83,29 @@ def cmd_serve(args) -> None:
                          "worker processes share state through them")
     port = args.port or int(os.environ.get("MERITORDER_PORT") or 8080)  # .env's port, as Docker Compose publishes it
     uvicorn.run("meritorder.app:create_app", factory=True, host=args.host, port=port, log_level=args.log_level.lower(),
-                proxy_headers=True, workers=workers, ws_max_size=max_body_bytes())
+                proxy_headers=True, workers=workers, ws_max_size=max_body_bytes(),
+                timeout_graceful_shutdown=shutdown_seconds(args))
+
+
+SHUTDOWN_SECONDS = 570  # just under the 10 minutes the chart and the compose file give a gateway to stop
+
+
+def shutdown_seconds(args=None) -> int:
+    """How long a gateway told to stop (SIGTERM) lets open requests finish. New connections are refused at once and
+    idle ones closed; streams still open after this are cut, each recorded as broken off (status 499, what it used so
+    far), and then background work is finished (Gateway.drain: ledger rows, telemetry). Without a limit the gateway
+    waited for the last stream for ever, and whatever stops it (Kubernetes after terminationGracePeriodSeconds, Docker
+    after stop_grace_period) killed it first: the streams died anyway, and their ledger rows with them. So set it below
+    that grace period, with room for the drain. ``--shutdown-seconds``, else MERITORDER_SHUTDOWN_SECONDS."""
+    given = getattr(args, "shutdown_seconds", None)
+    raw = given if given is not None else os.environ.get("MERITORDER_SHUTDOWN_SECONDS") or SHUTDOWN_SECONDS
+    try:
+        seconds = int(raw)
+    except ValueError:
+        raise SystemExit(f"MERITORDER_SHUTDOWN_SECONDS must be a whole number of seconds, not {raw!r}") from None
+    if seconds < 1:
+        raise SystemExit("the shutdown time must be at least 1 second (--shutdown-seconds, MERITORDER_SHUTDOWN_SECONDS)")
+    return seconds
 
 
 def cmd_migrate(args) -> None:
@@ -1227,6 +1249,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--port", type=int, help="default MERITORDER_PORT or 8080")
     s.add_argument("--config")
     s.add_argument("--workers", type=int, help="processes (one core each); default MERITORDER_WORKERS or 1")
+    s.add_argument("--shutdown-seconds", type=int,
+                   help=f"on SIGTERM, how long open requests may finish before they're cut and recorded; default "
+                        f"MERITORDER_SHUTDOWN_SECONDS or {SHUTDOWN_SECONDS}. Keep it below what stops the process "
+                        f"(terminationGracePeriodSeconds, stop_grace_period)")
     s.set_defaults(func=cmd_serve)
 
     sub.add_parser("migrate", help="create or upgrade the database schema").set_defaults(func=cmd_migrate)

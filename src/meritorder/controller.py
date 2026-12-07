@@ -16,6 +16,12 @@ Every interval, for each self-hosted backend with a ``serve:`` section:
    outage of Postgres can't cut it), and sweep: tear down every cluster of this install that no deployment wants
    (skypilot.py). On Kubernetes, delete this install's resources that no running deployment owns (kube.Sweeper).
 
+What the controller knows about a deployment (its state, replicas, when it was last billed, a cooldown, its cold-start
+average) is its record. The record is kept in Postgres (a setting per deployment: save_record) and published to Redis
+for the gateways. Redis may lose it (a restart without persistence, a flush, a failover): the record is then read from
+Postgres (read_record), and when neither has one, from what the provisioner finds running (rebuild_record), before
+anything is decided. Nothing is swept on a cycle where Redis had no record of a deployment.
+
 A start or scale that fails is never forgotten: a failed scale keeps the replicas that ran and tries again, and a failed
 start is torn down before the cooldown, or stays tracked as running, and stopped every cycle, while that fails.
 
@@ -49,6 +55,56 @@ KV_FIELDS = ("kv_capacity_tokens", "kv_usage", "kv_written_tokens", "started_at"
 
 
 VOLUMES_ACCRUED = "gpu_volumes:accrued_at"
+DEPLOY_SETTING = "gpu_deploy:"  # + the backend's name: a deployment's record, kept in Postgres
+STALE_SECONDS = 5  # a published record this much behind the kept one is an old one (Redis restored from a snapshot)
+
+
+async def save_record(store, state, name: str, rec: dict) -> None:
+    """Keep a deployment's record (Postgres), then publish it (Redis, where the gateways read it). A record that can't
+    be kept is still published: the cycle's work isn't undone for it, and the next cycle keeps the next one."""
+    if store is not None:
+        try:
+            await store.set_setting(DEPLOY_SETTING + name, dict(rec))
+        except Exception as e:  # noqa: BLE001 (Redis still has it; without it a Redis restart would lose this cycle's changes)
+            log.error("%s: couldn't keep its record in Postgres (%s): it's in Redis only until the next cycle", name, e)
+    await state.set_json(f"deploy:{name}", rec)
+
+
+async def read_record(store, state, name: str) -> tuple[dict | None, bool]:
+    """A deployment's record, and whether Redis had it. The published copy (Redis) when it's there and current; else the
+    kept one (Postgres): Redis lost it, can't be read, or came back from a snapshot with an older one. (None, False) when
+    neither has one. Raises when neither can be read: then nothing is known, which is not the same as nothing running."""
+    published, redis_error = None, None
+    try:
+        published = await state.get_json(f"deploy:{name}") or None
+    except Exception as e:  # noqa: BLE001 (Redis is down: Postgres may still say)
+        redis_error = e
+    try:
+        kept = (await store.get_setting(DEPLOY_SETTING + name) or None) if store is not None else None
+    except Exception as e:  # noqa: BLE001 (Postgres is down: the published copy stands in)
+        if published is None:
+            raise redis_error or e from e
+        log.debug("%s: can't read its kept record (%s): using the published one", name, e)
+        return published, True
+    if kept is None and redis_error is not None:
+        raise redis_error  # nothing kept (an install from before records were kept), and Redis can't say
+    if published is not None and (kept is None or float(published.get("accrued_at") or 0) >= float(kept.get("accrued_at") or 0) - STALE_SECONDS):
+        return published, True
+    return (dict(kept) if kept is not None else None), False
+
+
+async def rebuild_record(dep: Deployment, now: float) -> dict:
+    """No record of this deployment anywhere (a first cycle, or Redis and the settings both lost): what does the
+    provisioner find running? Replicas that exist are tracked again, as starting (ready ones go warm in the same cycle,
+    and hold_minutes counts from now), so they're billed, their leases renewed, and they're stopped the usual way when
+    demand doesn't want them, not swept. Raises when the provisioner can't say."""
+    existing = getattr(dep.provisioner, "existing", None)
+    n = await existing() if existing is not None else 0
+    if n < 1:
+        return {}
+    log.warning("%s: %d replica(s) are running with no record of them: tracking them again", dep.backend.name, n)
+    return {"state": PROVISIONING, "replicas": n, "since": now, "started_at": now, "accrued_at": now, "run_cost": 0.0, "warm_at": None,
+            "reason": f"found {n} replica(s) running with no record of them; tracking them again"}
 
 
 async def write_events(store, dep: Deployment, rec: dict | None = None, now: float | None = None) -> None:
@@ -226,7 +282,7 @@ async def carry_over(old: list[Deployment], new: list[Deployment], store=None, s
     for d in old:
         if d.backend.name in kept or d.backend.serve.provisioner == "static":
             continue
-        rec = (await state.get_json(f"deploy:{d.backend.name}") or {}) if state is not None else {}
+        rec = ((await read_record(store, state, d.backend.name))[0] or {}) if state is not None else {}
         if rec.get("state", API_ONLY) == API_ONLY and d.backend.serve.provisioner != "kubernetes" and not getattr(d.provisioner, "want", 0):
             continue  # nothing running (a SkyPilot one the sweep would catch anyway)
         log.warning("%s: no longer in the config as it ran (switched off, removed, renamed or moved): stopping it", d.backend.name)
@@ -240,17 +296,18 @@ async def carry_over(old: list[Deployment], new: list[Deployment], store=None, s
         if state is not None and rec.get("state", API_ONLY) != API_ONLY:
             rec, _ = decide(rec, d.backend.serve, 0, Status(), now or time.time(), force="off", drain=False,
                             why="stopped: no longer in the config")
-            await state.set_json(f"deploy:{d.backend.name}", rec)
+            await save_record(store, state, d.backend.name, rec)
             if store is not None:
                 await store.gpu_event("state", d.backend.name, "controller", {"from": "running", "to": API_ONLY, "reason": rec["reason"]})
     return new
 
 
-async def renew_first(state, deps: list[Deployment]) -> dict[str, Status]:
+async def renew_first(state, deps: list[Deployment], store=None) -> dict[str, Status]:
     """Each running deployment's status, read first thing in the cycle: on SkyPilot that's where the leases are renewed,
     so a Postgres outage (the ledger, the controls) never lets them run out while the controller is up. Each deployment
-    on its own: one that fails is read again later in the cycle. When Redis can't say what runs either, only what this
-    process already asked for is renewed (after a restart nothing is known: renewing nothing stops nothing that's wanted).
+    on its own: one that fails is read again later in the cycle. What runs comes from the deployment's record, in Redis
+    or, when Redis has lost it, in Postgres (read_record). When neither can say, only what this process already asked
+    for is renewed (after a restart nothing is known: renewing nothing stops nothing that's wanted).
     A draining SkyPilot deployment doesn't launch again a replica that went away."""
     out: dict[str, Status] = {}
     for dep in deps:
@@ -258,13 +315,15 @@ async def renew_first(state, deps: list[Deployment]) -> dict[str, Status]:
             continue  # nothing to renew: it's probed later in the cycle
         try:
             try:
-                rec = await state.get_json(f"deploy:{dep.backend.name}") or {}
-            except Exception as e:  # noqa: BLE001 (Redis is down: what this process asked for stands in)
+                rec, _ = await read_record(store, state, dep.backend.name)
+            except Exception as e:  # noqa: BLE001 (neither Redis nor Postgres can say: what this process asked for stands in)
                 log.warning("%s: can't read its record (%s): renewing what this process last asked for", dep.backend.name, e)
+                rec = None
+            if rec is None:
+                # No record that can be read, or none at all (the cycle then asks the provisioner what runs).
                 if not getattr(dep.provisioner, "want", None):
                     continue
-                rec = None
-            if rec is not None:
+            else:
                 if rec.get("state", API_ONLY) == API_ONLY:
                     continue
                 restore = getattr(dep.provisioner, "restore", None)
@@ -305,18 +364,40 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
     that no running deployment owns."""
     now = now or time.time()
     wall = datetime.fromtimestamp(now, UTC)
-    early = await renew_first(state, deps)  # before anything that needs Postgres: an outage there mustn't cut the leases
+    early = await renew_first(state, deps, store)  # before anything that needs Postgres: an outage there mustn't cut the leases
     rows_1h = await store.demand_rows(wall - timedelta(hours=1))
     rows_15m = await store.demand_rows(wall - timedelta(minutes=15))
     controls = await store.get_setting("gpu_controls") or {}
     await state.set_json("gpu:controls", controls)  # gateways read it to stop routing to stopped GPUs right away
     guards = cfg.safeguards
 
-    # Accrue what running replicas cost since the last cycle (you pay while provisioning and draining too).
+    # Each deployment's record, before anything is billed or decided. One Redis doesn't have is read from Postgres, or
+    # rebuilt from what the provisioner finds running; a deployment nobody can say anything about sits this cycle out.
     recs: dict[str, dict] = {}
+    absent: list[str] = []  # deployments Redis had no (current) record of: no sweep this cycle
+    for dep in list(deps):
+        name = dep.backend.name
+        rec, published = await read_record(store, state, name)
+        if not published:
+            absent.append(name)
+        if rec is None:
+            try:
+                rec = await rebuild_record(dep, now)
+            except Exception as e:  # noqa: BLE001 (asked again next cycle)
+                log.warning("%s: no record of it, and its provisioner can't say what runs (%s): leaving it alone this cycle", name, e)
+                deps = [d for d in deps if d is not dep]
+                continue
+            if rec:
+                await store.gpu_event("state", name, "controller", {"from": "unknown", "to": rec["state"], "reason": rec["reason"]})
+        elif not published and rec.get("state", API_ONLY) != API_ONLY:
+            log.warning("%s: Redis has no current record of it (a restart, a flush, an old snapshot): using the one kept in "
+                        "Postgres (%s, %s replica(s))", name, rec.get("state"), rec.get("replicas"))
+        recs[name] = rec
+
+    # Accrue what running replicas cost since the last cycle (you pay while provisioning and draining too).
     for dep in deps:
         b = dep.backend
-        rec = await state.get_json(f"deploy:{b.name}") or {}
+        rec = recs[b.name]
         last = rec.get("accrued_at") or now
         elapsed = billed_seconds(dep, rec, last, now)
         if rec.get("state", API_ONLY) != API_ONLY and rec.get("replicas") and elapsed:
@@ -354,7 +435,6 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
     for dep, demand, desired, price in sized:
         b, serve = dep.backend, dep.backend.serve
         plan = plans[b.name]
-        key = f"deploy:{b.name}"
         rec = recs[b.name]
         before = rec.get("state", API_ONLY)
         pin = active_control(controls, b.name, now)
@@ -376,7 +456,8 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             status = Status()  # don't poll the cloud for something that isn't running
         else:
             status = await dep.provisioner.status()
-        new, action = decide(rec, serve, plan.desired, status, now, force=plan.force, drain=plan.drain, why=plan.note)
+        new, action = decide(rec, serve, plan.desired, status, now, force=plan.force, drain=plan.drain, why=plan.note,
+                             urgent=plan.urgent)
         if action is not None:
             began = time.monotonic()
             try:
@@ -422,7 +503,8 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
                     # A server that is already running (static) or comes up fast goes warm this cycle.
                     status = await dep.provisioner.status()
                     if status.ready:
-                        new, _ = decide(new, serve, plan.desired, status, now, force=plan.force, drain=plan.drain, why=plan.note)
+                        new, _ = decide(new, serve, plan.desired, status, now, force=plan.force, drain=plan.drain, why=plan.note,
+                                        urgent=plan.urgent)
         await write_events(store, dep, new, now)
         if (before == PROVISIONING and new.get("state") == WARM and not rec.get("warm_at") and new.get("started_at")
                 and serve.provisioner == "kubernetes"):
@@ -492,11 +574,16 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             await notify(f"GPU tier: {b.name} ({dep.model.name}) {before} -> {new['state']}: {new.get('reason', '')}. "
                          f"Demand ${demand.usd_per_hour:,.2f}/h at API prices vs ${price['usd_per_hour']:,.2f}/h per replica.",
                          state=state, title=f"GPU {b.name}: {new['state'].replace('_', ' ')}", level="info", page="gpus")
-        await state.set_json(key, new)
+        await save_record(store, state, b.name, new)
         published.append(new)
         log.info("%s (%s): %s, demand $%.2f/h at API prices, %.0f tok/s, desired %d replica(s) at $%.2f/h each%s",
                  b.name, dep.model.name, new["state"], demand.usd_per_hour, demand.tokens_per_second, desired, price["usd_per_hour"],
                  f" ({plan.note})" if plan.note else "")
+    if absent:
+        # What's wanted was just put together again from Postgres or the provisioners. A sweep deletes whatever isn't
+        # wanted: it waits for a cycle that starts from records Redis has.
+        log.info("no sweep this cycle: Redis had no current record of %s", ", ".join(absent))
+        return published
     await sweep(cfg, store, deps, fleet)
     if ksweep is not None:
         await ksweep.sweep(cfg, store, deps, {r["backend"]: r.get("state", API_ONLY) for r in published})

@@ -72,6 +72,7 @@ PRICE_TTL = 6 * 3600
 # How long the last cluster list stands in while SkyPilot can't be asked (counted from the last good list to when the
 # failed call started, so a call that hung counts as when it was made): leases are still renewed meanwhile.
 STALE_SECONDS = 3600
+DRAIN_SETTLE_SECONDS = 30  # a draining replica isn't called idle before this: gateways pick up its state every 5 s
 CRASH_WINDOW = 3600  # a replica whose vLLM exits after it was ready a second time within this long waits LAUNCH_RETRY_SECONDS
 TUNNEL_AFTER = 3  # cycles a replica's port times out from here before an SSH tunnel is used instead (ssh_tunnel: auto)
 AUTODOWN_RETRY_SECONDS = 600  # how often autodown is set again on a cluster that shows none
@@ -556,6 +557,9 @@ class SkyPilotProvisioner:
         self._launching: dict[str, _Launch] = {}
         self._failed: dict[str, tuple[float, str]] = {}  # cluster -> (when its launch failed, why)
         self._removing: dict[str, asyncio.Task] = {}
+        # cluster -> when a scale down took it out of the count (unix seconds). It keeps serving what it has, gateways
+        # send it nothing new, and it's torn down once it's idle or after drain_minutes (status()).
+        self._draining: dict[str, float] = {}
         self._timeouts: dict[str, int] = {}  # cluster -> cycles in a row its port timed out from here
         self._tunnels: dict[str, Tunnel] = {}
         self._expected: tuple[float, dict | None] | None = None
@@ -593,7 +597,7 @@ class SkyPilotProvisioner:
         """The clusters this deployment takes care of now, which the sweep leaves alone: every replica up to the count asked
         for, and the ones it's tearing down itself (a scale down)."""
         removing = {n for n, t in self._removing.items() if not t.done()}
-        return {self.cluster(i) for i in range(1, (self.want or 0) + 1)} | removing
+        return {self.cluster(i) for i in range(1, (self.want or 0) + 1)} | removing | set(self._draining)
 
     def headers(self) -> dict:
         return {"authorization": f"Bearer {self.fleet.identity.api_key(self.backend.name)}"}
@@ -713,6 +717,7 @@ class SkyPilotProvisioner:
         self._diagnosed.discard(name)
         self._urls.pop(name, None)
         self._removing.pop(name, None)
+        self._draining.pop(name, None)
         self._failed.pop(name, None)
         task_cfg = self.task_config(name, pairs)
         timeout = SKY_TIMEOUT + self.serve.provision_timeout_minutes * 60
@@ -745,6 +750,7 @@ class SkyPilotProvisioner:
         if self._launch_running(name):
             self._launching[name].task.cancel()  # if SkyPilot finishes it anyway, the next cycle tears it down
         self._close_tunnel(name)
+        self._draining.pop(name, None)
 
         async def go() -> None:
             try:
@@ -764,20 +770,31 @@ class SkyPilotProvisioner:
         await self.scale(replicas)
 
     async def scale(self, replicas: int) -> None:
-        """Launch the replicas missing up to ``replicas``, and tear down the ones above it. Launches run in the background;
-        status() shows how they're doing."""
+        """Launch the replicas missing up to ``replicas``, and take the ones above it out of service. Launches run in the
+        background; status() shows how they're doing.
+
+        A replica above the count that's serving isn't torn down under its requests: it drains. From the next status on
+        it's published as DRAINING, so gateways send it nothing new (affinity.Replica.ready) and its sessions move at
+        their next turn; its lease is still renewed; and status() tears it down once nothing runs on it, or after
+        ``drain_minutes``. One that isn't up yet (launching, starting) has nothing to drain and goes at once. A replica
+        that's wanted again while it drains just serves again."""
         if not _in_process() and not gpu.sky_python():
             raise SkyError("SkyPilot isn't installed where the controller runs (the -gpu image has it in /opt/skypilot)")
         pairs = await self._pairs()
         self.want = replicas
-        existing = {c["name"] for c in await self.fleet.clusters()}
+        found = {c["name"]: c for c in await self.fleet.clusters()}
         for i in range(1, replicas + 1):
             name = self.cluster(i)
-            if name not in existing:
+            self._draining.pop(name, None)
+            if name not in found:
                 self._launch(name, pairs)
-        for name in existing | set(self._launching):
+        for name in set(found) | set(self._launching):
             i = self.index_of(name)
-            if i is not None and i > replicas:
+            if i is None or i <= replicas:
+                continue
+            if name in self._ever_ready and (found.get(name) or {}).get("status") == "UP" and not self._launch_running(name):
+                self._draining.setdefault(name, time.time())
+            else:
                 self._remove(name)
 
     async def down(self) -> None:
@@ -786,6 +803,7 @@ class SkyPilotProvisioner:
         for launch in self._launching.values():
             launch.task.cancel()  # the SkyPilot request may still finish: the teardown below and the sweep cover it
         self._launching.clear()
+        self._draining.clear()
         mine = [c["name"] for c in await self.fleet.clusters(fresh=True) if self.index_of(c["name"]) is not None]
         # The replicas that failed: why, before their machines (and vLLM's output on them) are deleted. Bounded inside.
         failed = [n for n in mine if n in self._failed and n not in self._diagnosed]
@@ -803,7 +821,7 @@ class SkyPilotProvisioner:
     def adopt(self, old: SkyPilotProvisioner) -> None:
         """Take over from this deployment's provisioner under the previous config: its launches, teardowns, failures and
         tunnels, and what it was asked for."""
-        for attr in ("want", "_launching", "_failed", "_removing", "_timeouts", "_tunnels", "_listed_before", "_ever_ready", "_prices",
+        for attr in ("want", "_launching", "_failed", "_removing", "_draining", "_timeouts", "_tunnels", "_listed_before", "_ever_ready", "_prices",
                      "_endpoints", "_autodown", "_urls", "_diagnosed", "_events", "_marks", "_crashes", "renewed_at", "renewed_before"):
             setattr(self, attr, getattr(old, attr))
 
@@ -812,6 +830,23 @@ class SkyPilotProvisioner:
         clusters (and the sweep leaves them alone)."""
         if self.want is None:
             self.want = int(rec.get("replicas") or 0) if rec.get("state", gpu.API_ONLY) != gpu.API_ONLY else 0
+            # The replicas that were draining stay so (from when they started, as published), rather than being torn
+            # down under their requests for being above the count.
+            for r in rec.get("replicas_info") or [] if self.want else []:
+                if r.get("status") == "DRAINING" and r.get("cluster"):
+                    self._ever_ready.add(r["cluster"])
+                    self._draining.setdefault(r["cluster"], float(r.get("draining_since") or time.time()))
+
+    async def existing(self) -> int:
+        """How many replicas this deployment has out there, changing nothing: the highest-numbered cluster that isn't
+        stopped (so none of them is above the count, and torn down, once it's wanted again). For the controller, when it
+        has no record of the deployment (controller.rebuild_record). 0 where SkyPilot isn't installed: nothing can be
+        seen or renewed from here, and each replica stops by itself when its lease runs out. Raises when SkyPilot can't
+        list the clusters."""
+        if not _in_process() and not gpu.sky_python():
+            return 0
+        found = await self.fleet.clusters()
+        return max((self.index_of(c["name"]) or 0 for c in found if c.get("status") != "STOPPED"), default=0)
 
     # --- every cycle
 
@@ -1018,6 +1053,29 @@ class SkyPilotProvisioner:
             self._ready_event(c, info)
         return info
 
+    async def _drain(self, info: dict, now: float) -> None:
+        """A replica a scale down took out of the count: published as DRAINING while it finishes what it has, torn down
+        when nothing runs on it (after DRAIN_SETTLE_SECONDS, so every gateway has seen it's draining and a request on
+        its way has arrived) or ``drain_minutes`` after it began. One that doesn't answer for a cycle (its gate, its
+        metrics) may still be serving: it's not called idle, and waits for the time limit."""
+        name, since = info["cluster"], self._draining.get(info["cluster"])
+        if since is None or info["status"] == "SHUTTING_DOWN":
+            return  # vLLM has exited: it's being torn down already
+        load = await gpu.fetch_load(info["endpoint"], headers=self.headers()) if info["status"] == "READY" and info.get("endpoint") else None
+        busy = None if load is None else int(load.get("running") or 0) + int(load.get("waiting") or 0)
+        info.update(status="DRAINING", draining_since=since, **({} if load is None else {"running": load.get("running"), "waiting": load.get("waiting")}))
+        left = self.serve.drain_minutes * 60 - (now - since)
+        if left <= 0 or (busy == 0 and now - since >= DRAIN_SETTLE_SECONDS):
+            how = "nothing running on it" if left > 0 else (f"{self.serve.drain_minutes} min are up, "
+                                                           f"{busy if busy is not None else 'an unknown number of'} request(s) cut")
+            log.info("%s: %s drained (%s): tearing it down", self.backend.name, name, how)
+            self._events.append(("status", {"message": f"replica {info['id']} drained after {_minutes(now - since)} ({how}): torn down",
+                                            "cluster": name}))
+            self._remove(name)
+            info.update(status="SHUTTING_DOWN")
+        else:
+            info["message"] = f"draining: {busy if busy is not None else 'unknown'} request(s) running, torn down when idle or in {_minutes(left)}"
+
     def _ready_event(self, c: dict, info: dict) -> None:
         """A replica is ready: how long its start took, phase by phase, in the log and the GPU activity log."""
         s = info["startup"]
@@ -1058,15 +1116,19 @@ class SkyPilotProvisioner:
                     self._failed[name] = (now, str(e))
                     continue
                 self._launch(name, pairs)
+        for name in [n for n in self._draining if n not in mine or (self.index_of(n) or 0) <= want]:
+            del self._draining[name]  # gone by itself, or wanted again
         for name, c in mine.items():
             i = self.index_of(name) or 0
-            if i > want or c.get("status") == "STOPPED":
+            if c.get("status") == "STOPPED" or (i > want and (name not in self._draining or c.get("status") != "UP")):
                 self._remove(name)
         for name in [n for n in self._tunnels if n not in mine]:
             self._close_tunnel(name)
 
-        reps = list(await asyncio.gather(*(self._replica(c, (self.index_of(n) or 0) <= want) for n, c in mine.items())))
+        reps = list(await asyncio.gather(*(self._replica(c, (self.index_of(n) or 0) <= want or n in self._draining)
+                                           for n, c in mine.items())))
         self._ever_ready |= {r["cluster"] for r in reps if r["status"] == "READY"}
+        await asyncio.gather(*(self._drain(r, now) for r in reps if r["cluster"] in self._draining))
         for i in range(1, want + 1):  # wanted replicas with no cluster yet: launching, or failed
             name = self.cluster(i)
             if name in mine:

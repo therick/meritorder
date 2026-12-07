@@ -62,11 +62,18 @@ Kubernetes, build and push them to your own registry). From then on, tag `v0.0.1
 budgets read live in Redis, but the ledger in Postgres is the source of truth. A Redis that restarts empty seeds each
 counter from the ledger on the next request. A Redis restored from an old snapshot (an RDB file, a replica that was
 behind) would have counters that exist but are behind the ledger, and people over budget would get through. The worker
-checks every counter of the month against the ledger each cycle and corrects one that's off by the same amount twice
+checks every counter of the month against the ledger each cycle and corrects one that's off the same way twice
 running ([06](06-auth-and-spend.md#budgets)), so that heals in about two minutes, but with no snapshot it doesn't
-happen at all. Nothing else in Redis needs to outlive it: sessions are routing hints, the response cache and the
+happen at all. Nothing in Redis needs to outlive it: sessions are routing hints, the response cache and the
 compression decisions are caches, and alerts that were deduplicated there may be sent once more. With a managed Redis,
 turn snapshots and AOF off, or accept the two minutes after a restore.
+
+That includes the GPU tier. What the capacity controller knows about each deployment (running or not, how many
+replicas, when it was last billed) is published to Redis for the gateways, and kept in Postgres. After a Redis restart
+the controller reads it from Postgres on its next cycle and publishes it again; nothing is stopped, the GPU time across
+the restart is billed, and the gateways route to the GPUs again within a minute
+([05](05-gpu-autoscaling.md#controller-loop-every-60-s---interval)). Before this was so, a Redis restart made every
+running deployment look off: don't run a controller older than that against a Redis without persistence.
 
 In the compose stack every Merit Order service but the compressor is built with SkyPilot in its own environment
 (`SKYPILOT_VERSION`, default 0.14.2; empty leaves it out), so the gateway prices GPUs for the console's break-even itself;
@@ -197,7 +204,8 @@ flowchart LR
     gw1 & gw2 & gw3 -.-> otel["OpenTelemetry →<br/>Grafana / Datadog / ..."]
 ```
 
-- Gateways are stateless; scale with HPA on CPU.
+- Gateways are stateless; scale with HPA on CPU. A pod that's stopped lets its open streams finish
+  ([Stopping a gateway](#stopping-a-gateway)).
 - One controller is active at a time, enforced by a Postgres advisory lock; a standby is fine.
 - Very large deployments can add ClickHouse (ClickHouse Cloud, or one you run) for reports: `reporting.clickhouse.url`. The
   chart doesn't run it. The worker copies the ledger there; Postgres stays the record.
@@ -434,6 +442,37 @@ sign-in, and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB 
 (nginx: `nginx.ingress.kubernetes.io/proxy-body-size`). A backend's answer is capped the same way, at the largest of
 those (512 MB once decompressed, whole or as a stream): past it the gateway drops the connection and treats it as a
 broken one, so a backend at a `base_url` an admin set can't make a gateway hold more.
+
+## Stopping a gateway
+
+A rollout, the autoscaler scaling in, a node drain, `docker compose up` after a change: each stops gateways that have
+streams open, some of them minutes long. A gateway told to stop (SIGTERM) does this:
+
+1. Refuses new connections and closes idle ones.
+2. Lets open requests finish, for `MERITORDER_SHUTDOWN_SECONDS` (570; `meritorder serve --shutdown-seconds`).
+3. Cuts the streams still open then. Each is written to the ledger as broken off: status 499, with what it used so far
+   (the provider bills that much), as when a client disconnects.
+4. Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
+   again ([06](06-auth-and-spend.md#budgets)).
+
+Whatever stops the process kills it after its own grace period, and that must be longer, or the streams die anyway and
+their ledger rows with them:
+
+| Where | The grace period | Default |
+|---|---|---|
+| Helm | `gateway.terminationGracePeriodSeconds` | 600. The chart sets `MERITORDER_SHUTDOWN_SECONDS` to that minus `gateway.preStopSeconds` minus 25 (570), or to `gateway.shutdownSeconds` |
+| Compose | `stop_grace_period` on the gateway (`MERITORDER_STOP_GRACE_PERIOD`) | 10m. Docker's own default is 10 seconds |
+| Anything else (systemd, ECS, Nomad) | Its stop timeout | Set it above `MERITORDER_SHUTDOWN_SECONDS` plus half a minute |
+
+On Kubernetes a pod that's stopping is taken out of the Service's endpoints at the same moment it's told to stop, and
+proxies take a moment to notice. So the chart's `preStop` hook sleeps `gateway.preStopSeconds` (5) first: the pod keeps
+accepting requests until nothing sends it any. With nothing open a gateway stops at once; the grace period is only how
+long the longest stream may still run. A lower `terminationGracePeriodSeconds` makes rollouts faster and cuts more
+streams.
+
+Checked with a real `meritorder serve` process and a real SIGTERM in the middle of a stream
+(`tests/test_shutdown.py`): the stream is cut after the shutdown time and its row is in the ledger. Not checked on a
+cluster: the preStop hook and the endpoint timing.
 
 ## Ingress and TLS
 
@@ -760,6 +799,7 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 | `secrets.mountAsFiles` | `false` | Also mount the Secret as files, for `value_file:` keys that rotate without a restart |
 | `configFiles` | `{}` | Files mounted over `/app/config/<name>` |
 | `gateway.autoscaling` | on, 2 to 10 pods at 70% CPU | HPA on CPU; `gateway.podDisruptionBudget.minAvailable` is 1 |
+| `gateway.terminationGracePeriodSeconds`, `gateway.preStopSeconds`, `gateway.shutdownSeconds` | 600, 5, blank (570) | How long a stopping pod's open streams may finish before they're cut and recorded ([Stopping a gateway](#stopping-a-gateway)) |
 | `worker.metricsPort` | `9464` | The worker's batch metrics, with a Service the ServiceMonitor scrapes; `0` turns it off |
 | `controller.enabled` | `false` | Turn on with self-hosted backends; extra replicas stand by |
 | `controller.imageSuffix` | `-gpu` | The controller runs the image variant with SkyPilot; `""` for GPUs on Kubernetes alone |

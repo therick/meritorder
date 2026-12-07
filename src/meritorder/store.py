@@ -2054,7 +2054,9 @@ class PostgresStore(PostgresBatches, PostgresStored):
         params = ", ".join(f"${i + 1}" for i in range(len(LEDGER_FIELDS)))
         async with self.pool.acquire() as c:
             row = complete_row(row)
-            await c.execute(f"INSERT INTO requests ({cols}) VALUES ({params})", *[row[f] for f in LEDGER_FIELDS])
+            # A row is its request (ts, id: the primary key). Writing it again (the gateway's retry after a write whose
+            # outcome it never learned, ledgerqueue.py) leaves the one that's there.
+            await c.execute(f"INSERT INTO requests ({cols}) VALUES ({params}) ON CONFLICT DO NOTHING", *[row[f] for f in LEDGER_FIELDS])
 
     async def spend_since(self, field: str, value: str, since: datetime) -> float:
         if field not in ("user_id", "team"):

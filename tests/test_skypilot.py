@@ -655,7 +655,12 @@ async def test_up_scale_down_with_leases_keys_and_prices(fake_sky, replicas, mon
     assert len(leases) == 2 and all(s[0] == "POST" and s[2] == f"Bearer {IDENT.api_key('gpu')}" for s in leases)
     assert prov.wanted() == {"mo-ab12-gpu-1", "mo-ab12-gpu-2"} and prov.headers()["authorization"].startswith("Bearer mo-")
 
+    # One fewer: the replica above the count is serving, so it drains (test_scale_in.py) before it's torn down.
     await prov.scale(1)
+    await settle(prov)
+    assert fake_sky.names() == {"mo-ab12-gpu-1", "mo-ab12-gpu-2"} and prov.wanted() == {"mo-ab12-gpu-1", "mo-ab12-gpu-2"}
+    prov._draining["mo-ab12-gpu-2"] -= skypilot.DRAIN_SETTLE_SECONDS  # idle, and every gateway has seen it's draining
+    await prov.status()
     await settle(prov)
     assert fake_sky.names() == {"mo-ab12-gpu-1"} and prov.wanted() == {"mo-ab12-gpu-1"}
     replicas.ready = False
@@ -1069,7 +1074,7 @@ async def test_a_failed_start_is_torn_down_or_kept_tracked_until_it_is():
     assert ended[0]["detail"]["pinned_by"] == "root" and ended[0]["actor"] == "controller"
     # Pinned again, a start that fails and whose teardown works: off at once, cooling down, and the pin ends again.
     await store.set_setting("gpu_controls", {"deployments": {"gpu": {"mode": "on", "replicas": 2, "by": "root"}}})
-    await state.set_json("deploy:gpu", {})
+    await controller.save_record(store, state, "gpu", {})  # as if it had never run
     [rec] = await controller.tick(cfg, store, state, deps, now=t + 180)
     assert rec["state"] == API_ONLY and rec["reason"].startswith("up failed: quota exceeded") and "stop_pending" not in rec
     assert not (await store.get_setting("gpu_controls"))["deployments"]
