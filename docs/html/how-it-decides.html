@@ -913,6 +913,10 @@ per_turn  = cached context × cache-read + new tokens × cache-write + ~600 outp
 turns     = turns so far, clamped to 3…30 (a long session is expected to keep going)
 prices    = the route's live price (or its `price:` override) at this prompt's length (long-prompt tiers apply)
 </code></pre>
+<p>A session's cache is warm for one model on one backend: another model on the same backend starts cold, as a model
+anywhere else does. The cache-read price is the list's; where the list prices a model and has no cache-read price for
+it, cached input costs what input does (the model isn't ranked as if it cached). A price written in the config
+without <code>cache_read</code> keeps the default of a tenth of the input price.</p>
 <p>A <strong>GPU's price is a shadow price</strong>: what one token "costs" given how busy the GPU is. It scales the
 <code>price:</code> written on the GPU route, which is set to the model's API-equivalent rate (GPUs have no live
 price list); a GPU route without one is never used by <code>auto</code>.</p>
@@ -1003,8 +1007,8 @@ is skipped for 60 s, and the deployment's endpoint is used.</p>
     UR --&gt; S
     R -- &quot;402 saying how much the&lt;br/&gt;account can afford, and the&lt;br/&gt;client set no max_tokens&quot; --&gt; AFF[&quot;Ask the same route for that many&lt;br/&gt;output tokens (up to 3 times;&lt;br/&gt;not counted as a try)&quot;]
     AFF --&gt; S
-    R -- &quot;over capacity (429/503/529),&lt;br/&gt;unknown model (404), 408/409/425/500&quot; --&gt; NEXTM[&quot;Count a failure against this model here;&lt;br/&gt;skip it on this backend for this request;&lt;br/&gt;try the next&quot;]
-    R -- &quot;timeout, network error, 402/502/504,&lt;br/&gt;bad key or no access (401/403)&quot; --&gt; NEXT[&quot;Count a failure against the backend;&lt;br/&gt;skip every candidate on it;&lt;br/&gt;try the next&quot;]
+    R -- &quot;over capacity (429/503/529),&lt;br/&gt;404, 408/409/425/500&quot; --&gt; NEXTM[&quot;Count a failure against this model here;&lt;br/&gt;skip it on this backend for this request;&lt;br/&gt;try the next&quot;]
+    R -- &quot;timeout, network error, 402/502/504,&lt;br/&gt;401/403&quot; --&gt; NEXT[&quot;Count a failure against the backend;&lt;br/&gt;skip every candidate on it;&lt;br/&gt;try the next&quot;]
     R -- &quot;200, then an error before any content&lt;br/&gt;(Anthropic&#x27;s in-stream overload,&lt;br/&gt;an OpenRouter error chunk or body)&quot; --&gt; AS[&quot;Handled as a failure with the error&#x27;s status&lt;br/&gt;(overload = 529; no status given = 502)&quot;]
     AS -.-&gt; R
     R -- &quot;stream sends nothing within&lt;br/&gt;first_byte_timeout_seconds&quot; --&gt; NEXT
@@ -1023,10 +1027,18 @@ is skipped for 60 s, and the deployment's endpoint is used.</p>
     LIM -- &quot;yes&quot; --&gt; S
     LIM -- &quot;no&quot; --&gt; ERR[&quot;Return the last error&lt;br/&gt;(with the provider&#x27;s Retry-After;&lt;br/&gt;a too-long one worded &#x27;prompt is too long: …&#x27;)&quot;]</pre></figure>
 <p>The gateway reads the start of every stream, up to its first content, before passing it on. So an error
-that arrives after a <code>200</code> still goes to the next source, and nothing reaches the client twice. Once
+that arrives after a <code>200</code> still goes to the next source, and nothing reaches the client twice. So does a stream
+that ends before any content. It waits for content at most <code>routing.stream_commit_seconds</code> (10 s): after that the
+client gets what came and keepalives, and an error is passed through like one after content
+(<a href="request-flow.html#while-a-stream-hasnt-started">02</a>). Once
 content has started, an error is passed through: switching then would repeat output. The ledger records that
 request with the provider's error and status, and the tokens it billed. A too-long prompt
 isn't counted against the backend, and with <code>X-MeritOrder-Backend</code> set it isn't re-decided.</p>
+<p>A request's routing can be decided a second time: for a bigger window, or without an exploration or escalation that
+would put it over <code>max_request_usd</code>. The second decision is made with what the first was (the team, the client's API,
+a budget's level cap, the data policy in the request's headers) and its candidates go through the same filters: a task
+moderation flagged stays on <code>safe_models</code>, a session that read untrusted content on <code>untrusted_models</code>, a pinned
+backend stays pinned. Only the first decision explores or escalates.</p>
 <p>How long a failing backend or model is skipped:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -1043,14 +1055,19 @@ isn't counted against the backend, and with <code>X-MeritOrder-Backend</code> se
 <td>The provider's <code>Retry-After</code> if it sends one, else 10 s doubling; at most 5 min either way. Still tried as a last resort</td>
 </tr>
 <tr>
-<td>Model or deployment not found (404)</td>
+<td>Model or deployment not found: a 404 that says so (it speaks of the model or deployment, or names the model sent)</td>
 <td>That model on that backend</td>
 <td>5 min, doubling to 1 hour while it stays missing (a model not deployed there yet is checked less and less often). Turn a backend off in <code>.env</code> (<code>MERITORDER_BEDROCK=false</code>, <code>MERITORDER_FOUNDRY_CLAUDE=false</code>) until its models exist</td>
 </tr>
 <tr>
-<td>Credentials rejected (401, 403)</td>
+<td>Credentials rejected: a 401, or a 403 that speaks of the key, permissions, authorization, billing or the subscription (or says nothing)</td>
 <td>The backend</td>
 <td>1 min doubling to 10 min</td>
+</tr>
+<tr>
+<td>Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know)</td>
+<td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, with no request succeeding there in between: the backend (403) or that model on it (404)</td>
+<td>Then as the two rows above</td>
 </tr>
 <tr>
 <td>Anything else (5xx, timeouts, network)</td>
@@ -1059,6 +1076,9 @@ isn't counted against the backend, and with <code>X-MeritOrder-Backend</code> se
 </tr>
 </tbody>
 </table></div>
+<p>A 403 or a 404 can be about one request's content rather than the backend, so one of them must not stop everyone's
+traffic: that's the last row. One caller alone never opens it, however often their request fails, and any request
+that works on the backend (for a 404, on that model) starts the count again. The counts are each gateway's own.</p>
 <p>When something starts being skipped, an alert goes to the console's "needs attention" list, the log,
 and <code>MERITORDER_ALERT_WEBHOOK_URL</code>. It says why and where its traffic goes meanwhile. That's at most once
 per backend and model every 30 minutes, with a second alert when it works again. The Backends page shows
@@ -1133,7 +1153,7 @@ control. It needs Postgres, and only one is active at a time (a Postgres advisor
 </tr>
 <tr>
 <td><strong>scale</strong></td>
-<td>Wanted changes while warm: on SkyPilot a cluster launched or torn down per replica, on Kubernetes a patch of the replica count. A scale that fails keeps the replicas that ran, and is tried again next cycle</td>
+<td>Wanted changes while warm. More: at once. Fewer: once the lower count has held for 10 min and the deployment has been warm at least 30 min (at once for a pin or a fleet cap). On SkyPilot a cluster is launched per replica, and one to go drains first: gateways stop choosing it, and it's torn down when idle or after 15 min (<a href="gpu-autoscaling.html#scaling-in">05</a>); on Kubernetes a patch of the replica count. A scale that fails keeps the replicas that ran, and is tried again next cycle</td>
 </tr>
 <tr>
 <td><strong>demand gone</strong></td>
@@ -1337,7 +1357,11 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td><strong>A request could cost more than <code>max_request_usd</code></strong></td>
-<td>With <code>max_tokens</code> set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit</td>
+<td>With <code>max_tokens</code> set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit. A request for several choices (<code>n</code>) counts each one</td>
+</tr>
+<tr>
+<td><strong>A request asks for <code>service_tier: priority</code></strong> (or another tier billed above the list price)</td>
+<td>Refused with a 400: the gateway has no price for it. <code>auto</code>, <code>default</code>, <code>standard_only</code> and <code>flex</code> pass</td>
 </tr>
 <tr>
 <td><strong>Provisioning fails or takes &gt; 45 min</strong></td>
@@ -1380,8 +1404,12 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Abandoned after <code>first_byte_timeout_seconds</code> (120 s; off for self-hosted GPUs) and sent to the next backend</td>
 </tr>
 <tr>
-<td><strong>A provider rejects the key (401/403)</strong></td>
+<td><strong>A provider rejects the key (401, or a 403 about the key or permissions)</strong></td>
 <td>Next backend; the backend is skipped for a minute (doubling). Fix the key; <code>meritorder check</code> shows what's usable</td>
+</tr>
+<tr>
+<td><strong>A provider refuses one request's content (another 403), or doesn't know a file or response it names (404)</strong></td>
+<td>Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same (<a href="#when-a-backend-fails-or-a-model-refuses">how long</a>)</td>
 </tr>
 <tr>
 <td><strong>A model refuses</strong> (<code>stop_reason: refusal</code>, <code>content_filter</code>)</td>
@@ -1687,6 +1715,16 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Waiting for a stream to start</td>
 <td>120 s for APIs; none for self-hosted unless set</td>
 <td><code>backends.*.first_byte_timeout_seconds</code></td>
+</tr>
+<tr>
+<td>Waiting for a stream's first content before the client gets the stream as it is (no failover after)</td>
+<td>10 s</td>
+<td><code>routing.stream_commit_seconds</code></td>
+</tr>
+<tr>
+<td>Keepalive to the client while a stream is silent</td>
+<td>every 15 s</td>
+<td><code>routing.stream_keepalive_seconds</code></td>
 </tr>
 <tr>
 <td>Demand before starting GPUs, and below break-even before draining</td>

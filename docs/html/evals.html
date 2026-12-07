@@ -721,12 +721,17 @@ reference: reference.py                                       # a correct soluti
   <code>meritorder.evals.envs.Env</code>: tools, <code>call</code>, and <code>grade</code>.</li>
 <li><code>judged</code>: <code>rubric</code> (concrete statements) and <code>reference_answer</code>.</li>
 <li>Generated prompts (long documents built from a seed): <code>generate: module:function</code> with
-  <code>generate_args</code>.</li>
+  <code>generate_args</code>, for Merit Order's own generators only (<code>meritorder.evals.generators.records:multi_hop</code>,
+  <code>meritorder.evals.generators.puzzles:logic_grid</code>). A suite is data: one somebody sends you can't make
+  <code>meritorder eval</code> import and call a function of its choosing.</li>
 <li>Optional on any task: <code>effort</code> (instead of the level's) and <code>max_tokens</code> (only if you want the
   task to have a limit; built-in tasks don't).</li>
 </ul>
 <p>Run it with <code>meritorder eval --suite ./my-suite</code>, or alongside the built-in ones:
-<code>--suite starter,frontier,./my-suite</code>. Task ids must be unique across the suites in one run. Check every
+<code>--suite starter,frontier,./my-suite</code>. Task ids must be unique across the suites in one run. A suite of your own
+runs where its files are: the gateway's API and the console take the built-in suites by name and never a path, so
+the gateway reads no file a request names. <code>meritorder eval</code> records its run on the gateway all the same (it sends
+the task count and its estimate with the run), so it shows on Models → Evals and <code>--apply</code> works. Check every
 task offline before trusting it: the repository's <code>tests/evals/</code> shows how (reference solutions pass the hidden tests, deliberately wrong ones fail).</p>
 <p><strong>Public tasks leak.</strong> Anything in a public repository can end up in a model's training data, which
 makes it easier than it looks. That now includes this repository's own suites, <code>codebase</code> among them. Keep

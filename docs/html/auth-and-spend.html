@@ -195,6 +195,9 @@ the key file at request time (<code>!cat ...</code> for pi, <code>apiKeyHelper</
 rotates the key without touching them. pi is configured to send its session ID as <code>x-session-id</code> and
 to add cache breakpoints, which Merit Order uses for sticky routing and caching. <code>setup pi</code> keeps the
 previous <code>models.json</code> as <code>models.json.bak</code>.</p>
+<p><code>setup --key &lt;key&gt;</code> saves that key to the key file when it differs from the one there (the harnesses read
+the file, not the flag). A harness config that isn't valid JSON or TOML is left as it is, and setup says
+which file to fix.</p>
 <p><code>setup claude-code</code> writes to Claude Code's settings file: <code>$CLAUDE_CONFIG_DIR/settings.json</code> when that's
 set, else <code>~/.claude/settings.json</code>, or the folder given with <code>--config-dir</code> (then start Claude Code
 with <code>CLAUDE_CONFIG_DIR=&lt;folder&gt; claude</code>). It sets:</p>
@@ -362,8 +365,9 @@ sign-in page, which says why; signing in again returns to the page you were on. 
 other sessions; a reset link ends all of them.</p>
 <p><strong>Invite and reset links</strong> work once, for <code>auth.local.invite_hours</code> (72 by default). Each person has at most one open
 link; making a new one withdraws the old, and so does changing their team, role or access. Merit Order doesn't send
-email: the person who makes the link sends it. Who may make one follows the rule for keys: an admin for anyone, a team
-lead for new people and people on their own team with the user role. A password set through a team lead's link acts at
+email: the person who makes the link sends it. An admin may make one for anyone; a team lead for people on their own
+team with the user role, and to invite someone new to it (not an address that has a static key in the config file:
+that person exists already, and only an admin gives them a password). A password set through a team lead's link acts at
 most as a user: if the person is promoted later, it stops signing in and they need an admin's link, so whoever chose
 it can't follow them up. Open links are listed on the People page, where they can be withdrawn. The link's token goes
 in the request body, never a URL, so access logs don't record it.</p>
@@ -390,9 +394,12 @@ People who sign in with SSO get two-factor from their identity provider instead.
   once. Each recovery code signs you in once in place of a code.</li>
 <li><strong>Codes:</strong> the standard time-based kind (SHA-1, 6 digits, 30 seconds), accepted one step either side for clock drift;
   each code works once. A wrong code counts against the sign-in limit like a wrong password.</li>
-<li><strong>A forgotten password</strong> doesn't turn it off: a reset link sets a new password, and the code is still asked for.</li>
+<li><strong>A forgotten password</strong> doesn't turn it off: a reset link sets a new password only with a code from the app (or a
+  recovery code), whoever made the link, and the code is still asked for at every sign-in after. So a link alone,
+  in the hands of the team lead who made it or of someone who read the message it was sent in, doesn't open the account.</li>
 <li><strong>A lost device:</strong> a recovery code, or an admin's <strong>Reset two-factor</strong> on the People page, which turns it off and ends
-  the person's sessions. Team leads can't.</li>
+  the person's sessions. Team leads can't. Someone who lost both the password and the device needs the admin's reset
+  first, then a reset link.</li>
 <li><strong>Storage:</strong> the authenticator secret has to be read to check a code, so it's sealed (AES-256-GCM, tied to its person)
   with <code>MERITORDER_AUTH_KEY</code> when that's set, and stored as it is otherwise; recovery codes are stored as hashes.</li>
 </ul>
@@ -494,7 +501,12 @@ X-MeritOrder-Zero-Retention: required
 </code></pre>
 <p>Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
 of the choice, as a team's <code>allowed_backends</code> would be. If nothing is left, the request is refused with <code>403</code> and a
-message starting <code>data_policy:</code> that names each route's reason. Embeddings follow the same rules. <code>GET /v1/routes</code>
+message starting <code>data_policy:</code> that names each route's reason. Embeddings follow the same rules, and so does every
+request of a batch, embeddings included (the headers go on the call that creates the batch).</p>
+<p>The gateway's own calls about a request follow its policy too, and the team's <code>allowed_backends</code>, since they carry
+the request's text: <code>/v1/messages/count_tokens</code> (counted by the gateway when no allowed backend can count it),
+<a href="#moderation">moderation</a>, the work classifier's embedding and label of the prompt, and the security audit's check of
+sampled tool results. Where no allowed route exists, the call isn't made. <code>GET /v1/routes</code>
 shows each tier's candidates with their provider, price and these facts (with <code>source</code>: <code>config</code>, <code>self_hosted</code> or
 <code>unknown</code>), so a caller can check its policy before sending; <code>GET /v1/capabilities</code> says both are offered.</p>
 <h2 id="request-screening">Request screening</h2>
@@ -504,8 +516,10 @@ know. It's per team (<code>screening.mode: shadow</code>, off by default) and, f
 changed</strong>, so it can run on real traffic to show what it would catch and how often it would be wrong before anything
 acts on it (<a href="decisions.html#71-request-screening-starts-in-shadow-with-fixed-rules-on-what-agents-do-not-a-detector">decision 71</a>).</p>
 <p>Each request is read once: only what's new since the session's last turn, so an agent's tool calls and their results
-are each looked at as they arrive. Fixed rules, no model; it takes well under a millisecond
-(<code>meritorder_screening_seconds</code>).</p>
+are each looked at as they arrive. Fixed rules, no model; a turn takes well under a millisecond
+(<code>meritorder_screening_seconds</code>). The rules run in time proportional to the text, whatever the text is, and one request
+has at most 400,000 characters read (20,000 of each message): a request with more that's new, such as the first one of
+a long conversation the gateway hasn't seen, has its latest messages read and the finding <code>scan_limit</code>.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -573,6 +587,10 @@ are each looked at as they arrive. Fixed rules, no model; it takes well under a 
 <tr>
 <td><code>after_untrusted</code></td>
 <td>One of the risky kinds above after the session read untrusted content: the shape of a prompt injection</td>
+</tr>
+<tr>
+<td><code>scan_limit</code></td>
+<td>The request had more new text than one scan reads; its earlier new messages were checked only for untrusted content</td>
 </tr>
 </tbody>
 </table></div>
@@ -715,8 +733,10 @@ requests by screening finding, requests in sessions that read untrusted content,
 models), tool calls held back, moderation's categories, the audit's injection rate per team, and each team's settings.</p>
 <h2 id="moderation">Moderation</h2>
 <p>Per team, <code>moderation.mode</code> has OpenAI's moderation endpoint (<code>omni-moderation-latest</code>, free with an OpenAI key, through
-the <code>openai</code> backend) read the prompt that starts each task: what a person wrote, not tool results
-(<a href="decisions.html">decision 82</a>).</p>
+the <code>openai</code> backend) read what a person wrote, not tool results, each time a new prompt arrives
+(<a href="decisions.html">decision 82</a>). It reads every message of theirs in the request that the session hasn't had checked
+yet, newest first, up to <code>read_chars</code> (8,000) characters: a first request that arrives with a history has its history
+read, and after that each message is read once.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -743,8 +763,16 @@ the <code>openai</code> backend) read the prompt that starts each task: what a p
 </tr>
 </tbody>
 </table></div>
+<p>The prompt goes to the moderation backend, so it's sent only where the request's data may go. When the caller's
+<a href="#data-policy">data policy</a> or the team's <code>allowed_backends</code> rules that backend out, nothing is sent and the request is
+tagged <code>moderation: skipped</code>. That is not a way around moderation: with <code>refuse</code> the request is refused (403,
+<code>data_policy:</code>), and with <code>route</code> the task goes only to <code>safe_models</code>. In <code>shadow</code> it goes as it would have.</p>
+<p>Moderation covers chat requests (<code>/v1/messages</code>, <code>/v1/chat/completions</code>, <code>/v1/responses</code>). Batches, images, speech,
+transcription, embeddings, rerank and OCR are not moderated: a team that must refuse flagged prompts should not be
+allowed those models (<code>allowed_models</code>), or should rely on the provider's own moderation there. Text beyond
+<code>read_chars</code> isn't read.</p>
 <p>A check that fails or doesn't come back in time lets the request through as it would have gone, tagged <code>moderation:
-failed</code> or <code>late</code>. <code>meritorder_moderation_total</code> counts outcomes by team. Only the categories are kept. Set <code>backend</code> to
+failed</code> or <code>late</code>, and is made again at the session's next prompt. <code>meritorder_moderation_total</code> counts outcomes by team. Only the categories are kept. Set <code>backend</code> to
 another OpenAI-format backend that serves <code>/moderations</code> (Azure OpenAI doesn't), and <code>model</code> for another version.</p>
 <pre><code class="language-yaml">teams:
   support-bots:
@@ -793,7 +821,8 @@ url = &quot;https://gateway.example.com/mcp/github&quot;
 bearer_token_env_var = &quot;MERITORDER_API_KEY&quot;
 </code></pre>
 <p><code>GET /v1/mcp/servers</code> lists the servers the caller's team may use. Name a server in the agent as it's named here, so
-request screening recognizes its tools (<code>mcp__&lt;server&gt;__&lt;tool&gt;</code>).</p>
+request screening recognizes its tools (<code>mcp__&lt;server&gt;__&lt;tool&gt;</code>). Agents write a character a tool name can't hold as
+<code>_</code> (the tools of <code>my.docs</code> are <code>mcp__my_docs__…</code>); both spellings are recognized.</p>
 <p><strong>How the gateway signs in to a server</strong> (<code>auth.type</code>):</p>
 <div class="table-wrap"><table>
 <thead>
@@ -827,10 +856,22 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
   the agent) is recorded as <code>changed</code>. With <code>pinning: enforce</code> the changed tool is hidden, and calls to it refused, until
   an admin reviews the old and new definitions on the Tools page and approves the new one; with <code>new_tools: hold</code>, a
   tool first seen waits for approval too. <code>pinning: shadow</code> (the default) records and changes nothing.</li>
+<li><strong>The server's instructions.</strong> A server may send <code>instructions</code> when a session starts, and agents put them in front
+  of the model. They're pinned like a tool's definition and listed on the Tools page as <code>(server instructions)</code>:
+  a change is recorded, and with <code>pinning: enforce</code> changed instructions are left out of the answer until an admin
+  approves them there (new ones wait too with <code>new_tools: hold</code>).</li>
 <li><strong>Descriptions that address the model</strong> (<code>&lt;IMPORTANT&gt;</code>, "don't tell the user", paths like <code>~/.ssh</code>), and hidden
-  Unicode in them, are flagged on the Tools page.</li>
+  Unicode in them, are flagged on the Tools page, for tools and for the server's instructions. The same is counted
+  (<code>meritorder_mcp_findings_total</code>) for what a server lists as prompts, resources and resource templates; those aren't
+  pinned, held or filtered by team.</li>
 <li><strong>Keys</strong> (the same patterns as request screening) in a call's arguments or a tool's result. With <code>secrets: block</code>, a
-  call whose arguments carry one is refused, and one in a result is replaced with <code>[key removed by Merit Order: &lt;kind&gt;]</code>.</li>
+  call whose arguments carry one is refused, and one in a result is replaced with <code>[key removed by Merit Order: &lt;kind&gt;]</code>.
+  The whole message is read, object keys included, up to the size limits (4 MB for a request, 32 MB for an answer or
+  one event). A prompt's text (<code>prompts/get</code>) and a resource's contents (<code>resources/read</code>) are scanned as a tool's
+  result is.</li>
+<li><strong>Every tool call.</strong> Each <code>tools/call</code> is checked, in a batch too. One sent without an <code>id</code> (a JSON-RPC
+  notification, which has no answer) is refused with a 400 and never sent on, as is a batch with two requests under
+  one <code>id</code>.</li>
 <li><strong>A per-person limit</strong> on tool calls a minute.</li>
 <li><strong>Sessions.</strong> A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.</li>
 </ul>
@@ -841,8 +882,16 @@ refused), how long it took, sizes, and the kinds of anything noticed. Never the 
 every team on the Tools page; team leads see their own team's calls. <code>meritorder_mcp_calls_total</code>,
 <code>meritorder_mcp_findings_total</code> and <code>meritorder_mcp_call_seconds</code> carry the same for alerts.</p>
 <p><strong>Transport.</strong> MCP's Streamable HTTP (2025-03-26 and later): POSTs answered with JSON or an event stream, the GET
-stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, except tool
-lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.</p>
+stream for the server's own messages, and DELETE to end a session. Servers that only speak stdio need a bridge that
+serves them over HTTP.</p>
+<p>The gateway parses every answer and writes it again, so nothing reaches the agent that the checks didn't read
+(<a href="decisions.html">decision 90</a>). The media type is compared without case or parameters. A 2xx answer that is neither
+JSON-RPC in <code>application/json</code> nor <code>text/event-stream</code> gets a 502; an error status keeps its status, with the
+gateway's own message in place of a body it couldn't read. In an event stream, lines end at CR, LF or CRLF only, a
+leading byte order mark is dropped, each event is written again from its <code>event</code>, <code>id</code>, <code>retry</code> and <code>data</code> fields, and
+an event whose data isn't a JSON-RPC message is dropped (counted as <code>unreadable_event</code>). Anything with a <code>result</code> or an
+<code>error</code> is treated as an answer. What isn't checked: the server's own requests and notifications (sampling,
+elicitation, progress, log messages) pass through as they are.</p>
 <h4 id="signing-agents-in">Signing agents in</h4>
 <p>An agent that connects without a key gets a 401 whose <code>WWW-Authenticate</code> names the gateway's protected-resource metadata
 (RFC 9728), and signs in with OAuth 2.1, as MCP's authorization rules describe (<a href="decisions.html">decision 85</a>):</p>
@@ -965,12 +1014,21 @@ acts as the lower of the role it was issued with and the role on its person's re
 team lead, finance, admin). Moving, demoting or disabling someone takes effect within a minute on every
 gateway, including keys they already have and static keys from the config file. Promoting someone applies to
 keys issued after it: their next <code>meritorder login</code>, or a key an admin issues. So a <code>user</code> key a team lead
-issued for someone who hasn't signed in yet stays a user key when that person turns out to be an admin. The
+issued for someone stays a user key when that person becomes an admin. The
 Keys page shows each key's role and, where the person's record outranks it, what the key acts as.</p>
-<p>A team lead issues and revokes keys only for themselves, for new people, or for people on their own team with
-the user role; keys for anyone else (another team, a lead, an admin) need an admin. Their keys expire within
+<p>A team lead issues and revokes keys only for themselves and for people who are already on their own team with
+the user role (<a href="decisions.html#96-a-team-leads-keys-are-for-people-already-on-their-team">decision 96</a>). Keys for
+anyone else need an admin: another team, a lead, an admin, and anyone who has no record yet. An id with no record may
+be someone who hasn't signed in (SSO ids are readable by everyone in the tenant), or someone with a static key in the
+config file or the bootstrap admin key; a key made for it would act as that person. To bring someone new onto a
+team, a lead invites them by email address (local accounts), or they sign in once with SSO, or an admin issues the key.
+A key a lead made for someone else works only while that person is on the team it was made for: moved to another
+team, they keep their own keys, and the lead's stops (401) until they are back. Such a key carries the tag
+<code>issued_by_lead</code> (the lead's id) on the Keys page; it isn't a tag on its requests. Their keys expire within
 <code>expires_days</code> (default 90, at most 3650); only an admin can issue a key that never expires. A disabled person
 can't sign in: <code>POST /auth/exchange</code> answers 403 and issues no key.</p>
+<p>Batches and uploaded files belong to the person who made them on the team they made them for: a key reads them only
+when it acts as that person on that team (an admin sees and cancels any batch, but reads no one else's results).</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -988,7 +1046,7 @@ can't sign in: <code>POST /auth/exchange</code> answers 403 and issues no key.</
 <tr>
 <td>team lead</td>
 <td>Their team: reports, requests, ledger export</td>
-<td>Keys on their team (they issue only <code>user</code> keys)</td>
+<td>Keys for people on their team (they issue only <code>user</code> keys)</td>
 </tr>
 <tr>
 <td>finance</td>
@@ -1229,7 +1287,7 @@ each response's input and output, and each conversation's items, sealed with <co
 </tr>
 <tr>
 <td>A role listed in the team's <code>stored_responses.readers</code></td>
-<td>Read and chain from it: admins from any team, the other roles on the same team. Not delete it</td>
+<td>Read and chain from it: admins from any team, the other roles on the same team. Not delete it, and not add to a conversation (items, or a turn in it)</td>
 </tr>
 <tr>
 <td>Anyone else, admins included</td>
@@ -1410,11 +1468,31 @@ restores any of them, which saves it again as the newest version.</p>
   counter (a flush, a failover, eviction) doesn't start it again: the next request seeds it from the ledger. One that
   finishes while the ledger is being read for a seed is kept aside and added to it, so it isn't lost.</li>
 <li><strong>The worker checks the counters against the ledger</strong> every cycle (a minute): this month's for the organization, each
-  team and each person, recomputed from the ledger plus running batches' reservations, the same sum a seed uses. A
-  counter that's off by the same amount on two cycles running is corrected by that amount (a request finishing between
-  writing its counter and its ledger row makes a difference that's gone the next cycle). That covers a Redis restored
-  from an old snapshot, whose counters exist but are behind; the compose file runs Redis without persistence so that
-  doesn't happen (<a href="deployment.html">07</a>).</li>
+  team and each person, recomputed from the ledger plus running batches' reservations, the same sum a seed uses. That
+  covers a Redis restored from an old snapshot, whose counters exist but are behind; the compose file runs Redis
+  without persistence so that doesn't happen (<a href="deployment.html">07</a>). How a difference is told from traffic:</li>
+<li>Each counter is read, the ledger summed, and the counter read again. Requests that finish meanwhile move both, so
+    a sum between the two readings is no difference. A sum above both means the counter is behind. A sum below both
+    means it's ahead, or a request's row is a moment behind its counter: the ledger is summed again half a second
+    later before that counts. Comparing a snapshot of every counter with sums made later, as it used to, never gave
+    the same difference twice on a busy counter, so one that was behind stayed behind.</li>
+<li>A counter that's off the same way on two cycles running is corrected by the smaller of the two differences (the
+    part both agree on; the rest is found on the next cycles), by adding it, so what requests add meanwhile is kept.</li>
+<li>One worker runs the check at a time (a lease in Redis). The lease is extended before each counter and checked
+    again before each correction, so a check that takes longer than a cycle on a large ledger isn't joined by a second
+    worker making the same correction.</li>
+<li>The organization's sum reads every row of the month, once a cycle. The hourly rollup would be cheaper, but it's
+    recomputed for the last three hours only, so after a worker outage it can be short, and the counter would be
+    corrected down to it. The check doesn't read the month's GPU time any more (two more scans it never used).</li>
+<li><strong>A ledger row that can't be written is kept and written again.</strong> A request's cost goes into the counters, then its
+  row into the ledger. If that write fails (Postgres restarting, a failover), the gateway keeps the row in memory and
+  tries again after 1 second, then 2, up to every 30, until it's written; a gateway that's shut down tries for 10 more
+  seconds. A row is written once however often it's tried (the ledger's key is the request's time and id). While rows
+  wait, the counters are ahead of the ledger by real requests, so the gateway says so in Redis and the worker corrects
+  no counter downwards meanwhile. At most 10,000 rows wait; beyond that, and for a row Postgres refuses for what's
+  in it, the row is dropped and logged with its cost. <code>meritorder_ledger_rows_retried_total</code> and
+  <code>meritorder_ledger_rows_dropped_total{reason}</code> (full, refused, shutdown) count them: alert on the second. A gateway
+  that's killed with rows waiting loses them; the worker then brings the counters down to the ledger.</li>
 <li><strong>A batch</strong> is checked once, against its estimated cost at batch prices, and refused if that doesn't fit what's left of
   any budget it counts against. The estimate is reserved in the same counters (so live requests see it) until the worker
   settles each result at what it cost. A request sent to a GPU reserves its fallback provider's estimate, since it may end
@@ -1581,6 +1659,10 @@ send email, so treat them as a backstop for anything that doesn't go through the
 <td>Provider cost of the cached, uncached, and output tokens at the route's live list price (OpenRouter's catalog or LiteLLM's price list, refreshed every 15 minutes) or its <code>price:</code> override. OpenRouter picks among providers whose prices differ, so for OpenRouter the ledger records what it billed (<code>usage.cost</code>; with your own provider key, its fee plus the provider's charge). Set <code>billed_cost: reported</code> or <code>catalog</code> on a backend to choose</td>
 </tr>
 <tr>
+<td>Embeddings</td>
+<td>The reply's token count at the route's input price; on a GPU, its time (the row below), whether or not the route has a price. A reply that reports no usage is counted by the gateway, never recorded as free</td>
+</tr>
+<tr>
 <td>Self-hosted</td>
 <td>Chargeback: the GPU time the request's tokens take at <code>capacity_tokens_per_second</code>, at the replica's hourly price (SkyPilot's catalog price for the running replicas, or on Kubernetes their node type's configured price, else <code>gpu_cost_per_hour</code>), so it's not $0. Idle GPU time isn't charged to anyone; the GPU budget covers all GPU time</td>
 </tr>
@@ -1594,6 +1676,11 @@ send email, so treat them as a backstop for anything that doesn't go through the
 </tr>
 </tbody>
 </table></div>
+<p><strong>A price list's mistake isn't followed.</strong> OpenRouter lists <code>-1</code> for a price it doesn't know (its own router, models
+priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
+or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
+admin API's price status records it (<code>prices.held</code>). If the list still says the same 24 hours later the new price is taken
+as real and applied. To settle it sooner either way, set the route's <code>price:</code>.</p>
 <p><strong>An unknown price is never served as free.</strong> A route with no price (none in the live list yet, no <code>price:</code> override)
 on an API backend can't be used: <code>auto</code> passes it by, and a request that names its model, an embedding request and a
 batch request get a 503 that says so ("no price known for this route yet; set <code>price:</code> or wait for the price list"),

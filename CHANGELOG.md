@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- An audit of the whole gateway (security, routing, the proxy path, scaling, media, the MCP gateway, the console and
+  docs), with every finding fixed and covered by a test (#44–#49). The ones that change behaviour:
+  - **Keys.** A team lead creates keys only for themselves or for people already on their team as users; a lead's key
+    stops working if its person moves team. Batches and their files belong to a person on a team. A password link
+    asks for the two-factor code when two-factor is on (decision 96).
+  - **`provider_options`** only adds a provider's own options: a key naming a standard field, a routing field or
+    anything priced (`model`, `n`, `quality`, `input`, `document`, ...) is refused by name.
+  - **Nothing is recorded as free that wasn't:** transcriptions and speech with no reported length are estimated, a
+    provider error or a cut-off after content is estimated, an embeddings reply without usage is estimated, and
+    OpenRouter's unknown price (`-1`) is unpriced, not $0. `n` and `service_tier` count toward the per-request limit
+    (`priority` is refused until a tier price exists).
+  - **Streams.** A stream that ends without the provider's end marker is a failure (502, the client gets its format's
+    error event), not a finished answer. After `routing.stream_commit_seconds` (10) with no content, the gateway sends
+    the headers and keepalives, so reasoning models don't trip idle timeouts (decision 91).
+  - **Breakers.** A 403 or 404 that may be about one request fails over for that request only; it opens the shared
+    breaker after 3 from at least 2 callers in 5 minutes (decision 92).
+  - **Re-routing** (prompt too long, cost limit) keeps moderation's `safe_models`, `untrusted_models` and the pinned
+    backend. Side calls (count_tokens, moderation, the work classifier, the audit, batch embeddings) follow the
+    caller's data policy; moderation that the policy rules out refuses or routes safe, never waves through
+    (decision 94). Moderation reads every user turn not yet checked.
+  - **Prices.** A model whose list has no cache-read price is ranked and billed at the input price for cached tokens.
+    A refreshed price that moves more than tenfold is held for 24 hours and alerted. The `embed` tier stays on the
+    model it first resolved to (decision 93).
+  - **MCP gateway.** Every `tools/call` is checked (an id-less one is refused); answers are parsed and written again,
+    whatever their content type, BOM or line separators; keys are scanned in full, object keys included; a server's
+    `instructions` are pinned like a tool (decision 90).
+  - **GPUs and shutdown.** A deployment's record is kept in Postgres too, so a Redis restart no longer deletes warm
+    replicas or leaves them unbilled (decision 95). SkyPilot scale-in waits and drains. On SIGTERM the gateway waits for
+    open streams (`MERITORDER_SHUTDOWN_SECONDS`, Helm `terminationGracePeriodSeconds` 600, Compose 10 minutes) and
+    writes their ledger rows; a failed ledger write is retried from a bounded queue.
+  - **Spend counters** are corrected under steady traffic.
+  - **Smaller:** screening patterns run in linear time; `/oauth/*` bodies are capped at 64 KB; JSON nested too deeply is
+    a 400; the eval API takes built-in suites only; cached Anthropic replies with thinking replay correctly; parallel
+    tool calls on one index stay separate; the response cache keeps only natural finishes; `meritorder setup` and the
+    CLI fail with one line, not a traceback.
 - A stored Responses chain or conversation keeps its image turns: the next turn can refine the image, and a chat model
   later in the chain gets the conversation with "[an image]" where one was.
 - Images in a chat: a chat request whose model is an image model, or that asks with `modalities: ["image"]`, gets an
