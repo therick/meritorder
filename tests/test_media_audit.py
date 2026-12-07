@@ -402,9 +402,9 @@ def test_rerank_bound_counts_the_chunks_of_long_documents():
 
 async def test_rerank_per_search_limit_sees_long_documents(client, gateway):
     gateway.cfg.model("rr").routes[0].price.per_query = 0.002
-    gateway.cfg.safeguards.max_request_usd = 0.005
+    gateway.cfg.safeguards.max_request_usd = 0.009  # the tokens are $0.005 at most; one search more is $0.007, three $0.011
     r = await client.post("/v1/rerank", headers=auth(), json={"model": "rr", "query": "q", "documents": ["x" * 30_000] * 10})
-    assert r.status_code == 400 and "per-request limit" in r.text  # three searches ($0.006) and their tokens, not one
+    assert r.status_code == 400 and "could cost $0.0110" in r.text
 
 
 # --------------------------------------------------------------- tags, and options no longer dropped
