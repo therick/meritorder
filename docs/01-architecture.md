@@ -136,7 +136,9 @@ adapter to that contract ([decision 88](09-decisions.md#88-every-endpoint-is-pro
 - **An option is never dropped silently.** A request asking for one a model can't honor skips that model's routes; if
   no route can, it's refused with a 400 naming the option, the provider that can't, and the models that can.
 - **A provider's own extras are explicit.** Options outside the standard go in `provider_options`, passed to the
-  provider as they are and tagged on the ledger, so a request that depends on one provider says so.
+  provider as they are and tagged on the ledger, so a request that depends on one provider says so. They add to a
+  request and never replace part of it: one that names a standard field, or what the gateway sets itself (the model,
+  the input, what's billed), is refused by name.
 - **More than one provider, always.** Every kind ships with at least two, and with a generic route where one exists
   (any chat model that reads images can do OCR; any OpenAI-shaped server can transcribe, speak or draw).
 

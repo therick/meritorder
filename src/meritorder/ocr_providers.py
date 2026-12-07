@@ -28,9 +28,10 @@ import base64
 import re
 import time
 from typing import Any
+from urllib.parse import quote
 
 from .backends import BackendError
-from .media import MediaError
+from .media import MediaError, with_options
 
 DEFAULT_DPI = 200  # Mistral's pixel coordinates are at the page's dpi; a page measured in inches gets 200
 DI_API_VERSION = "2024-11-30"
@@ -115,8 +116,7 @@ def _from_polygon(polygon: list, w: float, h: float, dpi: float) -> dict:
 async def mistral(backend, route, body: dict) -> tuple[dict, dict]:
     """(the reply, usage for pricing: pages)."""
     req = {k: v for k, v in body.items() if k not in ("include_words", "provider_options")}
-    req.update(body.get("provider_options") or {})
-    resp = await backend.ocr({**req, "model": route.model})
+    resp = await backend.ocr(with_options(body.get("provider_options") or {}, {**req, "model": route.model}))
     data = add_bboxes(dict(resp.body or {}))
     return data, {}
 
@@ -150,8 +150,9 @@ def di_request(body: dict, route_model: str, layout: bool) -> tuple[str, dict]:
     for k in ("features", "locale", "queryFields"):  # query parameters, when given in provider_options
         if k in extra:
             v = extra.pop(k)
-            params.append(f"{k}={','.join(v) if isinstance(v, list) else v}")
-    return f"documentModels/{route_model}:analyze?{'&'.join(params)}", {**source, **extra}
+            # Encoded, so a value is one parameter's value and can't add another (pages, the API version).
+            params.append(f"{k}={quote(','.join(str(x) for x in v) if isinstance(v, list) else str(v), safe=',')}")
+    return f"documentModels/{route_model}:analyze?{'&'.join(params)}", with_options(extra, source)
 
 
 def _cells_table(table: dict, fmt: str) -> str:
@@ -257,7 +258,10 @@ async def azure_di(backend, route, body: dict) -> tuple[dict, dict]:
 
 # ------------------------------------------------------------------------------------------------ a vision chat model
 
-def vision_request(body: dict, fmt: str, prompt: str, model: str) -> dict:
+def vision_request(body: dict, fmt: str, prompt: str, model: str, max_tokens: int | None = None, max_tokens_field: str = "max_tokens") -> dict:
+    """The chat request that asks a model to write the document out. ``max_tokens``: the most the model can write (its
+    own maximum, never a smaller number of the gateway's); None on OpenAI's format leaves it out, which is the
+    provider's own maximum."""
     from .ocr import _decoded, document_url
 
     url = document_url(body)
@@ -273,12 +277,13 @@ def vision_request(body: dict, fmt: str, prompt: str, model: str) -> dict:
     if fmt == "anthropic":
         part = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64}} if is_pdf
                 else {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
-        return {"model": model, "max_tokens": 32000, "system": prompt,
+        return {"model": model, "max_tokens": max_tokens, "system": prompt,
                 "messages": [{"role": "user", "content": [part, {"type": "text", "text": "Transcribe this document."}]}]}
     part = ({"type": "file", "file": {"filename": "document.pdf", "file_data": f"data:application/pdf;base64,{b64}"}} if is_pdf
             else {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-    return {"model": model, "max_tokens": 32000, "messages": [{"role": "system", "content": prompt},
-                                                              {"role": "user", "content": [part, {"type": "text", "text": "Transcribe this document."}]}]}
+    return {"model": model, **({max_tokens_field: max_tokens} if max_tokens else {}),
+            "messages": [{"role": "system", "content": prompt},
+                         {"role": "user", "content": [part, {"type": "text", "text": "Transcribe this document."}]}]}
 
 
 def split_pages(text: str) -> list[str]:
@@ -289,35 +294,43 @@ def split_pages(text: str) -> list[str]:
     return [text[m.end(): (marks[i + 1].start() if i + 1 < len(marks) else len(text))].strip() for i, m in enumerate(marks)]
 
 
-def _reply_text(body: dict, fmt: str) -> tuple[str, int, int]:
+def _reply_text(body: dict, fmt: str) -> tuple[str, int, int, bool]:
+    """(the text, tokens in, tokens out, whether the model stopped because it reached its output limit)."""
     if fmt == "anthropic":
         text = "".join(b.get("text") or "" for b in body.get("content") or [] if isinstance(b, dict) and b.get("type") == "text")
         u = body.get("usage") or {}
-        return text, int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0), int(u.get("output_tokens") or 0)
+        return text, int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0), int(u.get("output_tokens") or 0), \
+            body.get("stop_reason") == "max_tokens"
     choice = (body.get("choices") or [{}])[0]
     content = (choice.get("message") or {}).get("content") or ""
     u = body.get("usage") or {}
-    return str(content), int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+    return str(content), int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0), choice.get("finish_reason") == "length"
 
 
-async def vision(backend, route, body: dict, prompt: str | None = None) -> tuple[dict, dict]:
+async def vision(backend, route, body: dict, prompt: str | None = None, max_output: int | None = None,
+                 default_max_output: int | None = None) -> tuple[dict, dict]:
+    """``max_output``: the model's own output limit, when it's known. Anthropic's API needs a limit, so a model whose
+    limit isn't known gets ``default_max_output`` there (the configuration's ``default_max_tokens``). A reply that
+    stops at the limit is marked ``cut_off`` in the usage: the text ends before the document does."""
     fmt = backend.format
-    req = vision_request(body, fmt, prompt or VISION_PROMPT, route.model)
-    req.update(body.get("provider_options") or {})
-    resp = await backend.send(req, False, {})
-    text, tin, tout = _reply_text(resp.body or {}, fmt)
-    if not text.strip():
+    limit = max_output or (default_max_output if fmt == "anthropic" else None)
+    req = vision_request(body, fmt, prompt or VISION_PROMPT, route.model, limit, getattr(backend.cfg, "max_tokens_field", None) or "max_tokens")
+    resp = await backend.send(with_options(body.get("provider_options") or {}, req), False, {})
+    text, tin, tout, cut_off = _reply_text(resp.body or {}, fmt)
+    if not text.strip() and not cut_off:
         raise MediaError(502, "the model wrote nothing")
     pages = [{"index": i, "markdown": md, "images": [], "tables": [], "hyperlinks": [], "header": None, "footer": None, "dimensions": None}
              for i, md in enumerate(split_pages(text))]
     return {"pages": pages, "model": route.model, "document_annotation": None,
-            "usage_info": {"pages_processed": len(pages), "doc_size_bytes": None}}, {"input_tokens": tin, "output_tokens": tout}
+            "usage_info": {"pages_processed": len(pages), "doc_size_bytes": None}}, \
+        {"input_tokens": tin, "output_tokens": tout, **({"cut_off": True} if cut_off else {})}
 
 
-async def send(backend, route, body: dict, prompt: str | None = None) -> tuple[dict, dict]:
+async def send(backend, route, body: dict, prompt: str | None = None, max_output: int | None = None,
+               default_max_output: int | None = None) -> tuple[dict, dict]:
     d = dialect(backend, route)
     if d == "mistral":
         return await mistral(backend, route, body)
     if d.startswith("azure-di"):
         return await azure_di(backend, route, body)
-    return await vision(backend, route, body, prompt)
+    return await vision(backend, route, body, prompt, max_output, default_max_output)

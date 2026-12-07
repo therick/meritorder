@@ -2558,7 +2558,10 @@ per kind and provider API, which standard options a model honors (`FEATURES`) an
 (`OPTIONS`); a model's `features` in its config replaces its provider's. Before sending, a route that can't honor an
 option the request asks for is skipped; with no route left, the request is refused with a 400 naming the option, the
 provider, and the models that can. Nothing asked for is dropped. A provider's own options go in `provider_options`,
-merged into what's sent as they are, and the ledger tags the request. `/v1/capabilities` lists every kind's standard
+merged into what's sent as they are, and the ledger tags the request. They only add: one that names a standard field
+or what the gateway sets itself (the model, the input or document, the count, the output limit, a provider's own name
+for one of these) is refused by name, since it would change what was checked, bounded and priced; and the gateway's
+fields are written over them when the request is built. `/v1/capabilities` lists every kind's standard
 options and each model's features (also in `/v1/routes`, the Models page and the config editor). OCR's reply is
 Mistral's shape for every provider, with `bbox` (0 to 1) beside the pixel coordinates on every block, word and image,
 and words with their boxes when asked (`include_words`); its providers are Mistral, Azure Document Intelligence, and

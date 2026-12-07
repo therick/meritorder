@@ -1526,7 +1526,10 @@ route of the same model that can, it goes there; with none, it's refused with a 
 models that can (`/v1/capabilities` lists each OCR model's features under `ocr_route.features`). Nothing asked for is
 dropped. A provider's own options beyond these go in `provider_options` (an object, passed as it is: Mistral's request
 fields; Document Intelligence's `locale`, `features` such as `ocrHighResolution`, `queryFields`; a chat model's
-`temperature`), and the request is tagged `provider_options`.
+`temperature`), and the request is tagged `provider_options`. They add to the request and can't replace part of it: one
+that names a standard option (`document`, `pages`, an annotation format), Document Intelligence's own name for the
+document (`base64Source`, `urlSource`), or what the gateway writes for a chat model (`model`, `messages`, `system`,
+`max_tokens`) is refused with a 400 naming it.
 
 **Providers.** Mistral's OCR API as it is. Azure Document Intelligence (`azure-read`, `azure-layout`; the
 `azure-docintel` backend, on the Foundry resource's Document Intelligence endpoint with the Foundry key, off until
@@ -1535,7 +1538,10 @@ its paragraphs become blocks (their roles, on layout, the block types: title, he
 its words words, its polygons the coordinates. A chat model that reads images and PDFs (`gemini-ocr`, `claude-ocr`,
 or one of your own, such as olmOCR, dots.ocr or PaddleOCR-VL on vLLM) is asked to write the document out as markdown,
 page by page; `defaults: {prompt: ...}` replaces its instructions. It gives text only, takes the document only in the
-request, and is priced by its tokens.
+request, and is priced by its tokens. It may write as much as the model can (its `max_output_tokens`; with none known,
+the provider's own limit, or `default_max_tokens` on Anthropic's API, which needs one). A document longer than that
+isn't returned cut short: the request is answered with a 400 that says which page the model reached, and the ledger
+records what the provider charged. Send such a document in parts, or to a model that reads page by page.
 
 **Routing** is the embeddings rule: OCR models (`kind: ocr`) are never swapped for one another, so a request goes only to
 backends serving the model it names, the cheapest healthy one that can honor what's asked first, with fallback. No
@@ -1544,10 +1550,11 @@ model, or `ocr`, is the `ocr` tier: the cheapest priced OCR model with a backend
 only from the request, so a document given by URL skips them.
 
 **Prices** are per page (`per_page`, and `per_annotated_page` for a request asking for annotations), from LiteLLM's list
-like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (`pages`, an image, or an
-inline PDF's page objects), and the per-request cost limit applies to that; a document whose pages can't be counted (at a
-URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request names its `pages`. What's
-charged is what the provider says it read. The ledger records the pages (`pages`; Reports show them once there are any),
+like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (`pages`, an image, an
+inline PDF's page objects, a TIFF's pages), and the per-request cost limit applies to that. What the file is comes from
+its own bytes, not from what the request calls it: a PDF sent as an `image_url` is counted as a PDF. A document whose
+pages can't be counted (at a URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request
+names its `pages`. What's charged is what the provider says it read. The ledger records the pages (`pages`; Reports show them once there are any),
 `client_format` `ocr`, and `ocr_annotated` as a tag. The data-policy headers, budgets, rate limits and the opt-in
 response cache (the same file and options, for a team that turns it on) apply as for chat.
 
@@ -1560,13 +1567,20 @@ Speech, images and rerank each have an endpoint that speaks the API its clients 
 points at the gateway and works unchanged. All of them are routed by the OCR rule: a model of the endpoint's kind is
 never swapped for another, a request goes only to backends serving the model it names, the cheapest healthy one first,
 with fallback, and no model (or the kind's name) is the kind's tier, the cheapest priced model of the kind unless
-`tiers.<kind>.model` names one. Around that, everything a chat request gets: the caller's team and its allowed models
+`tiers.<kind>.model` names one. Healthy is the embeddings rule too: a backend that's being skipped, or whose GPUs are
+stopped, isn't a route, nor is one where this model is cooling down (rate limited there, with a Retry-After); when
+every route is over capacity, the one that frees up first is tried rather than refuse. Around that, everything a chat request gets: the caller's team and its allowed models
 and backends, the data-policy headers, budgets and rate limits, the per-request cost limit (on the most the request can
 cost, worked out before it's sent), tags, the ledger and the opt-in response cache ([decision 86](09-decisions.md#86-media-endpoints-each-in-the-api-its-clients-speak-routed-like-embeddings)).
 
 Each kind is priced in its provider's own unit, from LiteLLM's list like other direct-API prices, and by token where the
 provider bills tokens and reports them. The ledger records the amount in that unit (`units`) and the kind as
 `client_format`; the Models page shows the prices, and Reports by model, Requests and the live feed show the units.
+Where a provider reports neither the amount nor tokens (audio whose length can't be read, answered as plain text; a
+speech model priced by token on a server that answers the audio alone), the charge is the gateway's estimate, never
+nothing, and the row is tagged `usage: estimated`. A request the provider answered and charged for with nothing to
+return (every image declined, an OCR reply cut off) is a 400 for the caller, recorded with that cost; it doesn't count
+against the backend's health, and isn't tried again elsewhere.
 
 | Kind | Endpoint | API | Unit | Shipped models |
 |---|---|---|---|---|
@@ -1587,7 +1601,11 @@ model that can't honor one asked for is skipped, or the request refused naming i
 `features` in its config replaces it (the shipped OpenAI transcription models declare theirs, as OpenAI's API answered
 on 5 December 2026). A provider's own options beyond the standard ones go in `provider_options` (a JSON object; a form
 field holding one, for speech to text), merged into what's sent as they are, and the request is tagged
-`provider_options`. Anything else that isn't a standard option is refused as an unknown field.
+`provider_options`. They add to a request and never replace part of it: an option there that names a standard field
+(`model`, `input`, `prompt`, `n`, `quality`, `documents`, `top_n`, `stream`, ...), or a provider's own name for one
+(`voice_id`, `top_k`, `input_references`, Gemini's `generationConfig.candidateCount`), is refused with a 400 saying
+which field to use, since it would change what was checked and priced. Anything else that isn't a standard option is
+refused as an unknown field.
 
 **Speech to text** (`feature`: the option)
 
@@ -1640,9 +1658,12 @@ meritorder transcribe call.m4a --language en                                    
 ```
 
 The request is OpenAI's: `file`, `model`, `language`, `prompt`, `response_format` (`json`, `text`, `srt`, `vtt`,
-`verbose_json`, `diarized_json`), `temperature`, `timestamp_granularities[]`, `include[]`, `chunking_strategy`,
-`known_speaker_names[]` with `known_speaker_references[]`, `keywords[]`. It goes to OpenAI-shaped providers (OpenAI,
-Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
+`verbose_json`, `diarized_json`), `temperature`, `timestamp_granularities[]`, `include[]`, `chunking_strategy`
+(`auto`, a JSON object, or a part per key as OpenAI's SDKs send it: `chunking_strategy[type]=server_vad`),
+`known_speaker_names[]` with `known_speaker_references[]` (each a data URI of a short clip, up to 8 MB; any other
+field up to 1 MB), `keywords[]`, and `languages[]` (several language hints, for a server that takes more than the one
+`language`; sent on as it came, and refused for Mistral, which doesn't take it). It goes to OpenAI-shaped providers
+(OpenAI, Azure OpenAI, a self-hosted vLLM or Whisper server) as it came. Mistral's API (Voxtral) answers JSON only and names
 some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
 `srt` and `vtt` from its segments, `diarized_json` with its speakers (`diarize`), `keywords[]` as its `context_bias`,
 known speakers as its `speaker_references`. An option Mistral doesn't take (`prompt`, say) is refused with a 400 naming
@@ -1651,8 +1672,9 @@ it, not dropped. Streaming (`stream=true`) isn't supported yet.
 **Prices** are per second of audio (`per_second`), or per token where the provider bills tokens and reports them
 (`audio_input`, `input`, `output` per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
 before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
-can't be read is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports, else that
-length. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). `x-meritorder-audio-seconds` gives the length.
+can't be read (WebM, say) is taken as the longest it could be at 8 kbit/s. What's charged is what the provider reports,
+else that length; when the length couldn't be read and the provider reports none (a `text`, `srt` or `vtt` reply), it's
+that longest length, and the row is tagged `usage: estimated`. Uploads may be up to 100 MB (OpenAI's own limit is 25 MB). `x-meritorder-audio-seconds` gives the length.
 
 A transcript is someone else's words, so screening counts a shell command running `meritorder transcribe` as untrusted
 content, like `meritorder ocr` ([06](06-auth-and-spend.md#request-screening)).
@@ -1677,11 +1699,16 @@ sends one still works.
 | An OpenAI-shaped server (Azure OpenAI, self-hosted) | as it came | whatever it makes | per character, or per second of the audio made |
 
 An option a provider doesn't take (`speed` on Mistral or Gemini, `aac` on Mistral, `mp3` on Gemini) is refused with a
-400 naming it. OpenAI's own text-to-speech models shut down on 6 January 2027, so none ships. The text's length is known
-before sending, so the per-request limit applies to the most it can cost: exact per character; for a model priced by
-token, three audio tokens a character; for one priced by the second, a tenth of a second a character. With secret
-scanning on for the team, a key in the text is replaced before it's sent, as in a chat request. The ledger counts the
-characters (`units`).
+400 naming it. OpenAI's own text-to-speech models shut down on 6 January 2027, so none ships. `input` and `instructions`
+together may be 20,000 characters. The text is known before sending, so the per-request limit applies to the most it
+can cost: exact per character; for a model priced by the second, the longest the text can take to say (a tenth of a
+second for a letter, a space or plain punctuation, six tenths for anything else: a digit or a symbol is a word or
+several aloud), divided by `speed`; for one priced by token, 30 audio tokens for each of those seconds and a token for
+each 3 characters in, the instructions counted with the text. A model priced by token on a provider that reports no
+tokens (an OpenAI-shaped server) is charged from the audio's length, at 25 tokens a second, and the text's, and its row
+is tagged `usage: estimated`. With secret scanning on for the team, a key in the text is replaced before it's sent, as
+in a chat request. The ledger counts the characters (`units`). With the response cache on, a request is keyed with the
+model's defaults in it, so changing a model's default voice doesn't serve the old voice's audio.
 
 ### Images
 
@@ -1696,6 +1723,7 @@ The requests are OpenAI's: a generation takes `prompt`, `n`, `size`, `quality`, 
 too); an edit takes the same with `images: [{"image_url": ...}]` and `mask`, as JSON, or OpenAI's multipart upload
 (`image[]`, `mask`), sent on as JSON with the files as data URIs. A file id is refused (it belongs to one provider's
 account). The reply is OpenAI's: `data[].b64_json`, and `usage`. Streaming (`stream`, partial images) isn't supported yet.
+Gemini answers the image itself, so `response_format: url` is refused there by name.
 
 | Provider | How it's sent | Priced |
 |---|---|---|
@@ -1710,6 +1738,13 @@ applies. An OpenRouter image model's price is read from its endpoints list (`/im
 are refreshed. An option a provider doesn't take (a mask, `background`, JPEG on Gemini) is refused by name. With secret
 scanning on, a key in the prompt is replaced before it's sent. The ledger counts the images (`units`), and an edit is
 tagged `image_edit`.
+
+Gemini makes one image a request, so with `n` above 1 some can be made and others not. The ones made are returned and
+charged (a declined one's thinking too, as Google bills it), and the reply says how many are missing and why:
+`x-meritorder-images` (returned), `x-meritorder-images-declined` (refused under Google's content policy) and
+`x-meritorder-images-failed` (an error). Such a reply isn't kept in the response cache. When none is made because the
+prompt was declined, the answer is a 400 naming the reason (`IMAGE_SAFETY`, ...), on the ledger with what was charged;
+it isn't a backend failure, and the images aren't made again on another route.
 
 ### Images in a chat
 
@@ -1729,7 +1764,8 @@ meritorder image "make it blue" --edit bike.png -o blue.png
 
 The prompt is the latest user message's text. The images it changes are those in that message, or else the last image
 the assistant returned, so a thread refines one picture turn by turn ("make the bicycle blue, keep everything else");
-with none, it's a new image. `image_config` takes the images API's options (`size`, `quality`, `n`, `aspect_ratio`,
+with none, it's a new image. A message with more images than an edit takes (16) is refused, not cut to the first 16.
+`image_config` takes the images API's options (`size`, `quality`, `n`, `aspect_ratio`,
 `output_format`, `background`, ...; the standard options above, checked the same way). The reply:
 
 | Client format | The image |
@@ -1753,14 +1789,18 @@ curl $GW/v1/rerank -H "authorization: Bearer $KEY" -H "content-type: application
 The API is Cohere's v2, which Jina, vLLM, OpenRouter and LiteLLM share (`/v2/rerank` too, the path Cohere's SDKs use):
 `query`, `documents` (strings or `{"text": ...}`, up to 1,000), `top_n`, `return_documents`, `max_tokens_per_doc`. The
 reply is `results` (each document's `index` and `relevance_score`, most relevant first, with `document` when asked for)
-and `usage`. It goes to OpenRouter (Cohere Rerank 5 Pro and Fast, Voyage Rerank 3, Qwen3 Reranker), Cohere's own API,
-Jina, a self-hosted vLLM or Text Embeddings Inference server as it came, and to Voyage AI with `top_n` as its `top_k`.
+and `usage`. A document is its text: Cohere's v1 structured documents (other keys beside `text`, picked with
+`rank_fields`) aren't in the v2 API, so both are refused by name rather than dropped. It goes to OpenRouter (Cohere
+Rerank 5 Pro and Fast, Voyage Rerank 3, Qwen3 Reranker), Cohere's own API, Jina and a self-hosted vLLM server as it
+came, and to Voyage AI with `top_n` as its `top_k`. Text Embeddings Inference's own `/rerank` is a different shape
+(`texts` in, a bare list with `score` out) and isn't spoken: serve the model with vLLM, or put a Cohere-shaped proxy in
+front of it.
 The `cohere`, `voyage` and `jina` backends are off until their keys are set (`COHERE_API_KEY`, `VOYAGE_API_KEY`,
 `JINA_API_KEY`); OpenRouter's key already reaches the first two's models.
 
 **Prices** are what the provider reports (OpenRouter), else per search (`per_query`: one search for each 100 documents,
-as Cohere bills), else by token. The documents' length bounds the tokens before sending, so the per-request limit
-applies. Secret scanning covers the query and the documents. The ledger counts the documents (`units`).
+as Cohere bills, a document longer than 500 tokens counting once for each 500), else by token. The documents' length
+bounds the tokens and the searches before sending, so the per-request limit applies. Secret scanning covers the query and the documents. The ledger counts the documents (`units`).
 
 ## When a model refuses
 
