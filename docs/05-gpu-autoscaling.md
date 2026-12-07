@@ -74,6 +74,23 @@ next cycle or writes its heartbeat is logged; the controller goes on. It needs
 Postgres (`MERITORDER_DATABASE_URL`) and Redis, and picks up config versions saved from the console without a
 restart. An admin's GPU control wakes it at once instead of at the next cycle.
 
+**What the controller knows outlives Redis.** A deployment's record (its state, how many replicas, when it was last
+billed, a cooldown, a stop that's still owed, its cold-start average) is kept in Postgres (a setting per deployment,
+`gpu_deploy:<backend>`), written every cycle, and published to Redis, where the gateways read it. Redis runs without
+persistence ([07](07-deployment.md#containers)), so it can come back empty, or from an old snapshot:
+
+| What the controller finds | What it does |
+|---|---|
+| Redis has the record, as recent as the kept one | Uses it |
+| Redis has none, an older one, or can't be read | Uses the one kept in Postgres, and publishes it again. Billing goes on from the last cycle before, the SkyPilot leases are renewed, a cooldown still counts |
+| Neither has one (a first cycle, a database restored from before it ran) | Asks the provisioner what's there: the SkyPilot clusters of that deployment, or its InferenceService or Deployment. What runs is tracked again as starting (ready replicas are warm in the same cycle, and `hold_minutes` counts from then), billed from then, and stopped the usual way when demand doesn't want it |
+| Neither has one, and the provisioner can't be asked | Leaves the deployment alone this cycle, and asks again the next |
+
+On a cycle where Redis had no current record of some deployment, nothing is swept ([the sweep](#the-sweep),
+[Kubernetes](#kubernetes)): a sweep deletes what no record wants, so it waits for a cycle that started from records
+Redis has. Gateways send a deployment no traffic while its record is missing from Redis, until the controller's next
+cycle (a minute at most).
+
 Each cycle the controller reads every ready replica's `/metrics` directly (when their addresses are known)
 rather than the load balancer's, which would answer for one replica only: its load, and its KV cache's size,
 use and token counters, which gateways estimate warm caches from
@@ -136,7 +153,7 @@ State machine (`src/meritorder/gpu.py`, pure and unit-tested):
 | api_only | provisioning | `desired ≥ 1` continuously for `scale_up_after_minutes` (or `min_replicas > 0`) |
 | provisioning | warm | replicas answer `/v1/models` |
 | provisioning | api_only | failed or `provision_timeout_minutes` passed; 30-minute cooldown |
-| warm | warm | replica count follows `desired` |
+| warm | warm | more replicas wanted: asked for at once. Fewer: once the lower count has held for `scale_up_after_minutes` and the deployment has been warm for `hold_minutes`; at once for a pin or a fleet cap. On SkyPilot the replica drains first ([Scaling in](#scaling-in)) |
 | warm | draining | `desired = 0` for `scale_up_after_minutes`, and warm for at least `hold_minutes` |
 | warm | provisioning | replicas stop answering (e.g. spot preemption); traffic goes to APIs until they're back |
 | draining | warm | demand returns and the replicas are ready |
@@ -161,7 +178,8 @@ Key details:
 - **Measured capacity, not benchmarks.** `capacity_tokens_per_second` should be what one replica
   sustains at your latency target on real agent traffic (prefill-heavy).
 - **Hysteresis everywhere.** Margins, minimum hold time, the scale-up delay and the cold start a new replica must pay
-  back stop flapping. A 20-minute cold start is expensive to waste.
+  back stop flapping. A 20-minute cold start is expensive to waste. Giving up one replica of several waits the same
+  way as stopping the last one: a dip in demand for a cycle or two changes nothing.
 - **Spot where it's safe.** The controller launches a preempted SkyPilot replica again (on a spot node
   pool, the Kubernetes Deployment replaces it); overflow to the API covers the gap.
 
@@ -541,15 +559,36 @@ A failed replica's machine is deleted, and vLLM's output with it, so the control
   last 40 lines. The GPU activity log has a `replica_failed` entry with the same: the console shows the reason and
   versions, and the lines under *Last 40 lines of output*. `scripts/skypilot_check.py` prints them when a start fails.
 
+### Scaling in
+
+When a warm deployment is to run fewer replicas, the highest-numbered ones go. A replica that's serving isn't torn down
+under its requests:
+
+1. The controller takes it out of the count and publishes it as `DRAINING`. Gateways pick that up within 5 seconds and
+   send it nothing new; a session that was on it moves to another replica at its next turn (its cache is rebuilt there).
+2. It keeps serving what it has. Its lease is still renewed, it's still billed, and the sweep leaves it alone.
+3. It's torn down when nothing is running or waiting on it (checked each cycle on its `/metrics`, from 30 seconds after
+   it started draining, so a request sent just before the gateways knew has arrived), or `drain_minutes` (15) after it
+   started draining, whatever is still running then. The GPU activity log says which.
+
+A replica that's wanted again while it drains just serves again: no launch, no cold start. One that isn't serving yet
+(launching, loading the model) has nothing to drain and is torn down at once. A controller that restarts reads which
+replicas were draining from the deployment's record and carries on.
+
+On Kubernetes a scale-in patches the replica count; the pod Kubernetes picks gets `termination_grace_seconds` to finish
+([Kubernetes](#kubernetes)).
+
 ### The sweep
 
-Every controller cycle, and on the first one after it starts, the controller lists every SkyPilot cluster whose name
+Every controller cycle but one where Redis had lost a deployment's record
+([Controller loop](#controller-loop-every-60-s---interval)), the controller lists every SkyPilot cluster whose name
 starts with this install's prefix (`mo-<install id>-`) and tears down each one no deployment wants now: one of a backend
 that was renamed, removed or switched off, a teardown that failed, a launch that finished after its deployment was
 stopped, or a scale cut short by a crash. Each is logged, and recorded in the GPU activity log (`sweep`, with the
 cluster, its status and where it ran; a teardown that fails is an `error`, tried again next cycle). Clusters of other
 installs and anything else on the account are never touched. It runs while a SkyPilot deployment is configured or the
-last sweep found leftovers, and once at startup either way.
+last sweep found leftovers, and once at startup either way (on the second cycle when the first had no record of a
+deployment yet). A replica that's draining after a scale-in is wanted until it's torn down.
 
 ```mermaid
 flowchart LR
@@ -960,7 +999,8 @@ answers `/v1/models`. While it starts, the console's card and the activity log s
 **Stopping what's no longer configured, and the sweep.** A deployment switched off, removed, renamed (its backend or its
 model) or moved (another namespace, KServe instead of llm-d) while it runs is stopped as soon as the controller loads
 that configuration. On top of that, every cycle while a Kubernetes deployment is configured (or the last sweep found
-leftovers), the controller lists the InferenceServices and Deployments in its GPU namespaces labelled
+leftovers), except a cycle where Redis had lost a deployment's record
+([Controller loop](#controller-loop-every-60-s---interval)), the controller lists the InferenceServices and Deployments in its GPU namespaces labelled
 `app.kubernetes.io/managed-by: meritorder` and `meritorder.dev/install: <install id>`, and deletes each one no running
 deployment owns: one removed while the controller was down, or what's left of a stop that failed. Each is logged, and
 recorded in the GPU activity log (`sweep`; a delete that fails is an `error`, tried again next cycle). The install label

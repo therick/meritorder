@@ -131,11 +131,16 @@ def desired_replicas(serve: ServeConfig, gpu_cost_per_hour: float, capacity_tps:
 
 
 def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: float,
-           force: str | None = None, drain: bool = True, why: str | None = None) -> tuple[dict, Action | None]:
+           force: str | None = None, drain: bool = True, why: str | None = None, urgent: bool = False) -> tuple[dict, Action | None]:
     """Advance one deployment's state. Returns (new record, action to take).
 
     ``force="on"`` runs ``desired`` replicas now, skipping the demand timers and any cooldown.
     ``force="off"`` stops: through draining when ``drain``, otherwise immediately.
+
+    Fewer replicas while warm wait like the stop does: the lower count must have held for ``scale_up_after_minutes``,
+    and the deployment been warm for ``hold_minutes``, so demand that dips for a cycle doesn't give up a replica that
+    would be launched again (a cold start, paid twice) a few minutes later. A pin (``force="on"``) or a fleet limit
+    (``urgent``) takes them away without waiting. More replicas are asked for at once.
     """
     rec = dict(rec or {})
     state = rec.setdefault("state", API_ONLY)
@@ -198,9 +203,19 @@ def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: flo
         elif desired >= 1:
             rec["under_since"] = None
             rec["endpoint"] = status.endpoint
-            if desired != rec.get("replicas"):
-                action = Action("scale", desired)
-                rec["replicas"] = desired
+            have = rec.get("replicas") or 0
+            if desired >= have:
+                rec["scale_in_since"] = None
+                if desired > have:
+                    action = Action("scale", desired)
+                    rec["replicas"] = desired
+            else:
+                rec["scale_in_since"] = rec.get("scale_in_since") or now
+                held = now - (rec.get("warm_at") or rec["since"]) >= serve.hold_minutes * 60
+                under = now - rec["scale_in_since"] >= serve.scale_up_after_minutes * 60
+                if force == "on" or urgent or (held and under):
+                    action = Action("scale", desired)
+                    rec.update(replicas=desired, scale_in_since=None)
         else:
             rec.setdefault("under_since", None)
             rec["under_since"] = rec["under_since"] or now
@@ -228,6 +243,7 @@ class Plan:
     force: str | None = None  # "on" | "off"
     drain: bool = True
     note: str | None = None  # why this differs from what demand alone would do
+    urgent: bool = False  # a fleet limit holds it to fewer replicas: they go without the wait a dip in demand gets
 
 
 def active_control(controls: dict, backend: str, now: float) -> dict | None:
@@ -286,7 +302,7 @@ def plan_fleet(items: list[dict], controls: dict, guards: Safeguards, gpu_spent_
         grant = max(0, min(p.desired, replicas_left, afford))
         if grant < p.desired:
             note = f"held to {grant} of {p.desired} replica(s) by the fleet limit"
-            plans[it["name"]] = Plan(grant, p.force if grant else "off", True, note) if grant else Plan(0, "off", True, note)
+            plans[it["name"]] = Plan(grant, p.force, True, note, urgent=True) if grant else Plan(0, "off", True, note)
         replicas_left -= grant
         usd_left -= grant * it["price"]
     return plans

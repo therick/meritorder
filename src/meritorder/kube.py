@@ -559,6 +559,17 @@ class KubernetesProvisioner:
 
     # ---- status
 
+    async def existing(self) -> int:
+        """How many replicas the cluster has been asked to run for this deployment, changing nothing: 0 when its resource
+        isn't there or is being deleted. For the controller, when it has no record of the deployment
+        (controller.rebuild_record). Raises when the cluster can't be asked."""
+        obj = await self.api.call("GET", self.path(self.name), missing_ok=True)
+        if obj is None or (obj.get("metadata") or {}).get("deletionTimestamp"):
+            return 0
+        spec = obj.get("spec") or {}
+        asked = (spec.get("predictor") or {}).get("minReplicas") if self.k.api == "kserve" else spec.get("replicas")
+        return max(int(asked or 1), 1)
+
     async def status(self) -> gpu.Status:
         try:
             return await self._status()

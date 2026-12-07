@@ -21,12 +21,32 @@ spec:
         checksum/config: {{ toYaml .Values.configFiles | sha256sum }}
         checksum/env: {{ toYaml .Values.secretEnv | sha256sum }}
     spec:
+      {{- /* Stopping a gateway (a rollout, a scale-in, a node drain): the pod leaves the Service's endpoints while preStop
+           sleeps, so no new request lands on it; then SIGTERM, and open streams get shutdownSeconds to finish; the ones
+           still open are cut and recorded (status 499), and the ledger rows are written, before the grace period ends
+           and the kubelet kills what's left. docs/07-deployment.md#stopping-a-gateway */}}
+      {{- $grace := int .Values.gateway.terminationGracePeriodSeconds }}
+      {{- $preStop := int .Values.gateway.preStopSeconds }}
+      {{- $shutdown := int (.Values.gateway.shutdownSeconds | default (sub (sub $grace $preStop) 25)) }}
+      {{- if lt $shutdown 1 }}
+      {{- fail "gateway.terminationGracePeriodSeconds must leave room after gateway.preStopSeconds: at least 26 seconds more, or set gateway.shutdownSeconds" }}
+      {{- end }}
+      {{- if ge (add $shutdown $preStop) $grace }}
+      {{- fail "gateway.shutdownSeconds + gateway.preStopSeconds must be below gateway.terminationGracePeriodSeconds, or streams are killed before their ledger rows are written" }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $grace }}
       {{- include "meritorder.podCommon" (dict "root" . "hook" false) | nindent 6 }}
       containers:
         - name: gateway
           image: {{ include "meritorder.image" . }}
-          {{- include "meritorder.containerCommon" . | nindent 10 }}
+          {{- include "meritorder.containerCommon" (dict "root" . "env" (dict "MERITORDER_SHUTDOWN_SECONDS" $shutdown)) | nindent 10 }}
           args: ["meritorder", "serve", "--host", "0.0.0.0", "--port", "8080"]
+          {{- if gt $preStop 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ $preStop | quote }}]
+          {{- end }}
           ports:
             - name: http
               containerPort: 8080

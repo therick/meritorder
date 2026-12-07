@@ -198,3 +198,12 @@ def no_eval_waiting(monkeypatch):
     import meritorder.evals.runner as runner
 
     monkeypatch.setattr(runner, "RETRY_FOR", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def short_ledger_drain(monkeypatch):
+    """A gateway that's shut down keeps trying to write the ledger rows that failed for LedgerQueue.DRAIN_SECONDS
+    (ledgerqueue.py); a test whose store never works shouldn't wait that long."""
+    from meritorder.ledgerqueue import LedgerQueue
+
+    monkeypatch.setattr(LedgerQueue, "DRAIN_SECONDS", 0.0)

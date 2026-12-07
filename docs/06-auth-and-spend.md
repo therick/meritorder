@@ -1021,11 +1021,31 @@ flowchart TD
   counter (a flush, a failover, eviction) doesn't start it again: the next request seeds it from the ledger. One that
   finishes while the ledger is being read for a seed is kept aside and added to it, so it isn't lost.
 - **The worker checks the counters against the ledger** every cycle (a minute): this month's for the organization, each
-  team and each person, recomputed from the ledger plus running batches' reservations, the same sum a seed uses. A
-  counter that's off by the same amount on two cycles running is corrected by that amount (a request finishing between
-  writing its counter and its ledger row makes a difference that's gone the next cycle). That covers a Redis restored
-  from an old snapshot, whose counters exist but are behind; the compose file runs Redis without persistence so that
-  doesn't happen ([07](07-deployment.md)).
+  team and each person, recomputed from the ledger plus running batches' reservations, the same sum a seed uses. That
+  covers a Redis restored from an old snapshot, whose counters exist but are behind; the compose file runs Redis
+  without persistence so that doesn't happen ([07](07-deployment.md)). How a difference is told from traffic:
+  - Each counter is read, the ledger summed, and the counter read again. Requests that finish meanwhile move both, so
+    a sum between the two readings is no difference. A sum above both means the counter is behind. A sum below both
+    means it's ahead, or a request's row is a moment behind its counter: the ledger is summed again half a second
+    later before that counts. Comparing a snapshot of every counter with sums made later, as it used to, never gave
+    the same difference twice on a busy counter, so one that was behind stayed behind.
+  - A counter that's off the same way on two cycles running is corrected by the smaller of the two differences (the
+    part both agree on; the rest is found on the next cycles), by adding it, so what requests add meanwhile is kept.
+  - One worker runs the check at a time (a lease in Redis). The lease is extended before each counter and checked
+    again before each correction, so a check that takes longer than a cycle on a large ledger isn't joined by a second
+    worker making the same correction.
+  - The organization's sum reads every row of the month, once a cycle. The hourly rollup would be cheaper, but it's
+    recomputed for the last three hours only, so after a worker outage it can be short, and the counter would be
+    corrected down to it. The check doesn't read the month's GPU time any more (two more scans it never used).
+- **A ledger row that can't be written is kept and written again.** A request's cost goes into the counters, then its
+  row into the ledger. If that write fails (Postgres restarting, a failover), the gateway keeps the row in memory and
+  tries again after 1 second, then 2, up to every 30, until it's written; a gateway that's shut down tries for 10 more
+  seconds. A row is written once however often it's tried (the ledger's key is the request's time and id). While rows
+  wait, the counters are ahead of the ledger by real requests, so the gateway says so in Redis and the worker corrects
+  no counter downwards meanwhile. At most 10,000 rows wait; beyond that, and for a row Postgres refuses for what's
+  in it, the row is dropped and logged with its cost. `meritorder_ledger_rows_retried_total` and
+  `meritorder_ledger_rows_dropped_total{reason}` (full, refused, shutdown) count them: alert on the second. A gateway
+  that's killed with rows waiting loses them; the worker then brings the counters down to the ledger.
 - **A batch** is checked once, against its estimated cost at batch prices, and refused if that doesn't fit what's left of
   any budget it counts against. The estimate is reserved in the same counters (so live requests see it) until the worker
   settles each result at what it cost. A request sent to a GPU reserves its fallback provider's estimate, since it may end

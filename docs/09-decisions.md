@@ -2711,3 +2711,27 @@ moderation backend (a stored config that stops loading takes the gateway down at
 batches and the media endpoints here (documented as not covered; they need their own place for the check).
 
 **Revisit if:** teams need moderation on batches or image prompts, or a moderation provider inside their data policy.
+
+## 95. A GPU deployment's record is kept in Postgres; Redis has the published copy
+
+**Why:** the only record that a deployment was running (how many replicas, when it was last billed, a cooldown) was
+`deploy:<backend>` in Redis, and Redis runs without persistence so that spend counters can't come back stale. After a
+Redis restart every running deployment read as off: the Kubernetes sweep deleted live InferenceServices with no drain,
+SkyPilot leases stopped being renewed and GPU time stopped being billed, and a restarted controller tore everything
+down.
+
+**How:** the controller writes each record to Postgres (a setting per deployment) and then to Redis, every cycle. It
+reads Redis first, and Postgres when Redis has no record, can't be read, or has an older one (a snapshot). With no
+record in either it asks the provisioner what exists and tracks that again, rather than taking "no record" for "nothing
+runs"; when the provisioner can't say, it leaves the deployment alone. No sweep runs on a cycle where Redis had lost a
+record. Gateways still read Redis only: one round trip, and a minute without GPU routing after a restart costs API
+prices, nothing else.
+
+**Not chosen:** turning Redis persistence on (the spend counters would come back behind the ledger, which is what
+persistence was turned off for; and a snapshot's deployment record can be older than what runs); gateways reading the
+record from Postgres (a query per refresh per gateway, for something the controller can publish again within a cycle);
+rebuilding from the provisioner alone every time (it knows what exists, not when it was last billed, what was being
+drained, or that a cooldown is running).
+
+**Revisit if:** the controller needs to act more often than once a minute, when a write to Postgres per deployment per
+cycle would start to matter.
