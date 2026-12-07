@@ -128,7 +128,8 @@ def openai_completion(chunks: list[dict]) -> dict:
             out["usage"] = c["usage"]
         for ch in c.get("choices") or []:
             i = int(ch.get("index", 0))
-            slot = choices.setdefault(i, {"index": i, "message": {"role": "assistant", "content": None}, "finish_reason": None, "_calls": {}})
+            slot = choices.setdefault(i, {"index": i, "message": {"role": "assistant", "content": None}, "finish_reason": None,
+                                          "_calls": {}, "_at": {}})
             msg = slot["message"]
             delta = ch.get("delta") or {}
             for k in ("content", "reasoning_content", "reasoning", "refusal"):
@@ -138,7 +139,12 @@ def openai_completion(chunks: list[dict]) -> dict:
                 msg.setdefault("reasoning_details", []).extend(delta["reasoning_details"])
             for tc in delta.get("tool_calls") or []:
                 j = int(tc.get("index", len(slot["_calls"])))
-                call = slot["_calls"].setdefault(j, {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+                key = slot["_at"].get(j, (j, 0))
+                if tc.get("id") and (slot["_calls"].get(key) or {}).get("id") not in (None, tc["id"]):
+                    # Some providers send parallel calls all on index 0, each with its own id: another id is another call.
+                    key = (j, key[1] + 1)
+                slot["_at"][j] = key
+                call = slot["_calls"].setdefault(key, {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
                 if tc.get("id"):
                     call["id"] = tc["id"]
                 if tc.get("extra_content"):  # Gemini's thought signature, which must go back with the call
@@ -153,6 +159,7 @@ def openai_completion(chunks: list[dict]) -> dict:
     for i in sorted(choices):
         slot = choices[i]
         calls = slot.pop("_calls")
+        slot.pop("_at")
         if slot["message"].get("reasoning_details"):
             slot["message"]["reasoning_details"] = _merge_details(slot["message"]["reasoning_details"])
         if calls:

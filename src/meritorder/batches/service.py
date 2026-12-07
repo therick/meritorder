@@ -35,6 +35,7 @@ from datetime import UTC, datetime, timedelta
 from ..auth import Principal
 from ..backends import BackendError
 from ..formats.responses import ResponsesError, chat_to_responses, responses_to_chat
+from ..formats.responses_tools import without_internal
 from ..formats.translate import anthropic_to_openai_response, openai_to_anthropic_response
 from ..proxy import api_batch_price, kind_for_status, parse_tags
 from ..router import Candidate, Decision, RoutingError
@@ -236,7 +237,7 @@ def parse_openai_file(data: bytes, endpoint: str) -> list[Line]:
             raise BatchError(400, f"line {n}: method must be POST")
         if (d.get("url") or endpoint) != endpoint:
             raise BatchError(400, f"line {n} calls {d.get('url')}, but the batch's endpoint is {endpoint}: every line must call it")
-        body = dict(d["body"])
+        body = dict(without_internal(d["body"]))  # the gateway's own keys are never a client's to set
         if body.get("stream"):
             raise BatchError(400, f"line {n}: streaming isn't available in a batch (remove stream)")
         if kind == "responses":
@@ -267,7 +268,7 @@ def parse_anthropic(requests) -> list[Line]:
         if cid in seen:
             raise BatchError(400, f"requests.{n}.custom_id: {cid!r} is used twice; each request's must be unique")
         seen.add(cid)
-        p = dict(r["params"])
+        p = dict(without_internal(r["params"]))
         if p.get("stream"):
             raise BatchError(400, f"requests.{n}.params.stream: streaming isn't available in a batch")
         if not isinstance(p.get("messages"), list):

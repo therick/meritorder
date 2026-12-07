@@ -528,7 +528,10 @@ follow the `default` team's settings. A background response sent with `store: fa
 
 **Who can read it.** A response or conversation belongs to the person and team whose key made it. Nobody else
 can read, list or chain from it (404), admins included, unless the team lists their role in `readers`: admins
-then from any team, the other roles on the same team. Only the owner deletes. Someone moved to another team leaves
+then from any team, the other roles on the same team. A reader's chained turn is a new response of their own; the
+one it chains from isn't changed. Only the owner changes a conversation: adding items, running a turn in it
+(`conversation: <id>` on `/v1/responses`, which adds the turn's input and answer), deleting. To a reader those are
+404. Only the owner deletes. Someone moved to another team leaves
 their stored responses with the old team. Disabling someone on the People page, or deactivating or deleting them
 through SCIM, deletes everything they stored, and the providers' copies.
 
@@ -648,10 +651,19 @@ chatbots, RAG, evals, and repeated pipeline calls.
 - **Opt-in:** per team (`response_cache: {enabled: true, ttl_seconds: 3600}`) or per request with
   `X-MeritOrder-Cache: on`. `off` always bypasses it.
 - **Scoped:** cache keys include the team (or the user, with `scope: user`), so answers never cross
-  that boundary.
+  that boundary. The team and user are hashed as separate values, so no name can be read as another scope.
+- **The key** is the API, the scope, the request body (without `stream`, `stream_options`, `metadata` and `user`),
+  and the headers that change where a request goes: `X-Route-Floor`, `X-Route-Hint`, `X-MeritOrder-Priority`,
+  `X-MeritOrder-Backend`, `X-MeritOrder-Zero-Retention` and `X-MeritOrder-Allowed-Providers`. So an `auto` request
+  sent with a higher floor isn't answered with what a lower one got.
+- **Only whole answers are kept:** a reply the model finished itself (`stop`, `tool_calls`; `end_turn`,
+  `stop_sequence`, `tool_use`). One cut off by `max_tokens`, stopped by a content filter or refused isn't kept, nor
+  one in which the gateway blocked a tool call ([screening](06-auth-and-spend.md)).
 - **One of the two exceptions to "no stored content"** (the other is the Responses API's stored mode,
   [above](#stateful-apis)): entries hold the response in Redis until the TTL expires. See
   [decision 13](09-decisions.md#13-opt-in-response-cache-may-store-responses).
 - Hits cost $0 and are recorded with the original cost as `savings_response_cache`. Streaming
   requests can be served from the cache (replayed as a stream); only non-streaming responses are
-  written to it. `/v1/responses` requests don't use it.
+  written to it. A replayed Messages reply has every block it was stored with, in order: thinking with its
+  signature, redacted thinking and server-tool blocks included, so it can be sent back in the next turn.
+  `/v1/responses` requests don't use it.

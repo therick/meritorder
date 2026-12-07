@@ -33,6 +33,7 @@ sequenceDiagram
     G->>B: Forward
     Note over G,B: On 5xx, 408, 429, a timeout, or 401/402/403/404: next backend.<br/>On a refusal or "prompt too long" (auto): next model (with a bigger window).
     B-->>G: Response starts
+    Note over G,B: A stream is read up to its first content before the client gets it:<br/>a failure before then still goes to the next backend. After 10 s without content<br/>the client gets what came, then keepalives (below).
     G->>R: Update the conversation's routing state before replying, so the next turn sees it:<br/>model, backend, warm-until, prefix hash
     B-->>G: Stream tokens + usage (cached vs uncached tokens)
     G-->>H: Stream tokens (in the harness's API format)
@@ -41,6 +42,38 @@ sequenceDiagram
     G-)P: Ledger row: actual cost, baseline cost, savings by cause
     G-)R: Spend counters, live feed event
 ```
+
+## While a stream hasn't started
+
+The gateway holds a stream back until its first content (text, reasoning or a tool call), so that a failure before
+then (an error after the `200`, a stream that ends with nothing in it) goes to the next backend and the client never
+sees it. A model that reasons before it writes sends no content for a while, sometimes more than a minute, and a
+client or a load balancer that sees no bytes for that long (60 seconds is a common idle timeout) closes the
+connection. So the wait is limited:
+
+- **`routing.stream_commit_seconds`** (10): this long after the backend answered `200` with no content yet, the
+  gateway commits to the stream. The client gets the response headers and whatever the backend sent so far (the role
+  chunk, `message_start`), and a keepalive. From then on a failure can't go to another backend: the client has the
+  start of this reply. It's reported in the stream, as an error in the client's API format, and the ledger records
+  it. `null` waits for content however long it takes, as before.
+- **`routing.stream_keepalive_seconds`** (15): whenever the backend sends nothing for this long, before the first
+  content or between two events later on, the client gets a keepalive: an SSE comment (`: keepalive`), which no
+  client reads as an event, or `ping` on `/v1/messages` once the message has started, as Anthropic's own API sends.
+  `null` sends none.
+
+A backend that answers `200` and then sends nothing at all is still given up on after its
+`first_byte_timeout_seconds` (120): before the commit by going to the next backend, after it with an error in the
+stream. A refusal that comes after the commit is passed on, not retried on another model. Time to first token on the
+ledger and for routing by speed is counted to the first content, not to the commit.
+[Decision 91](09-decisions.md#91-a-stream-is-committed-to-after-a-short-wait-for-content).
+
+**A stream that stops without ending.** Every API ends a reply with an event of its own: a `finish_reason` or
+`[DONE]`, `message_delta` with a stop reason or `message_stop`, `response.completed`, Gemini's `finishReason`. A
+stream that stops without it was cut off (the provider or a connection in between dropped it), and what came isn't
+the whole reply. Before any content that's a failure like any other, and the next backend is tried. After content,
+the client gets what came and then an error in its API's format, never a made-up stop reason; the ledger records
+status 502 with the cost estimated ([08](08-reporting.md#estimated-rows)); a stored response is kept as `failed`. A
+non-streaming request the gateway reads as a stream (a long reply) fails with 502 and can go to the next backend.
 
 ## Hot-path budget
 
@@ -226,7 +259,17 @@ Replies:
 | An error in the stream | The error chunk, then `[DONE]`: no finish chunk after it | The `error` event ends the stream: no `message_delta` or `message_stop` after it | `error`, then `response.failed` with the error; no `response.completed` |
 
 Either way the ledger records the failure (status 400 or more), and a stream that broke off is costed as in
-[08](08-reporting.md#estimated-rows).
+[08](08-reporting.md#estimated-rows). A stream that stops without its end is handled the same way
+([above](#while-a-stream-hasnt-started)).
+
+**Parallel tool calls on one index.** Chat Completions numbers the tool calls of a reply (`index`), and a call's
+later chunks carry only that number. Some providers send every parallel call on index 0, each whole and with its own
+`id`. A chunk with a different `id` on an index that already has a call starts another call, in every conversion
+(to Messages, to the Responses API, and when a stream is put together as one reply).
+
+**The gateway's own body keys.** Keys starting `_meritorder_` in a request body are the gateway's (how it carries a
+Responses turn's tools and a provider-side chain between its own steps). They are removed from every body a client
+sends: HTTP, WebSocket and batch lines.
 
 **Claude across platforms.** Failover can move a session between Anthropic's API, Bedrock and Vertex AI, which all take
 the same Messages API. The gateway sends thinking blocks back as they came, signatures included, wherever the turn

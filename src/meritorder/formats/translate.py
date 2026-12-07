@@ -176,6 +176,9 @@ class UsageTracker:
         self.usage = Usage()
         self.written: list[str] = []
         self.output_reported = False  # the provider has said how much it wrote (Claude's message_delta, a usage chunk)
+        # The reply was ended by the provider (a stop or finish reason, message_stop, [DONE]). A stream that stops
+        # without it was cut off: what came isn't the whole reply.
+        self.ended = False
 
     @property
     def streamed(self) -> str:
@@ -184,12 +187,16 @@ class UsageTracker:
     def feed(self, ev: SSEEvent) -> None:
         d = ev.json()
         if not d:
+            self.ended = self.ended or (self.fmt != "anthropic" and ev.data.strip() == "[DONE]")
             return
         if self.fmt == "anthropic":
             t = d.get("type")
             if t == "message_start":
                 self.usage.merge(usage_from_anthropic((d.get("message") or {}).get("usage")))
+            elif t == "message_stop":
+                self.ended = True
             elif t == "message_delta":
+                self.ended = self.ended or bool((d.get("delta") or {}).get("stop_reason"))
                 self.usage.merge(usage_from_anthropic(d.get("usage")))
                 self.output_reported = self.output_reported or bool(d.get("usage"))
             elif t == "content_block_delta":
@@ -205,6 +212,7 @@ class UsageTracker:
             self.output_reported = self.output_reported or bool(isinstance(d["usage"], dict) and d["usage"].get("completion_tokens"))
         for ch in d.get("choices") or []:
             delta = (ch.get("delta") or {}) if isinstance(ch, dict) else {}
+            self.ended = self.ended or bool(isinstance(ch, dict) and ch.get("finish_reason"))
             self.written += [delta[k] for k in ("content", "reasoning_content", "reasoning", "refusal") if isinstance(delta.get(k), str)]
             for tc in delta.get("tool_calls") or []:
                 fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
@@ -750,6 +758,7 @@ class OpenAIToAnthropicStream:
         self.block_kind: str | None = None
         self.next_index = 0
         self.tool_blocks: dict[int, int] = {}
+        self.tool_ids: dict[int, str | None] = {}  # Chat Completions tool index -> the id of the call now on it
         self.stop: str | None = None  # the Chat Completions finish_reason
         self.refused = False
         self.usage = Usage()
@@ -821,10 +830,12 @@ class OpenAIToAnthropicStream:
             for tc in delta.get("tool_calls") or []:
                 oi = tc.get("index", 0)
                 fn = tc.get("function") or {}
-                if oi not in self.tool_blocks:
+                # Some providers send parallel calls all on index 0, each with its own id: another id is another call.
+                if oi not in self.tool_blocks or (tc.get("id") and self.tool_ids.get(oi) and tc["id"] != self.tool_ids[oi]):
                     opened, idx = self._open("tool", {"type": "tool_use", "id": tc.get("id") or _id("toolu"), "name": fn.get("name", ""), "input": {}})
                     out += opened
                     self.tool_blocks[oi] = idx
+                    self.tool_ids[oi] = tc.get("id")
                 if fn.get("arguments"):
                     out.append(
                         event(

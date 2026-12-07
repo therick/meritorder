@@ -463,8 +463,11 @@ async def to_chat_stream(events, model: str):
     async for ev in events:
         for out in conv.feed(ev):
             yield out
-    for out in conv.finish_events():
-        yield out
+    # Gemini ends a reply with a finishReason (or a blocked prompt), not an event of its own. A stream that stops
+    # without one was cut off: no end is made up for it, so the gateway sees a reply that didn't finish.
+    if conv.finish is not None:
+        for out in conv.finish_events():
+            yield out
 
 
 def retry_delay(body: dict | None) -> float | None:

@@ -35,6 +35,7 @@ from typing import Any
 from .translate import tool_media
 
 TOOLS_KEY = "_meritorder_responses_tools"  # in a Chat Completions body made from a Responses request; never sent upstream
+INTERNAL_PREFIX = "_meritorder_"  # every key the gateway puts in a request body for itself (TOOLS_KEY, PROVIDER_CHAIN)
 DEFAULT_NAMESPACE = "functions"  # Codex's namespace for top-level tools: its calls are named as they are
 INPUT = "input"  # a custom tool's one argument
 LOCAL_SHELL = "local_shell"
@@ -57,6 +58,15 @@ _LOCAL_SHELL_SCHEMA = {
     "additionalProperties": False,
 }
 _LOCAL_SHELL_DESCRIPTION = "Runs a command on the user's machine and returns its output."
+
+
+def without_internal(body: Any) -> Any:
+    """A client's request body without the keys only the gateway may set (``_meritorder_*``): a client that sent one would
+    otherwise be taken at its word (a provider-side ``previous_response_id``, a tool registry). Every entry point that
+    reads a client's body calls this before anything else reads it."""
+    if isinstance(body, dict) and any(isinstance(k, str) and k.startswith(INTERNAL_PREFIX) for k in body):
+        return {k: v for k, v in body.items() if not (isinstance(k, str) and k.startswith(INTERNAL_PREFIX))}
+    return body
 
 
 def dumps(value: Any) -> str:

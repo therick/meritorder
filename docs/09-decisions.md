@@ -2627,3 +2627,30 @@ prompts are chosen by the person, not offered to the model).
 
 **Revisit if:** agents start putting prompt or resource descriptions in front of the model without the person choosing
 them, or the server's own requests (sampling, elicitation) become a way in worth filtering.
+
+## 91. A stream is committed to after a short wait for content
+
+**Why:** the gateway held every stream back until its first content, so a failure before then could go to another
+backend unseen. Nothing reached the client meanwhile, not even the status line. A model that reasons for 90 seconds
+before it writes therefore looked like a dead connection, and load balancers and clients with a 60-second idle timeout
+closed it: the request failed, was paid for, and was often sent again.
+
+**How:** the wait for content is limited to `routing.stream_commit_seconds` (10) from the backend's `200`. Past it the
+gateway commits: the response headers and what the backend sent so far go to the client, then a keepalive every
+`routing.stream_keepalive_seconds` (15) of silence (an SSE comment, or Anthropic's `ping` once a message has started).
+Before the commit nothing changes: an error, a stream that never starts or one that ends empty goes to the next
+backend. After it, a failure is reported in the stream and recorded, like one after content started, and a refusal
+isn't retried on another model.
+
+**The trade-off:** a backend that fails more than 10 seconds into a silent stream is no longer failed over from. Most
+failures before content come at once (an overload or an error chunk in the first events), and a stream already silent
+for 10 seconds is nearly always a model thinking. The other way round the cost was certain: every long-reasoning
+request through a proxy with an idle timeout was lost.
+
+**Not chosen:** sending the headers as soon as the backend answers (no failover at all after a `200`, which is where
+Anthropic's and OpenRouter's overloads arrive); keepalives without committing (the status line and headers go out
+with the first byte, so a later failover would have to be an error anyway); committing only once the backend has
+sent some event (a backend that sends nothing while it reasons is the case that needs it most).
+
+**Revisit if:** providers report overload late in silent streams often enough to matter (the ledger's failed rows with
+no time to first token and a latency over 10 s would show it), or clients need a different keepalive.
