@@ -8,7 +8,9 @@ multipart upload (``image[]``, ``mask``), which the gateway sends on as JSON wit
   ``aspect_ratio``, ``resolution`` and ``seed`` beside, and the cost in ``usage.cost``). OpenRouter makes an edit as a
   generation with ``input_references``;
 * Gemini's (its image models, "Nano Banana", on the Gemini API or Vertex AI): ``generateContent`` with an image reply,
-  ``size`` as its aspect ratio and image size (1K, 2K, 4K), one request per image.
+  ``size`` as its aspect ratio and image size (1K, 2K, 4K), one request per image. When some of a request's images
+  are declined or fail, the ones made are returned and charged, with the count in the reply's headers; when none is
+  made, the answer is a 400 (and what the provider charged for trying is on the ledger).
 
 Priced by the cost the provider reports (OpenRouter), else by token (GPT Image and Gemini: text and images in, the image
 out), else per image. Before sending, the most a request can cost is worked out from ``n``, the size and the quality,
@@ -28,7 +30,8 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
-from .media import Job, MediaError, Outcome
+from .backends import BackendError
+from .media import Job, MediaError, Outcome, Spent, reserved_fields, with_options
 
 GENERATION_FIELDS = {"model", "prompt", "n", "size", "quality", "background", "output_format", "output_compression", "moderation",
                      "style", "user", "safety_identifier", "complexity", "svg", "frame_count", "frame_duration_ms", "response_format",
@@ -50,6 +53,8 @@ GEMINI_THOUGHT_TOKENS = 4000  # the most a Gemini image model thinks before an i
 GEMINI_RATIOS = ("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9")
 GEMINI_REFUSES = ("background", "output_compression", "moderation", "style", "complexity", "svg", "frame_count", "frame_duration_ms",
                   "partial_images", "input_fidelity", "markup", "resolution", "seed")
+# What provider_options can't set (decision 88): the standard fields, and what providers call them.
+RESERVED = reserved_fields(EDIT_FIELDS, input_references="images", contents="prompt", messages="prompt")
 
 
 def dialect(backend) -> str:
@@ -201,6 +206,9 @@ def gemini_request(body: dict, edit: bool) -> dict:
         raise MediaError(400, "'quality' isn't something this model's provider (Google) takes: ask for a larger 'size' for more detail")
     if body.get("output_format") not in (None, "png"):
         raise MediaError(400, "this model's provider (Google) makes PNG images")
+    if body.get("response_format") not in (None, "b64_json"):
+        raise MediaError(400, f"response_format={body['response_format']} isn't something this model's provider (Google) takes: "
+                              "it answers the image itself (b64_json), never a URL")
     if body.get("mask") is not None:
         raise MediaError(400, "a mask isn't something this model's provider (Google) takes: say what to change in the prompt")
     parts: list[dict] = [{"text": body["prompt"]}]
@@ -223,6 +231,13 @@ def gemini_images(resp: dict) -> list[dict]:
             if isinstance(blob, dict) and blob.get("data") and str(blob.get("mimeType") or blob.get("mime_type") or "").startswith("image/"):
                 out.append({"b64_json": blob["data"]})
     return out
+
+
+def gemini_decline(resp: dict) -> str:
+    """Why a generateContent reply has no image, in the provider's own words: a finish or block reason (IMAGE_SAFETY)."""
+    reasons = [str(c.get("finishReason")) for c in resp.get("candidates") or [] if isinstance(c, dict) and c.get("finishReason")]
+    block = (resp.get("promptFeedback") or {}).get("blockReason")
+    return ", ".join(dict.fromkeys([*reasons, *([str(block)] if block else [])]))[:200]
 
 
 def _modality_tokens(details: list | None, modality: str) -> int:
@@ -294,31 +309,44 @@ def job_for(gw, body: dict, team, edit: bool) -> Job:
     check(body, edit)
     from .media import take_provider_options
 
-    extra = take_provider_options(body)
+    extra = take_provider_options(body, RESERVED)
     tags: dict = {"provider_options": "1"} if extra else {}
     if team.screening.secrets != "off":  # a key in the prompt isn't sent on either
-        redacted, tags = gw.redact_secrets({"input": body["prompt"]}, team)
-        body["prompt"] = redacted["input"]
+        redacted, found = gw.redact_secrets({"input": body["prompt"]}, team)
+        body["prompt"], tags = redacted["input"], {**tags, **found}
     requested = str(body.get("model") or "image")
     n = int(body.get("n") or 1)
 
     async def send(backend, route):
         d = dialect(backend)
         if d == "gemini":
-            req = {**gemini_request(body, edit), **extra}
-            answers = await asyncio.gather(*[backend.generate(route.model, req) for _ in range(n)])
+            req = with_options(extra, gemini_request(body, edit))
+            # One request an image. Each that answers is charged by the provider whatever the others do, so one failing
+            # doesn't discard the rest: only when none answers is it the backend's failure.
+            answers = await asyncio.gather(*[backend.generate(route.model, req) for _ in range(n)], return_exceptions=True)
+            for a in answers:
+                if isinstance(a, BaseException) and not isinstance(a, BackendError):
+                    raise a
+            if all(isinstance(a, BackendError) for a in answers):
+                raise answers[0]
             return answers
         path, req = openai_request(body, route.model, edit, d)
-        return await backend.post_media(path, {**req, **extra})
+        return await backend.post_media(path, with_options(extra, req))
 
     def settle(backend, route, answer) -> Outcome:
         price = route.cost_price()
+        short: dict[str, str] = {}
         if dialect(backend) == "gemini":
             data, tin, tout, cost = [], 0, 0, 0.0
+            declined, failed, why = 0, 0, ""
             for a in answer:
+                if isinstance(a, BackendError):  # this image's request failed; the others' answers stand
+                    failed += 1
+                    continue
                 got = gemini_images(a.body or {})
-                if not got:
-                    raise MediaError(502, "the reply had no image (the provider may have declined the prompt)")
+                if not got:  # answered without an image: declined (its thinking is still charged, below)
+                    declined += 1
+                    why = why or gemini_decline(a.body or {})
                 data += got
                 meta = (a.body or {}).get("usageMetadata") or {}
                 thoughts = int(meta.get("thoughtsTokenCount") or 0)  # billed as output text
@@ -328,8 +356,16 @@ def job_for(gw, body: dict, team, edit: bool) -> Job:
                          "output_tokens_details": {"text_tokens": _modality_tokens(meta.get("candidatesTokensDetails"), "TEXT") + thoughts}}
                 c, i, o = cost_of(price, usage, len(got))
                 cost, tin, tout = cost + c, tin + i, tout + o
+            if not data:  # nothing to return: the caller's to change (the prompt), not the backend's failure
+                if not declined:  # every answer that came was an error, and none was left to return
+                    raise next(a for a in answer if isinstance(a, BackendError))
+                raise Spent(400, (f"the provider declined to make the image under its content policy ({why})" if why else
+                                  "the provider answered without an image: it may have declined the prompt under its content policy")
+                            + ". Change the prompt and send it again", cost, tin, tout)
             reply = {"created": int(time.time()), "data": data, "output_format": "png",
                      "usage": {"input_tokens": tin, "output_tokens": tout, "total_tokens": tin + tout}}
+            if declined or failed:  # fewer images than asked for: said in the headers, and not kept in the cache
+                short = {"x-meritorder-images-declined": str(declined), "x-meritorder-images-failed": str(failed)}
         else:
             reply = answer.body if isinstance(answer.body, dict) else None
             if reply is None or not isinstance(reply.get("data"), list):
@@ -337,7 +373,7 @@ def job_for(gw, body: dict, team, edit: bool) -> Job:
             cost, tin, tout = cost_of(price, reply.get("usage"), len(reply["data"]))
         units = len(reply["data"])
         return Outcome(reply=JSONResponse(reply), cost=cost, units=units, input_tokens=tin, output_tokens=tout, cacheable=reply,
-                       headers={"x-meritorder-images": str(units)})
+                       keep=not short, headers={"x-meritorder-images": str(units), **short})
 
     def worst(route) -> float:
         b = gw.backends.get(route.backend)

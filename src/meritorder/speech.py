@@ -14,7 +14,9 @@ Realtime API), so none of them ships. A voice named as OpenAI's (alloy, coral, .
 voice on Mistral and Gemini, so a client that always sends one still works; any other voice goes to the provider as it is.
 
 Priced per character of the text (Voxtral), per token (Gemini: the text in, the audio out), or per second of audio made.
-The text's length is known before sending, so the per-request limit applies to the most it can cost.
+The text's length is known before sending, so the per-request limit applies to the most it can cost. A model priced by
+token on a provider that reports no tokens (an OpenAI-shaped server answers the audio alone) is charged an estimate,
+from the audio's length and the text's, and its ledger row is tagged ``usage: estimated``.
 """
 
 from __future__ import annotations
@@ -22,24 +24,38 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import re
 import struct
 
 from fastapi.responses import Response
 
-from .media import Job, MediaError, Outcome
+from .media import ESTIMATED, Job, MediaError, Outcome, reserved_fields, with_options
 
 FIELDS = {"model", "input", "voice", "instructions", "response_format", "speed", "stream_format", "provider_options"}
 FORMATS = ("mp3", "opus", "aac", "flac", "wav", "pcm")
 MEDIA_TYPES = {"mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac", "flac": "audio/flac", "wav": "audio/wav", "pcm": "audio/pcm"}
 MISTRAL_FORMATS = ("mp3", "opus", "flac", "wav", "pcm")
 OPENAI_VOICES = {"alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer", "verse", "marin", "cedar"}
-MAX_CHARACTERS = 20_000  # the most text one request may speak (OpenAI's own limit is 4,096)
-# For the worst case of a model priced by token or by the second: speech is about 15 characters a second; Gemini's audio
-# is 25 tokens a second. Bounds, not estimates: 3 audio tokens and a tenth of a second per character, and a token per
-# 3 characters of text in.
-AUDIO_TOKENS_PER_CHAR = 3
+MAX_CHARACTERS = 20_000  # the most text one request may carry, `input` and `instructions` together (OpenAI's own limit is 4,096)
+# For the worst case of a model priced by token or by the second: prose is about 15 characters a second, but a digit or a
+# symbol is a word or several when spoken ("7", "%", "$3,000,000"), and a character of Chinese or Japanese a syllable.
+# Bounds, not estimates: a tenth of a second for a letter of the Latin alphabet, a space or plain punctuation, six
+# tenths for anything else; 30 audio tokens a second (Gemini's audio is 25); a token per 3 characters of text in.
 SECONDS_PER_CHAR = 0.1
+SECONDS_PER_OTHER_CHAR = 0.6
+AUDIO_TOKENS_PER_SECOND_BOUND = 30
+AUDIO_TOKENS_PER_SECOND = 25  # for the estimate, where a provider priced by token reports none
+CHARS_PER_TOKEN = 3
+_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ \t\n\r.,;:!?'\"-()")
+# What provider_options can't set (decision 88): the standard fields, and what providers call them.
+RESERVED = reserved_fields(FIELDS, voice_id="voice", contents="input", stream="", n="")
+
+
+def seconds_bound(text: str) -> float:
+    """The longest the text can take to say at normal speed, for the most a request can cost."""
+    plain = sum(1 for c in text if c in _PLAIN or ("À" <= c <= "ɏ" and c.isalpha()))  # accented Latin letters too
+    return plain * SECONDS_PER_CHAR + (len(text) - plain) * SECONDS_PER_OTHER_CHAR
 
 
 def dialect(backend) -> str:
@@ -64,6 +80,12 @@ def check(body: dict) -> None:
         raise MediaError(400, "'input' is required: the text to speak")
     if len(text) > MAX_CHARACTERS:
         raise MediaError(400, f"'input' is {len(text):,} characters; the most is {MAX_CHARACTERS:,}")
+    for f in ("voice", "instructions"):
+        if body.get(f) is not None and not isinstance(body[f], str) and not (f == "voice" and isinstance(body[f], dict)):
+            raise MediaError(400, f"'{f}' must be a string")
+    if len(text) + len(body.get("instructions") or "") > MAX_CHARACTERS:  # it's sent and paid for like the text
+        raise MediaError(400, f"'input' and 'instructions' are {len(text) + len(body['instructions']):,} characters together; "
+                              f"the most is {MAX_CHARACTERS:,}")
     if body.get("response_format") not in (None, *FORMATS):
         raise MediaError(400, f"'response_format' must be one of {', '.join(FORMATS)}")
     if body.get("stream_format") not in (None, "audio"):
@@ -71,9 +93,6 @@ def check(body: dict) -> None:
     speed = body.get("speed")
     if speed is not None and (not isinstance(speed, (int, float)) or not 0.25 <= speed <= 4):
         raise MediaError(400, "'speed' must be a number from 0.25 to 4")
-    for f in ("voice", "instructions"):
-        if body.get(f) is not None and not isinstance(body[f], str) and not (f == "voice" and isinstance(body[f], dict)):
-            raise MediaError(400, f"'{f}' must be a string")
 
 
 def voice_name(body: dict) -> str | None:
@@ -157,23 +176,30 @@ async def build(gw, request, headers: dict, team) -> Job:
     check(body)
     from .media import take_provider_options
 
-    extra = take_provider_options(body)
+    extra = take_provider_options(body, RESERVED)
     tags: dict = {"provider_options": "1"} if extra else {}
     if team.screening.secrets != "off":  # a key in the text isn't spoken aloud to a provider either
-        redacted, tags = gw.redact_secrets({"input": body["input"]}, team)
-        body["input"] = redacted["input"]
+        redacted, found = gw.redact_secrets({"input": body["input"]}, team)
+        body["input"], tags = redacted["input"], {**tags, **found}
     chars = len(body["input"])
-    speed = float(body.get("speed") or 1)
     requested = str(body.get("model") or "speech")
+
+    def bounds() -> tuple[float, float, int]:
+        """(the longest the audio can be, the same with the instructions said too, the characters of text in), read
+        when they're needed: the model's defaults (a speed, instructions) are in the request by then. A model priced by
+        token takes the instructions as text in, and Gemini's are part of what it's given to say."""
+        speed = float(body.get("speed") or 1)
+        instructions = body.get("instructions") or ""
+        return seconds_bound(body["input"]) / speed, seconds_bound(body["input"] + instructions) / speed, chars + len(instructions)
 
     async def send(backend, route):
         d = dialect(backend)
         if d == "mistral":
-            return await backend.post_media("audio/speech", {**mistral_request(body, route.model), **extra})
+            return await backend.post_media("audio/speech", with_options(extra, mistral_request(body, route.model)))
         if d == "gemini":
-            return await backend.generate(route.model, {**gemini_request(body), **extra})
-        return await backend.post_media("audio/speech", {**{k: v for k, v in body.items() if k not in ("model", "_default_voice")},
-                                                         "model": route.model, **extra})
+            return await backend.generate(route.model, with_options(extra, gemini_request(body)))
+        return await backend.post_media("audio/speech", with_options(extra, {
+            **{k: v for k, v in body.items() if k not in ("model", "_default_voice")}, "model": route.model}))
 
     def settle(backend, route, answer) -> Outcome:
         d = dialect(backend)
@@ -195,26 +221,44 @@ async def build(gw, request, headers: dict, team) -> Job:
             if answer.raw is None:
                 raise MediaError(502, "the reply wasn't audio")
             audio = answer.raw
+        audio_price = price.audio_output if price.audio_output is not None else price.output
+        said, said_with_instructions, prompt_chars = bounds()
+        estimated = False
         if price.per_character is not None:
             cost = chars * price.per_character
         elif tokens_in or tokens_out:
-            cost = (tokens_in * price.input + tokens_out * (price.audio_output if price.audio_output is not None else price.output)) / 1e6
+            cost = (tokens_in * price.input + tokens_out * audio_price) / 1e6
         elif price.per_second is not None:
-            cost = (seconds_of(audio, fmt, rate) or chars * SECONDS_PER_CHAR / speed) * price.per_second
+            cost = (seconds_of(audio, fmt, rate) or said) * price.per_second
+        elif price.input or audio_price:
+            # Priced by token, and the provider reported none (an OpenAI-shaped server answers the audio alone): never
+            # free. The audio out from its length (the worst case's when it can't be read), the text in from its own.
+            seconds = seconds_of(audio, fmt, rate)
+            tokens_out = math.ceil(seconds * AUDIO_TOKENS_PER_SECOND if seconds else said_with_instructions * AUDIO_TOKENS_PER_SECOND_BOUND)
+            tokens_in = math.ceil(prompt_chars / CHARS_PER_TOKEN)
+            cost = (tokens_in * price.input + tokens_out * audio_price) / 1e6
+            estimated = True
         else:
             cost = 0.0
         media_type = MEDIA_TYPES[fmt] if d != "openai" else answer.headers.get("content-type") or MEDIA_TYPES[fmt]
         cached = {"type": media_type, "audio": base64.b64encode(audio).decode()}
-        return Outcome(reply=replay(cached), cost=cost, units=chars, input_tokens=tokens_in, output_tokens=tokens_out, cacheable=cached)
+        return Outcome(reply=replay(cached), cost=cost, units=chars, input_tokens=tokens_in, output_tokens=tokens_out, cacheable=cached,
+                       tags=dict(ESTIMATED) if estimated else {})
 
     def worst(route) -> float:
         p = route.cost_price()
+        said, said_with_instructions, prompt_chars = bounds()
         if p.per_character is not None:
             return chars * p.per_character
         if p.per_second is not None:
-            return chars * SECONDS_PER_CHAR / speed * p.per_second
+            return said * p.per_second
         audio_price = p.audio_output if p.audio_output is not None else p.output
-        return (chars / 3 * p.input + chars * AUDIO_TOKENS_PER_CHAR * audio_price) / 1e6
+        return (prompt_chars / CHARS_PER_TOKEN * p.input + said_with_instructions * AUDIO_TOKENS_PER_SECOND_BOUND * audio_price) / 1e6
+
+    def key_fields() -> dict:
+        return {k: v for k, v in body.items() if k not in ("model", "input")}
+
+    cache_body = {**key_fields(), "input_sha256": hashlib.sha256(body["input"].encode()).hexdigest(), "provider_options": extra}
 
     def on_model(model) -> None:
         for k, v in (model.defaults or {}).items():
@@ -222,13 +266,12 @@ async def build(gw, request, headers: dict, team) -> Job:
                 body["_default_voice"] = v
             elif k in FIELDS and k not in body:
                 body[k] = v
+        cache_body.update(key_fields())  # the cache keys what's sent: a changed default (the voice) isn't an old answer
 
     from .capabilities import asked
 
     return Job(kind="speech", requested=requested, serves=serves, send=send, settle=settle, worst=worst, asks=asked("speech", body),
-               cache_body={**{k: v for k, v in body.items() if k not in ("model", "input")},
-                           "input_sha256": hashlib.sha256(body["input"].encode()).hexdigest(), "provider_options": extra},
-               replay=replay, tags=tags, on_model=on_model)
+               cache_body=cache_body, replay=replay, tags=tags, on_model=on_model)
 
 
 def replay(cached: dict) -> Response:

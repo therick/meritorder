@@ -108,7 +108,7 @@ def image_request(body: dict) -> tuple[dict, bool]:
         raise MediaError(400, f"unknown image_config option{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}")
     req: dict = {"prompt": prompt, **config}
     if images:
-        req["images"] = [{"image_url": u} for u in images[:16]]
+        req["images"] = [{"image_url": u} for u in images]  # more than an edit takes (16) is refused, not cut (images.check)
     return req, bool(images)
 
 

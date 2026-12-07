@@ -22,6 +22,7 @@ import base64
 import binascii
 import json
 import re
+import struct
 import zlib
 from typing import Any
 
@@ -31,6 +32,12 @@ FIELDS = {"model", "id", "document", "pages", "include_image_base64", "image_lim
           "document_annotation_format", "document_annotation_prompt", "table_format", "extract_header", "extract_footer",
           "include_blocks", "confidence_scores_granularity",
           "include_words", "provider_options"}  # the gateway's own (decision 88): word boxes, and a provider's options as they are
+# What provider_options can't set (decision 88): the standard fields (the document, the pages, the annotation formats,
+# which are priced), what Document Intelligence calls the document, and what the gateway writes for a chat model that
+# reads the document (its model, its instructions, how much it may write).
+RESERVED = {**{f: f for f in FIELDS if f != "provider_options"}, "base64Source": "document", "urlSource": "document",
+            "outputContentFormat": "", "messages": "document", "system": "", "contents": "document", "max_tokens": "",
+            "max_completion_tokens": "", "max_output_tokens": "", "n": "", "stream": "", "tools": ""}
 _BOOLS = ("include_image_base64", "extract_header", "extract_footer", "include_blocks", "include_words")
 _INTS = ("image_limit", "image_min_size")
 _JSON = ("bbox_annotation_format", "document_annotation_format", "provider_options")
@@ -144,8 +151,12 @@ def validate(body: dict) -> None:
     for name in _BOOLS:
         if name in body and not isinstance(body[name], bool):
             raise OcrError(400, f"'{name}' must be true or false")
-    if body.get("provider_options") is not None and not isinstance(body["provider_options"], dict):
-        raise OcrError(400, "'provider_options' must be an object: the provider's own options, sent to it as they are")
+    from .media import MediaError, check_provider_options
+
+    try:
+        check_provider_options(body.get("provider_options"), RESERVED)
+    except MediaError as e:
+        raise OcrError(e.status, e.message, e.kind)
     page_list(body)  # a malformed `pages` is refused here, not by the provider
 
 
@@ -204,6 +215,7 @@ def _decoded(url: str) -> tuple[str, bytes] | None:
 
 
 _PAGE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+_NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")  # a PDF name may write any character as #xx: /P#61ge is /Page
 _OBJSTM = re.compile(rb"/Type\s*/ObjStm\b")
 _STREAM = re.compile(rb"stream\r?\n")
 _INFLATE_BUDGET = 64 * 1024 * 1024  # the most object-stream data read to count pages: a compressed bomb stops here
@@ -213,7 +225,12 @@ def pdf_pages(data: bytes) -> int | None:
     """How many pages a PDF has, near enough to price it before it's sent: its page objects, including those packed in
     compressed object streams (PDF 1.5 and later). A page rewritten by an incremental update counts twice, so this can be
     high, never low for a well-formed file. None when nothing is found (an encrypted or broken file)."""
-    count = len(_PAGE.findall(data))
+    def pages_in(chunk: bytes) -> int:
+        if b"#" in chunk:  # names with escaped characters read the same to a PDF reader, so they count the same
+            chunk = _NAME_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), chunk)
+        return len(_PAGE.findall(chunk))
+
+    count = pages_in(data)
     budget = _INFLATE_BUDGET
     for m in _OBJSTM.finditer(data):
         s = _STREAM.search(data, m.end(), m.end() + 4096)
@@ -226,24 +243,57 @@ def pdf_pages(data: bytes) -> int | None:
         except zlib.error:
             continue
         budget -= len(out)
-        count += len(_PAGE.findall(out))
+        count += pages_in(out)
         if budget <= 0:
             break
     return count or None
 
 
+_TIFF_MAX_PAGES = 100_000  # where the walk of a TIFF's page list stops (a list that loops, or a file made to be slow)
+
+
+def tiff_pages(data: bytes) -> int | None:
+    """How many pages (image file directories) a TIFF or BigTIFF holds; None when it can't be read."""
+    order = {b"II": "<", b"MM": ">"}.get(data[:2])
+    if order is None or len(data) < 8:
+        return None
+    big = struct.unpack_from(order + "H", data, 2)[0] == 43
+    try:
+        offset = struct.unpack_from(order + ("Q" if big else "I"), data, 8 if big else 4)[0]
+        seen: set[int] = set()
+        while offset:
+            if offset in seen or len(seen) >= _TIFF_MAX_PAGES:
+                return None
+            seen.add(offset)
+            if big:
+                entries = struct.unpack_from(order + "Q", data, offset)[0]
+                offset = struct.unpack_from(order + "Q", data, offset + 8 + entries * 20)[0]
+            else:
+                entries = struct.unpack_from(order + "H", data, offset)[0]
+                offset = struct.unpack_from(order + "I", data, offset + 2 + entries * 12)[0]
+    except struct.error:  # a directory outside the file
+        return None
+    return len(seen) or None
+
+
 def pages_to_read(body: dict) -> int | None:
     """The pages the provider will read, as near as can be told before sending: the ``pages`` asked for, an image's one,
-    or an inline PDF's count. None when it can't be told (a document at a URL; an Office file)."""
+    an inline PDF's count, or a TIFF's. What the file is comes from its own bytes, not from what the request calls it: a
+    PDF sent as an ``image_url``, or with an image's media type, is still counted as a PDF. None when it can't be told
+    (a document at a URL; an Office file)."""
     asked = page_list(body)
     total = None
     decoded = _decoded(document_url(body))
     if decoded is not None:
         mime, data = decoded
-        if mime.startswith("image/") or (body.get("document") or {}).get("type") == "image_url":
-            total = 1
-        elif mime == "application/pdf" or data.startswith(b"%PDF"):
+        if b"%PDF" in data[:1024] or mime == "application/pdf":  # readers accept the header anywhere in the first 1,024 bytes
             total = pdf_pages(data)
+        elif data.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")) or mime == "image/tiff":
+            total = tiff_pages(data)
+        elif data.startswith(_ZIP):  # an Office file, whatever it's called
+            total = None
+        elif mime.startswith("image/") or (body.get("document") or {}).get("type") == "image_url":
+            total = 1
     if asked is not None:
         return len([p for p in asked if total is None or p < total]) or len(asked)
     return total
@@ -313,7 +363,7 @@ async def build(gw, request, headers: dict, team):
     from fastapi.responses import JSONResponse, Response
 
     from . import ocr_providers
-    from .media import Job, MediaError, Outcome
+    from .media import Job, MediaError, Outcome, Spent
 
     try:
         body = await read_request(request)
@@ -329,6 +379,7 @@ async def build(gw, request, headers: dict, team):
 
     def on_model(model) -> None:
         held["prompt"] = (model.defaults or {}).get("prompt")
+        held["max_output"] = getattr(model, "max_output_tokens", None)  # a chat model reading the document may write this much
 
     def route_ok(model, backend, route) -> str | None:
         can = ocr_providers.features(model, backend, route)
@@ -355,7 +406,8 @@ async def build(gw, request, headers: dict, team):
         return JSONResponse(data)
 
     async def send(backend, route):
-        return await ocr_providers.send(backend, route, body, held.get("prompt"))
+        return await ocr_providers.send(backend, route, body, held.get("prompt"), max_output=held.get("max_output"),
+                                        default_max_output=gw.cfg.default_max_tokens)
 
     def settle(backend, route, answer) -> Outcome:
         resp, usage = answer
@@ -364,6 +416,14 @@ async def build(gw, request, headers: dict, team):
         p = route.cost_price()
         tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
         cost = (tin * p.input + tout * p.output) / 1e6 if (tin or tout) and p.per_page is None else pages * p.page(annotate)
+        if usage.get("cut_off"):
+            # A chat model that stopped at its output limit: the text ends mid-document, and returned as it is it would
+            # read as the whole of it. Refused, saying how far it got; what the provider charged is on the ledger.
+            of = f" of {estimate}" if estimate else ""
+            raise Spent(400, f"'{held.get('model') or requested}' reached the most it can write in one reply"
+                             f"{' (' + format(tout, ',') + ' tokens)' if tout else ''} on page {len(data.get('pages') or []) or 1}{of}, "
+                             "so the rest of the document wasn't read. Send it in parts (fewer pages a file), or use an OCR "
+                             "model that reads page by page (/v1/capabilities lists them)", cost, tin, tout)
         cacheable = data if len(str(data)) <= CACHE_MAX_BYTES else None
         return Outcome(reply=reply(data), cost=cost, units=0.0, input_tokens=tin, output_tokens=tout, cacheable=cacheable,
                        headers={"x-meritorder-pages": str(pages), "x-meritorder-ocr-provider": ocr_providers.dialect(backend, route),

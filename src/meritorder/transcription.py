@@ -12,7 +12,8 @@ so OpenAI's SDKs, LiteLLM and anything else that speaks it work unchanged. Behin
 Priced by the second of audio heard, or by token where the provider bills tokens and reports them (GPT-4o Transcribe).
 The audio's length is read from the file before it's sent (``tinytag``: WAV, MP3, M4A, FLAC, Ogg/Opus, ...), so the
 per-request cost limit applies to it; what's charged is what the provider reports, else that length. A file whose length
-can't be read is taken as the longest it could be at 8 kbit/s.
+can't be read (WebM, say) is taken as the longest it could be at 8 kbit/s, before sending and, when the provider reports
+no length either (a ``text``, ``srt`` or ``vtt`` reply), for the charge: that row is tagged ``usage: estimated``.
 """
 
 from __future__ import annotations
@@ -21,17 +22,26 @@ import asyncio
 import hashlib
 import io
 import json
+import re
 from typing import Any
 
 from fastapi.responses import JSONResponse, Response
 
-from .media import Job, MediaError, Outcome
+from .media import ESTIMATED, Job, MediaError, Outcome, reserved_fields, with_options
 
 FORMATS = ("json", "text", "srt", "verbose_json", "vtt", "diarized_json")
 # OpenAI's fields, beside ``file``; a list field may come as ``name[]`` or ``name``.
 FIELDS = {"model", "language", "prompt", "response_format", "temperature", "timestamp_granularities", "include", "chunking_strategy",
           "known_speaker_names", "known_speaker_references", "keywords", "languages", "stream", "provider_options"}
 LISTS = {"timestamp_granularities", "include", "known_speaker_names", "known_speaker_references", "keywords", "languages"}
+OBJECTS = {"chunking_strategy"}  # an object field: JSON in one part, or a part per key (``chunking_strategy[type]``), as OpenAI's SDKs send it
+_KEYED = re.compile(r"^(\w+)\[(\w+)\]$")
+# A form field may be this long, but a speaker's reference clip (a data URI of a few seconds of audio) this long.
+MAX_FIELD_BYTES = 1024 * 1024
+MAX_REFERENCE_BYTES = 8 * 1024 * 1024
+# What provider_options can't set (decision 88): the standard fields, and what Mistral calls them.
+RESERVED = reserved_fields(FIELDS, file="file", context_bias="keywords", speaker_references="known_speaker_references",
+                           diarize="response_format")
 # Mistral's transcription API takes these (after translation); any other option is refused for a Mistral model, not dropped.
 MISTRAL_TAKES = {"model", "language", "temperature", "timestamp_granularities", "keywords", "known_speaker_names",
                  "known_speaker_references", "response_format"}
@@ -67,7 +77,7 @@ async def read_form(request) -> tuple[dict, tuple[str, bytes, str]]:
     if not ctype.startswith("multipart/form-data"):
         raise MediaError(400, "send the audio as a multipart form, with the file as 'file' (curl -F file=@talk.mp3 -F model=transcription)")
     try:
-        form = await request.form(max_files=1 + 4, max_fields=64, max_part_size=1024 * 1024)
+        form = await request.form(max_files=1 + 4, max_fields=64, max_part_size=MAX_REFERENCE_BYTES)
     except Exception as e:  # a malformed form, or too many parts
         raise MediaError(400, f"couldn't read the form: {e}")
     fields: dict[str, Any] = {}
@@ -77,9 +87,21 @@ async def read_form(request) -> tuple[dict, tuple[str, bytes, str]]:
             upload = value
             continue
         key = name[:-2] if name.endswith("[]") else name
+        sub = None
+        if (m := _KEYED.match(name)) and m.group(1) in OBJECTS:  # chunking_strategy[type]=server_vad
+            key, sub = m.group(1), m.group(2)
         if key not in FIELDS:
             raise MediaError(400, f"unknown field '{name}' (OpenAI's transcription API fields only)")
-        if key in LISTS:
+        if not isinstance(value, str):
+            raise MediaError(400, f"'{name}' must be a form field, not a file (only 'file' is one)")
+        if len(value) > (MAX_REFERENCE_BYTES if key == "known_speaker_references" else MAX_FIELD_BYTES):
+            raise MediaError(400, f"'{name}' is too long")
+        if sub is not None:
+            held = fields.setdefault(key, {})
+            if not isinstance(held, dict) or sub in held:
+                raise MediaError(400, f"'{key}' is given twice")
+            held[sub] = _scalar(value)
+        elif key in LISTS:
             fields.setdefault(key, []).append(str(value))
         elif key in fields:
             raise MediaError(400, f"'{key}' is given twice")
@@ -91,6 +113,14 @@ async def read_form(request) -> tuple[dict, tuple[str, bytes, str]]:
     if not data:
         raise MediaError(400, "the uploaded file is empty")
     return fields, (getattr(upload, "filename", None) or "audio", data, getattr(upload, "content_type", None) or "application/octet-stream")
+
+
+def _scalar(value: str) -> Any:
+    """A form value inside an object field as JSON would have it: a number or a boolean where it reads as one."""
+    try:
+        return json.loads(value) if re.fullmatch(r"-?\d+(\.\d+)?|true|false|null", value) else value
+    except json.JSONDecodeError:
+        return value
 
 
 def check(fields: dict) -> None:
@@ -105,10 +135,12 @@ def check(fields: dict) -> None:
             float(fields["temperature"])
         except ValueError:
             raise MediaError(400, "'temperature' must be a number")
-    if fields.get("chunking_strategy") not in (None, "auto"):
+    if fields.get("chunking_strategy") not in (None, "auto") and not isinstance(fields["chunking_strategy"], dict):
         try:
             fields["chunking_strategy"] = json.loads(fields["chunking_strategy"])
         except json.JSONDecodeError:
+            fields["chunking_strategy"] = None
+        if not isinstance(fields["chunking_strategy"], dict):
             raise MediaError(400, "'chunking_strategy' must be \"auto\" or a JSON object")
     if len(fields.get("known_speaker_names") or []) != len(fields.get("known_speaker_references") or []):
         raise MediaError(400, "give 'known_speaker_names[]' and 'known_speaker_references[]' in pairs")
@@ -221,7 +253,7 @@ async def build(gw, request, headers: dict, team) -> Job:
             raise MediaError(400, "'provider_options' must be a JSON object")
     from .media import take_provider_options
 
-    extra = take_provider_options(fields)
+    extra = take_provider_options(fields, RESERVED)
     check(fields)
     fmt = fields.get("response_format") or "json"
     measured = await asyncio.to_thread(duration, data)
@@ -233,8 +265,8 @@ async def build(gw, request, headers: dict, team) -> Job:
             upstream = mistral_request(fields)
         else:  # OpenAI's API names a list field with brackets (timestamp_granularities[]), as its SDKs send it
             upstream = {f"{k}[]" if k in LISTS else k: v for k, v in fields.items() if k != "model"}
-        upstream.update(extra)
-        return await backend.post_media("audio/transcriptions", {"model": route.model, **upstream}, files={"file": (filename, data, mime)})
+        return await backend.post_media("audio/transcriptions", with_options(extra, {**upstream, "model": route.model}),
+                                        files={"file": (filename, data, mime)})
 
     def settle(backend, route, answer) -> Outcome:
         if dialect(backend) == "mistral":
@@ -250,12 +282,15 @@ async def build(gw, request, headers: dict, team) -> Job:
                 reply, ctype = answer.body, "application/json"
             else:
                 reply, ctype = (answer.raw or b"").decode("utf-8", "replace"), answer.headers.get("content-type") or "text/plain; charset=utf-8"
-        seconds = reported if reported is not None else measured
+        # The provider's length, else the file's, else the longest the file could be (the bound the per-request limit
+        # used): a file tinytag can't read, answered as plain text, is never free.
+        seconds = reported if reported is not None else bound
+        estimated = reported is None and measured is None and (usage or {}).get("type") != "tokens"
         tokens_in, tokens_out = tokens_of(usage)
         cost = cost_of(route.cost_price(), seconds, usage)
         cached = {"type": ctype, "body": reply}
-        return Outcome(reply=replay(cached), cost=cost, units=seconds or 0.0, input_tokens=tokens_in, output_tokens=tokens_out,
-                       cacheable=cached, headers={"x-meritorder-audio-seconds": f"{seconds:.1f}"} if seconds is not None else {})
+        return Outcome(reply=replay(cached), cost=cost, units=seconds, input_tokens=tokens_in, output_tokens=tokens_out,
+                       cacheable=cached, headers={"x-meritorder-audio-seconds": f"{seconds:.1f}"}, tags=dict(ESTIMATED) if estimated else {})
 
     def worst(route) -> float | None:
         p = route.cost_price()

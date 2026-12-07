@@ -35,6 +35,17 @@ class MediaError(Exception):
         self.status, self.message, self.kind = status, message, kind
 
 
+class Spent(MediaError):
+    """The provider answered, and charged for it, but there's nothing to give the caller: every image declined, an OCR
+    reply cut off at the model's output limit. The request is answered with this error and recorded with what it cost.
+    It isn't a backend failure, and no other route is tried: the same request would be paid for again."""
+
+    def __init__(self, status: int, message: str, cost: float = 0.0, input_tokens: int = 0, output_tokens: int = 0,
+                 kind: str = "invalid_request_error"):
+        super().__init__(status, message, kind)
+        self.cost, self.input_tokens, self.output_tokens = cost, input_tokens, output_tokens
+
+
 @dataclass
 class Outcome:
     """What a provider's answer comes to: the reply for the caller, what it cost, and what goes on the ledger."""
@@ -45,8 +56,10 @@ class Outcome:
     input_tokens: int = 0
     output_tokens: int = 0
     cacheable: Any = None  # what the response cache keeps to answer the same request again (JSON), or None
+    keep: bool = True  # False: not for the response cache, though it could be replayed (fewer images than asked for)
     headers: dict[str, str] = field(default_factory=dict)
     ledger: dict[str, Any] = field(default_factory=dict)  # more ledger fields for this kind (OCR's pages)
+    tags: dict[str, str] = field(default_factory=dict)  # more ledger tags, known once it's answered (usage: estimated)
 
 
 @dataclass
@@ -71,15 +84,59 @@ class Job:
     asks: set[str] = field(default_factory=set)
 
 
-def take_provider_options(body: dict) -> dict:
-    """A request's ``provider_options`` (decision 88): the provider's own options beyond the standard ones, taken out of
-    the request to be merged into what's sent, as they are. A request using them is tagged ``provider_options``."""
-    opts = body.pop("provider_options", None)
+# What `generationConfig` in provider_options can't set on Gemini's API: the gateway sets these from the standard options.
+GEMINI_CONFIG_RESERVED = {"responseModalities": "", "candidateCount": "n", "imageConfig": "size", "speechConfig": "voice"}
+ESTIMATED = {"usage": "estimated"}  # the ledger tag of a row whose cost is the gateway's estimate, not the provider's count
+
+
+def check_provider_options(opts: Any, reserved: dict[str, str]) -> dict:
+    """``provider_options`` checked (decision 88): an object of the provider's own options, none of them a field the
+    endpoint has a standard option for or the gateway sets itself (the model, the input, what's billed, how the reply
+    comes). ``reserved``: each such name -> the standard field to use instead ("" when there's none). A list field's
+    ``name[]`` counts as ``name``."""
     if opts is None:
         return {}
     if not isinstance(opts, dict):
         raise MediaError(400, "'provider_options' must be an object: the provider's own options, sent to it as they are")
+    for key in opts:
+        name = key[:-2] if key.endswith("[]") else key
+        if name in reserved:
+            use = reserved[name]
+            raise MediaError(400, f"provider_options can't set '{key}': " + (
+                f"it's a standard option of this endpoint, so send it as the request's own '{use}'" if use else
+                "the gateway sets it itself") + ". provider_options takes only the provider's options beyond the standard ones")
+    config = opts.get("generationConfig")
+    if config is not None:
+        if not isinstance(config, dict):
+            raise MediaError(400, "provider_options 'generationConfig' must be an object")
+        for key in config:
+            if key in GEMINI_CONFIG_RESERVED:
+                use = GEMINI_CONFIG_RESERVED[key]
+                raise MediaError(400, f"provider_options can't set 'generationConfig.{key}': " + (
+                    f"send it as the request's own '{use}'" if use else "the gateway sets it itself"))
     return opts
+
+
+def reserved_fields(fields: set[str], **others: str) -> dict[str, str]:
+    """An endpoint's reserved provider_options names: its standard fields (each used as itself), and the names a
+    provider gives them or the gateway sets (``others``: name -> the standard field to use, "" for none)."""
+    return {**{f: f for f in fields if f != "provider_options"}, **others}
+
+
+def take_provider_options(body: dict, reserved: dict[str, str] | None = None) -> dict:
+    """A request's ``provider_options`` (decision 88): the provider's own options beyond the standard ones, taken out of
+    the request to be merged into what's sent, as they are, under the gateway's own fields (``with_options``). One that
+    names a standard or gateway-set field (``reserved``) is refused. A request using them is tagged ``provider_options``."""
+    return check_provider_options(body.pop("provider_options", None), reserved or {})
+
+
+def with_options(extra: dict, request: dict) -> dict:
+    """What's sent: the provider's own options first, the gateway's fields over them, so an option can add to a request
+    and never replace what the gateway set. Gemini's ``generationConfig`` is merged the same way, one level down."""
+    out = {**extra, **request}
+    if isinstance(extra.get("generationConfig"), dict) and isinstance(request.get("generationConfig"), dict):
+        out["generationConfig"] = {**extra["generationConfig"], **request["generationConfig"]}
+    return out
 
 
 def tier_or_model(gw, kind: str, requested: str | None):
@@ -92,13 +149,8 @@ def tier_or_model(gw, kind: str, requested: str | None):
 async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
     """One media request, from the caller's key to the ledger. ``build(gw, request, headers, team)`` reads and checks the
     request and returns its Job (or raises MediaError, or GatewayError from the gateway's own checks)."""
-    from . import alerts, capabilities, datapolicy
     from .auth import AuthError
-    from .backends import BackendError
-    from .config import needs_price, other_version, unpriced_message
-    from .proxy import NEXT_BACKEND_ON, GatewayError, error_response, kind_for_status, request_tags
-    from .response_cache import cache_key, wanted
-    from .store import SAVINGS_FIELDS
+    from .proxy import GatewayError
 
     t0 = time.monotonic()
     headers = {k.lower(): v for k, v in request.headers.items()}
@@ -142,7 +194,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
 
     now = time.time()
     usable = [r for r in model.routes if r.backend in gw.backends and job.serves(gw.backends[r.backend])
-              and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
+              and gw.backends[r.backend].available and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
     route_ok = job.route_ok or (lambda m, b, r: capabilities.why_not(job.kind, m, b, r, job.asks)) if (job.route_ok or job.asks) else None
     if route_ok is not None:
         why_not = {r.backend: no for r in usable if (no := route_ok(model, gw.backends[r.backend], r))}
@@ -173,7 +225,13 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
             return gw.reject(fmt, 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit{hint}",
                              "invalid_request_error")
         usable = within
-    routes = sorted(usable, key=lambda r: (not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
+    # A model in its own cool-down on a backend (rate limited there, a Retry-After) is skipped like the backend's own; when
+    # every route is over capacity, the one that frees up first is tried rather than refuse (the embeddings rule).
+    routes = sorted((r for r in usable if gw.backends[r.backend].healthy(now, r.model)),
+                    key=lambda r: (not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
+    if not routes:
+        busy = [(o.until, r) for r in usable if (o := gw.backends[r.backend].skipped(now, r.model)) and o.capacity]
+        routes = [r for _, r in sorted(busy, key=lambda x: x[0])]
 
     requested = job.requested
     upgraded_from = requested if requested != job.kind and other_version(model, requested) else None
@@ -220,6 +278,19 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
             break
         try:
             done = job.settle(backend, route, answer)
+        except Spent as e:  # answered and charged, with nothing to return: on the ledger with its cost, and not a failure
+            if backend.record_success(route.model):
+                gw.spawn(alerts.recovered(gw.state, backend.name, None))
+                gw.spawn(alerts.recovered(gw.state, backend.name, route.model))
+            r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, status=e.status, error=e.message[:500],
+                    input_tokens=e.input_tokens, output_tokens=e.output_tokens, actual_cost=e.cost, served_api_cost=e.cost,
+                    baseline_cost=e.cost, list_cost=e.cost, latency_ms=int((time.monotonic() - t0) * 1000))
+            gw.observe(r, spend_keys=gw.spend_keys(principal))
+            gw.spawn(gw.store.record(r))
+            reply = error_response(fmt, e.status, e.message, e.kind)
+            reply.headers.update({**out_headers, "x-meritorder-backend": backend.name, "x-meritorder-request-id": str(r["id"]),
+                                  "x-meritorder-cost-usd": f"{e.cost:.8f}"})
+            return reply
         except BackendError as e:
             last = e
             if e.retryable or e.status in NEXT_BACKEND_ON:
@@ -235,11 +306,11 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
             gw.spawn(alerts.recovered(gw.state, backend.name, route.model))
         cost = done.cost
         r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, units=float(done.units),
-                input_tokens=done.input_tokens, output_tokens=done.output_tokens, actual_cost=cost, served_api_cost=cost,
+                tags={**tags, **done.tags}, input_tokens=done.input_tokens, output_tokens=done.output_tokens, actual_cost=cost, served_api_cost=cost,
                 baseline_cost=cost, list_cost=cost, latency_ms=int((time.monotonic() - t0) * 1000), **done.ledger)
         gw.observe(r, spend_keys=gw.spend_keys(principal))
         gw.spawn(gw.store.record(r))
-        if rc_key and done.cacheable is not None and len(json.dumps(done.cacheable)) <= CACHE_MAX_BYTES:
+        if rc_key and done.keep and done.cacheable is not None and len(json.dumps(done.cacheable)) <= CACHE_MAX_BYTES:
             gw.spawn(gw.state.set_json(rc_key, {"response": done.cacheable, "cost": cost, "model": model.name}, team.response_cache.ttl_seconds))
         done.reply.headers.update({**out_headers, **done.headers, "x-meritorder-backend": backend.name,
                                    "x-meritorder-request-id": str(r["id"]), "x-meritorder-cost-usd": f"{cost:.8f}"})

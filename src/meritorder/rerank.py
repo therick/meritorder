@@ -3,14 +3,17 @@
 The rerank API most clients speak (Cohere's v2, which Jina, vLLM, OpenRouter and LiteLLM share): ``model``, ``query``,
 ``documents`` (strings, or ``{"text": ...}``), ``top_n``, ``return_documents``, ``max_tokens_per_doc``. The reply is
 ``results``, each a document's ``index`` and ``relevance_score``, most relevant first, with ``document`` when asked
-for, and ``usage``. Behind it:
+for, and ``usage``. A document is its text: Cohere's v1 structured documents (other keys beside ``text``, chosen with
+``rank_fields``) aren't in the v2 API the gateway sends, so they're refused by name rather than dropped. Behind it:
 
-* the Cohere shape: Cohere's own API (``/v2/rerank``), OpenRouter, Jina, a self-hosted vLLM or Text Embeddings
-  Inference server, Cohere's models in Microsoft Foundry (``/rerank`` under the base URL);
+* the Cohere shape: Cohere's own API (``/v2/rerank``), OpenRouter, Jina, a self-hosted vLLM server, Cohere's models in
+  Microsoft Foundry (``/rerank`` under the base URL). Text Embeddings Inference's own ``/rerank`` is another shape
+  (``texts`` in, a bare list with ``score`` out) and isn't spoken;
 * Voyage AI's (MongoDB's), which names ``top_n`` ``top_k`` and answers ``data`` for ``results``.
 
 Priced by the cost the provider reports (OpenRouter), else per search (Cohere's per-search models: one search per 100
-documents), else by token. The most a request can cost is known before sending: the documents' length bounds the tokens.
+documents, a long document counting as one for each 500 tokens of it), else by token. The most a request can cost is
+known before sending: the documents' length bounds the tokens and the searches.
 """
 
 from __future__ import annotations
@@ -21,12 +24,17 @@ import uuid
 
 from fastapi.responses import JSONResponse
 
-from .media import Job, MediaError, Outcome
+from .media import Job, MediaError, Outcome, reserved_fields, with_options
 
-FIELDS = {"model", "query", "documents", "top_n", "return_documents", "max_tokens_per_doc", "rank_fields", "provider_options"}
+FIELDS = {"model", "query", "documents", "top_n", "return_documents", "max_tokens_per_doc", "provider_options"}
 MAX_DOCUMENTS = 1000  # Cohere's own limit
 DOCUMENTS_PER_SEARCH = 100  # Cohere bills a search for each 100 documents
+# Cohere counts a document longer than 500 tokens (the query's included) as one document for each chunk of that size.
+CHUNK_TOKENS = 500
+MIN_CHUNK_TOKENS = 50  # the least of a chunk taken as left for the document, under a long query
 CHARS_PER_TOKEN = 3  # the fewest characters a token holds, near enough: the worst case
+# What provider_options can't set (decision 88): the standard fields, and what providers call them.
+RESERVED = reserved_fields(FIELDS, top_k="top_n", texts="documents", rank_fields="", stream="")
 
 
 def dialect(backend) -> str:
@@ -43,6 +51,9 @@ def serves(backend) -> bool:
 
 def check(body: dict) -> list[str]:
     """The request's documents as text, after checking the request."""
+    if "rank_fields" in body:
+        raise MediaError(400, "'rank_fields' (Cohere's v1 option for structured documents) isn't supported: a document is its "
+                              "text, so put what should be ranked in each document's text")
     unknown = sorted(set(body) - FIELDS)
     if unknown:
         raise MediaError(400, f"unknown field{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)} (the rerank API's fields only)")
@@ -56,6 +67,9 @@ def check(body: dict) -> list[str]:
     texts = []
     for d in docs:
         if isinstance(d, dict) and isinstance(d.get("text"), str):
+            if len(d) > 1:  # sent on, only the text would be ranked: refused rather than dropped
+                other = ", ".join(sorted(repr(k) for k in d if k != "text"))
+                raise MediaError(400, f"a document takes only 'text' (found {other}): put what should be ranked in its text")
             texts.append(d["text"])
         elif isinstance(d, str):
             texts.append(d)
@@ -69,7 +83,7 @@ def check(body: dict) -> list[str]:
 
 def upstream(body: dict, texts: list[str], model: str, d: str) -> tuple[str, dict]:
     if d == "voyage":
-        out = {"model": model, "query": body["query"], "documents": texts, "return_documents": False, "truncation": True}
+        out = {"model": model, "query": body["query"], "documents": texts, "return_documents": False}
         if body.get("top_n"):
             out["top_k"] = body["top_n"]
         return "rerank", out
@@ -101,6 +115,20 @@ def normalize(resp: dict, d: str, texts: list[str], want_documents: bool, model:
     return {"id": str(resp.get("id") or f"rerank-{uuid.uuid4().hex[:16]}"), "model": model, "results": results, "usage": usage}
 
 
+def searches_bound(query: str, texts: list[str], per_doc: int | None = None) -> int:
+    """The most searches Cohere can bill for a request: one for each 100 documents, where a document longer than a chunk
+    (500 tokens, less the query's) counts once for each chunk of it. ``per_doc``: the request's max_tokens_per_doc,
+    which cuts a document before it's chunked."""
+    room = max(MIN_CHUNK_TOKENS, CHUNK_TOKENS - math.ceil(len(query) / CHARS_PER_TOKEN))
+    chunks = 0
+    for t in texts:
+        tokens = math.ceil(len(t) / CHARS_PER_TOKEN)
+        if per_doc is not None:
+            tokens = min(tokens, per_doc)
+        chunks += max(1, math.ceil(tokens / room))
+    return math.ceil(chunks / DOCUMENTS_PER_SEARCH)
+
+
 def cost_of(price, usage: dict, documents: int) -> float:
     if isinstance(usage.get("cost"), (int, float)):
         return float(usage["cost"])
@@ -120,21 +148,25 @@ async def build(gw, request, headers: dict, team) -> Job:
     texts = check(body)
     from .media import take_provider_options
 
-    extra = take_provider_options(body)
+    extra = take_provider_options(body, RESERVED)
     tags: dict = {"provider_options": "1"} if extra else {}
     if team.screening.secrets != "off":  # a key in a document isn't sent on either
-        redacted, tags = gw.redact_secrets({"input": [body["query"], *texts]}, team)
-        body["query"], texts = redacted["input"][0], list(redacted["input"][1:])
+        redacted, found = gw.redact_secrets({"input": [body["query"], *texts]}, team)
+        body["query"], texts, tags = redacted["input"][0], list(redacted["input"][1:]), {**tags, **found}
     want_documents = bool(body.get("return_documents"))
     requested = str(body.get("model") or "rerank")
     served: dict = {}  # the model's name, once known (on_model)
     per_doc = body.get("max_tokens_per_doc")
+    per_doc = per_doc if isinstance(per_doc, int) and not isinstance(per_doc, bool) and per_doc > 0 else None
     tokens_bound = len(texts) * len(body["query"]) / CHARS_PER_TOKEN + sum(
-        min(len(t) / CHARS_PER_TOKEN, per_doc) if isinstance(per_doc, int) else len(t) / CHARS_PER_TOKEN for t in texts)
+        min(len(t) / CHARS_PER_TOKEN, per_doc) if per_doc is not None else len(t) / CHARS_PER_TOKEN for t in texts)
+    searches = searches_bound(body["query"], texts, per_doc)
 
     async def send(backend, route):
-        path, req = upstream(body, texts, route.model, dialect(backend))
-        return await backend.post_media(path, {**req, **extra})
+        d = dialect(backend)
+        path, req = upstream(body, texts, route.model, d)
+        # Voyage cuts a document that's too long rather than refuse it, unless the caller's own option says otherwise.
+        return await backend.post_media(path, with_options({**({"truncation": True} if d == "voyage" else {}), **extra}, req))
 
     def settle(backend, route, answer) -> Outcome:
         if not isinstance(answer.body, dict):
@@ -147,7 +179,7 @@ async def build(gw, request, headers: dict, team) -> Job:
     def worst(route) -> float:
         p = route.cost_price()
         if p.per_query is not None:
-            return math.ceil(len(texts) / DOCUMENTS_PER_SEARCH) * p.per_query + tokens_bound * p.input / 1e6
+            return searches * p.per_query + tokens_bound * p.input / 1e6
         return tokens_bound * p.input / 1e6
 
     from .capabilities import asked

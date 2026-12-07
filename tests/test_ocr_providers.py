@@ -232,7 +232,7 @@ def test_the_shipped_models_declare_what_providers_answered(tmp_path):
 async def test_provider_options_reach_the_provider_and_are_tagged(client, gateway):
     from conftest import last_row
 
-    r = await client.post("/v1/ocr", headers=auth(), json=doc(provider_options={"image_limit": 3}))
+    r = await client.post("/v1/ocr", headers=auth(), json=doc(provider_options={"an_option_of_the_providers": 3}))
     assert r.status_code == 200, r.text
     assert (await last_row(gateway))["tags"]["provider_options"] == "1"
     r = await client.post("/v1/ocr", headers=auth(), json=doc(provider_options="yes"))
