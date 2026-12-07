@@ -32,8 +32,15 @@ you send it real traffic.
 - [ ] `scripts/smoke_providers.py` (plain, streaming, tool calls, embeddings, both formats) on every provider
   not yet checked: Bedrock, Claude on Vertex AI (quota), the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and
   MiniMax. Passed on 19 Nov: Mistral, Azure OpenAI, Gemini on Vertex AI; on 3 Dec: Foundry (Claude Haiku 5.5, and
-  Opus 5.5 plain). Bedrock (2 Dec): the account has model access but no Marketplace agreement for Claude yet, so every
-  Claude model is refused.
+  Opus 5.5 plain). Re-run on 7 Dec after the audit fixes: Anthropic, Foundry, Mistral, OpenAI, OpenRouter and Gemini on
+  Vertex AI pass every check; Azure OpenAI's embeddings pass (its chat check needs a GPT deployment again). Bedrock
+  (7 Dec): model access, the use-case form and the Marketplace offer are in place, but the account's applied quota
+  for every Claude model on the Messages API endpoint is 0 (default 20M input tokens a minute), so every call is
+  refused; a support case asks AWS to restore the default.
+- [x] The media endpoints live (7 Dec): speech to text on GPT Transcribe and Voxtral (plain text as well as JSON, and
+  the OpenAI SDK's `chunking_strategy` fields), text to speech on Voxtral, images on GPT Image, Nano Banana and FLUX
+  (and in a chat), rerank on OpenRouter's rerankers, OCR on Mistral and Gemini; `provider_options` naming a standard
+  field refused.
 - [ ] Gemini with a key and on Vertex AI: `thinkingLevel`, thought signatures, mid-stream errors.
 - [ ] Anthropic prompt-caching savings checked against an invoice.
 - [ ] The Responses API's stored mode on OpenAI: an expired `previous_response_id`, earlier turns in
@@ -86,8 +93,10 @@ you send it real traffic.
 - [ ] A real Codex CLI session through the gateway over WebSocket, and `meritorder setup codex` against
   Codex's real config.
 - [ ] Claude Code signing in to the MCP gateway with OAuth (`claude mcp login`), refreshing, and signing out; and both
-  agents on a deployed gateway over HTTPS. Checked so far against a local gateway: Codex 0.167 (`codex mcp login`) and
-  the MCP TypeScript SDK 1.32's OAuth client.
+  agents on a deployed gateway over HTTPS. Checked so far against a local gateway: Codex 0.167 (`codex mcp login`),
+  the MCP TypeScript SDK 1.32's OAuth client, and Claude Code (7 Dec): sign-in with Entra SSO, approval in the console,
+  DeepWiki tool calls logged under the agent's key, and `claude mcp logout` revoking it. Left: a token refresh, and a
+  deployed gateway over HTTPS.
 - [ ] A real Codex `apply_patch` session on Claude or Kimi: whether the models follow the grammar from the tool's
   description.
 
