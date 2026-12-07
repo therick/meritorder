@@ -330,6 +330,6 @@ async def to_chat_stream(events):
     async for ev in events:
         for out in conv.feed(ev):
             yield out
-    if not conv.done:
-        yield SSEEvent(data="[DONE]")
+    # A stream that stops without response.completed (or incomplete, or failed) was cut off: no end is made up for it,
+    # so the gateway sees a reply that didn't finish (proxy.stream_response).
 

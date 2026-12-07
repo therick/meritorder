@@ -532,7 +532,10 @@ flowchart TD
 ```
 
 The gateway reads the start of every stream, up to its first content, before passing it on. So an error
-that arrives after a `200` still goes to the next source, and nothing reaches the client twice. Once
+that arrives after a `200` still goes to the next source, and nothing reaches the client twice. So does a stream
+that ends before any content. It waits for content at most `routing.stream_commit_seconds` (10 s): after that the
+client gets what came and keepalives, and an error is passed through like one after content
+([02](02-request-flow.md#while-a-stream-hasnt-started)). Once
 content has started, an error is passed through: switching then would repeat output. The ledger records that
 request with the provider's error and status, and the tokens it billed. A too-long prompt
 isn't counted against the backend, and with `X-MeritOrder-Backend` set it isn't re-decided.
@@ -765,6 +768,8 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | Skipping a GPU replica the gateway can't connect to | 60 s | fixed |
 | Skipping a failing backend or model | See [When a backend fails](#when-a-backend-fails-or-a-model-refuses) | fixed; `Retry-After` from the provider |
 | Waiting for a stream to start | 120 s for APIs; none for self-hosted unless set | `backends.*.first_byte_timeout_seconds` |
+| Waiting for a stream's first content before the client gets the stream as it is (no failover after) | 10 s | `routing.stream_commit_seconds` |
+| Keepalive to the client while a stream is silent | every 15 s | `routing.stream_keepalive_seconds` |
 | Demand before starting GPUs, and below break-even before draining | 10 min | `serve.scale_up_after_minutes` |
 | Minimum time warm before draining | 30 min | `serve.hold_minutes` |
 | Draining time | 15 min | `serve.drain_minutes` |

@@ -5,6 +5,10 @@ Anthropic reports overload inside a stream that has already started (``event: er
 chunks, or a 200 JSON body that is only an error. Nothing has reached the client at that point, so the
 gateway reads the start of each stream (up to its first content) before committing to it, and turns these
 into a :class:`BackendError` the fallback loop handles like any other failure.
+
+The wait for content is limited (``routing.stream_commit_seconds``): a model may reason for a minute or more before
+its first token, and a client, or a proxy in front of the gateway, that sees no bytes for that long gives up. Past
+the limit the stream is the client's as it is, and the gateway sends keepalives until content comes (proxy.py).
 """
 
 from __future__ import annotations
@@ -22,6 +26,43 @@ _TYPE_STATUS = {"overloaded_error": 529, "rate_limit_error": 429, "api_error": 5
                 "authentication_error": 401, "permission_error": 403, "invalid_request_error": 400,
                 "rate_limit_exceeded": 429, "model_not_found": 404}
 _PEEK_LIMIT = 200  # events; a stream that hasn't shown content by then is committed to anyway
+
+
+class CutOff(Exception):
+    """An upstream stream ended without the event that ends a reply: it was cut off, not finished."""
+
+
+class Reader:
+    """An upstream's events, one at a time, with a wait that can give up without giving up the read: the read under way
+    goes on (cancelling it would close the stream), and the next call takes its result."""
+
+    def __init__(self, events) -> None:
+        self.it = events.__aiter__()
+        self.pending: asyncio.Future | None = None
+
+    async def next(self, timeout: float | None = None) -> SSEEvent | None:
+        """The next event; None when none came within ``timeout`` seconds. StopAsyncIteration at the stream's end."""
+        if self.pending is None:
+            if timeout is None:
+                return await self.it.__anext__()
+            self.pending = asyncio.ensure_future(self.it.__anext__())
+        if timeout is not None:
+            done, _ = await asyncio.wait({self.pending}, timeout=timeout)
+            if not done:
+                return None
+        task, self.pending = self.pending, None
+        return await task
+
+    async def stop(self) -> None:
+        """Give up the read under way, once the stream is closed. The read is cancelled even when this is itself
+        cancelled while it waits for that (a client that went away)."""
+        task, self.pending = self.pending, None
+        if task is None:
+            return
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())  # read, so it isn't reported as never retrieved
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
 
 
 def _status(err: dict) -> int:
@@ -80,44 +121,77 @@ def check_body(resp: UpstreamResponse, fmt: str, backend: str) -> None:
         raise BackendError(status, f"{backend}: {message}", body=resp.body, retryable=status >= 500 or status in (408, 429))
 
 
-async def start_stream(resp: UpstreamResponse, fmt: str, backend: str, first_event_timeout: float | None) -> UpstreamResponse:
-    """Read a stream up to its first content. An error before then, or no event at all within
-    ``first_event_timeout`` seconds, raises BackendError (after closing the upstream stream)."""
+async def start_stream(resp: UpstreamResponse, fmt: str, backend: str, first_event_timeout: float | None,
+                       commit_after: float | None = None) -> UpstreamResponse:
+    """Read a stream up to its first content. An error before then, no event at all within ``first_event_timeout``
+    seconds, or a stream that ends before any content raises BackendError (after closing the upstream stream).
+
+    ``commit_after``: how long to wait for content, in seconds from now (the backend has answered 200). Past that the
+    stream is returned as it is, with ``content_started`` False: the client gets what came so far and keepalives, and
+    a failure from then on is reported in the stream, not sent to another source."""
     assert resp.events is not None
-    it = resp.events.__aiter__()
+    src = Reader(resp.events)
     buffered: list[SSEEvent] = []
-    deadline = time.monotonic() + first_event_timeout if first_event_timeout else None
+    t0 = time.monotonic()
+    first = t0 + first_event_timeout if first_event_timeout else None
+    commit = t0 + commit_after if commit_after else None
+    started = False
+
+    def no_response() -> BackendError:
+        return BackendError(504, f"{backend}: no response within {first_event_timeout:.0f}s", retryable=True)
+
     try:
         while len(buffered) < _PEEK_LIMIT:
+            waits = [t for t in (None if buffered else first, commit) if t is not None]
             try:
-                if deadline is not None and not buffered:
-                    ev = await asyncio.wait_for(it.__anext__(), max(0.001, deadline - time.monotonic()))
-                else:
-                    ev = await it.__anext__()
+                ev = await src.next(max(0.001, min(waits) - time.monotonic()) if waits else None)
             except StopAsyncIteration:
-                break
+                # No content and no end of a reply: cut off. Another source can still take the request.
+                raise BackendError(502, f"{backend}: the stream ended before any content", retryable=True)
+            if ev is None:
+                now = time.monotonic()
+                if first is not None and not buffered and now >= first:
+                    raise no_response()
+                if commit is not None and now >= commit:
+                    break
+                continue
             buffered.append(ev)
             found = error_in(ev.json(), fmt)
             if found:
                 status, message = found
                 raise BackendError(status, f"{backend}: {message}", retryable=status >= 500 or status in (408, 429))
             if _started(ev, fmt):
+                started = True
                 break
-    except asyncio.TimeoutError:
-        await resp.aclose()
-        raise BackendError(504, f"{backend}: no response within {first_event_timeout:.0f}s", retryable=True)
     except httpx.HTTPError as e:
         await resp.aclose()
         raise BackendError(502, f"{backend}: stream broke before any content: {type(e).__name__}: {e}", retryable=True)
-    except BackendError:
-        await resp.aclose()
+    except BaseException:  # a BackendError from above, or the request was cancelled while this waited
+        try:
+            await resp.aclose()
+        finally:  # a cancelled request cancels every wait here: the read under way is given up all the same
+            await src.stop()
         raise
 
     async def replay():
-        for ev in buffered:
-            yield ev
-        async for ev in it:
-            yield ev
+        try:
+            for ev in buffered:
+                yield ev
+            if not buffered and first is not None:
+                # Committed to before anything came: the limit on a stream that never starts still holds.
+                ev = await src.next(max(0.001, first - time.monotonic()))
+                if ev is None:
+                    raise no_response()
+                yield ev
+            while True:
+                try:
+                    ev = await src.next()
+                except StopAsyncIteration:
+                    return
+                yield ev
+        finally:
+            await src.stop()
 
     resp.events = replay()
+    resp.content_started = started
     return resp

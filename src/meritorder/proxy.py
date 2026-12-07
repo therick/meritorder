@@ -35,13 +35,13 @@ from .compressor import ModelCompressor
 from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, TeamConfig, batch_api, effort_format, needs_price,
                      other_version, unpriced_message, uses_reported_cost)
 from .config import _allowed as allowed_by
-from .response_cache import cache_key, replay_stream, wanted
+from .response_cache import cache_key, cacheable, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, request_echo, responses_to_chat
-from .formats.responses_tools import TOOLS_KEY, dropped_tools, fit_upstream
+from .formats.responses_tools import TOOLS_KEY, dropped_tools, fit_upstream, without_internal
 from .formats.thinking import fit_thinking
 from .formats.responses_upstream import PROVIDER_CHAIN
 from .formats.sse import SSEEvent, event
-from .failover import check_body, error_in, start_stream
+from .failover import CutOff, Reader, _started, check_body, error_in, start_stream
 from .classifier import _recent_user_text, parse_floor
 from .learned import KEY_ENV, KEY_SETTING, LearnedRouter, Model, new_key
 from .judged import JUDGED_TAG, JudgedLabels, Sample, reply_text
@@ -783,7 +783,8 @@ class Gateway:
             body = await request.json()
         except (json.JSONDecodeError, UnicodeDecodeError):
             return self.reject(client_fmt, 400, "request body must be valid JSON", "invalid_request_error")
-        return await self.respond(principal, body, headers, client_fmt, t0, wire)
+        # The gateway's own keys (``_meritorder_*``) are never a client's to set.
+        return await self.respond(principal, without_internal(body), headers, client_fmt, t0, wire)
 
     async def respond(self, principal: Principal, body: Any, headers: dict, client_fmt: str, t0: float, wire: str = "",
                       tags: dict | None = None) -> Response:
@@ -809,7 +810,9 @@ class Gateway:
             except ResponsesError as e:
                 return self.reject(client_fmt, 400, str(e), "invalid_request_error")
             if turn is not None and turn.session_id and not any(headers.get(h) for h in SESSION_HEADERS):
-                headers["x-meritorder-session"] = turn.session_id  # the chain's or conversation's: it stays on its route
+                # The chain's or conversation's: it stays on its route. A copy: the caller's headers may serve other turns
+                # (a WebSocket connection's), which have their own sessions.
+                headers = {**headers, "x-meritorder-session": turn.session_id}
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return self.reject(client_fmt, 400, "request body must be a JSON object with a 'messages' list", "invalid_request_error")
         # A chat request asking for an image (an image model, or modalities with "image") is made by the images path and
@@ -1216,7 +1219,7 @@ class Gateway:
 
         rc_key = None
         if wanted(team.response_cache, headers) and wire != "responses":
-            rc_key = cache_key(client_fmt, body, principal.team, principal.user_id, team.response_cache)
+            rc_key = cache_key(client_fmt, body, principal.team, principal.user_id, team.response_cache, headers)
             hit = await self.state.get_json(rc_key)
             if hit:
                 return self.cached_response(hit, principal, decision, client_fmt, session, stream, tags, t0)
@@ -1279,7 +1282,8 @@ class Gateway:
                 if resp.events is not None:
                     limit = cand.backend.cfg.first_byte_timeout()
                     resp = await start_stream(resp, cand.backend.format, cand.backend.name,
-                                              max(1.0, limit - (time.monotonic() - sent_at)) if limit else None)
+                                              max(1.0, limit - (time.monotonic() - sent_at)) if limit else None,
+                                              self.cfg.routing.stream_commit_seconds)
                 else:
                     check_body(resp, cand.backend.format, cand.backend.name)
             except BackendError as e:
@@ -1556,6 +1560,10 @@ class Gateway:
             choice = (d.get("choices") or [{}])[0]
             return choice.get("finish_reason") == "content_filter", resp, usage_from_openai(d.get("usage"))
         assert resp.events is not None
+        if not resp.content_started:
+            # The stream is the client's already (it waited long enough for content, routing.stream_commit_seconds):
+            # reading on for a refusal would keep it waiting.
+            return False, resp, Usage()
         it = resp.events.__aiter__()
         buffered: list[SSEEvent] = []
         tracker = UsageTracker(fmt)
@@ -1812,7 +1820,9 @@ class Gateway:
             ctx.sample.answer = reply_text(data, backend_fmt)  # in memory, for the judge (judged.py)
         costs = self.costs(ctx, usage, 200)
         self.spawn(self.persist(ctx, usage, costs, 200, None, None))
-        if ctx.cache_key:
+        # Kept only as the model finished it, and as it wrote it: not a reply cut off (max_tokens, a content filter), nor
+        # one the guard changed (a blocked tool call, for a session that had read untrusted content).
+        if ctx.cache_key and cacheable(ctx.client_fmt, out) and not (guard is not None and guard.blocked):
             ttl = ctx.team.response_cache.ttl_seconds
             self.spawn(self.state.set_json(ctx.cache_key, {"response": out, "cost": costs.actual, "model": ctx.cand.model.name}, ttl))
         return JSONResponse(out, headers=self.response_headers(ctx, costs))
@@ -1897,12 +1907,29 @@ class Gateway:
             await keep()  # when that was the end of the response
             return out
 
+        assert resp.events is not None
+        src = Reader(resp.events)
+        keepalive = self.cfg.routing.stream_keepalive_seconds or None
+
         async def gen():
             ttft: int | None = None
             status, error = 200, None
+            begun = resp.content_started  # the reply's content has started: the time to the first token is counted from it
+            sent = False
             try:
-                assert resp.events is not None
-                async for ev in resp.events:
+                if not begun:
+                    # Committed to before any content (routing.stream_commit_seconds): bytes now, so the client and
+                    # whatever is between it and the gateway see a live connection while the model reasons.
+                    yield KEEPALIVE
+                while True:
+                    try:
+                        ev = await src.next(keepalive)
+                    except StopAsyncIteration:
+                        break
+                    if ev is None:  # silent for a while: say the stream is alive
+                        yield ANTHROPIC_PING if sent and ctx.client_fmt == "anthropic" and not ctx.wire else KEEPALIVE
+                        continue
+                    begun = begun or _started(ev, backend_fmt)
                     tracker.feed(ev)
                     if status < 400 and '"error"' in ev.data and (found := error_in(ev.json(), backend_fmt)):
                         # The provider failed after the stream started: the client gets its error as it came, and the
@@ -1914,12 +1941,17 @@ class Gateway:
                     # The guard may hold a tool call until it's complete, and replace it (response_guard.py).
                     for g in (guard.feed(ev) if guard is not None else [ev]):
                         for o in await relay(g):
-                            if ttft is None:
+                            if ttft is None and begun:
                                 ttft = int((time.monotonic() - ctx.t0) * 1000)
+                            sent = True
                             yield o.encode()
                 for g in (guard.finish() if guard is not None else []):
                     for o in await relay(g):
                         yield o.encode()
+                if status < 400 and not tracker.ended:
+                    # The stream stopped without the event that ends a reply (a finish or stop reason, [DONE]): the
+                    # provider or the connection cut it off. The client is told, and the ledger records a failure.
+                    raise CutOff("the stream ended before the reply was finished")
                 # After an error in the stream there is no normal finish: each API's stream ends with its error.
                 tail = converter.finish_events() if converter is not None and status < 400 else []
                 if to_responses is not None:
@@ -1932,7 +1964,13 @@ class Gateway:
                 status, error = 499, "client disconnected"
                 raise
             except Exception as e:  # upstream broke mid-stream
-                status, error = 502, f"{type(e).__name__}: {e}"
+                if isinstance(e, BackendError):  # a stream committed to before it sent anything, which then never did
+                    status, error = e.status, e.message
+                    self.backend_failed(ctx.cand.backend, ctx.cand.route.model, e, ctx.cand.model)
+                elif isinstance(e, CutOff):
+                    status, error = 502, f"{ctx.cand.backend.name}: {e}"
+                else:
+                    status, error = 502, f"{type(e).__name__}: {e}"
                 log.warning("stream from %s failed: %s", ctx.cand.backend.name, error)
                 if to_responses is not None:  # the Responses API's own way of saying so, kept as failed when stored
                     tail = to_responses.fail_events(f"upstream stream failed: {error}")
@@ -1944,7 +1982,10 @@ class Gateway:
                     yield event(body, "error" if ctx.client_fmt == "anthropic" else None).encode()
             finally:
                 try:
-                    await resp.aclose()
+                    try:
+                        await resp.aclose()
+                    finally:  # a client that went away cancels every wait here: the read under way is given up all the same
+                        await src.stop()
                 except Exception as e:  # noqa: BLE001 (closing a broken upstream mustn't lose the request's ledger row)
                     log.warning("closing the stream from %s failed: %s", ctx.cand.backend.name, e)
                 finally:  # runs on a cancellation during the close too
@@ -1966,12 +2007,17 @@ class Gateway:
     def broken_off_usage(self, ctx: Ctx, tracker: UsageTracker, status: int) -> tuple[Usage, bool]:
         """What a stream that broke off used, and whether that's an estimate. The provider bills the whole prompt and
         what it wrote before it noticed, but OpenAI-style backends report usage only in the last chunk (and Claude's
-        message_start says 1 output token), so a client that went away (499) or a stream that broke (502) would be
-        recorded as nearly free. Where the provider didn't say, the prompt is the request's calibrated estimate, all of
+        message_start says 1 output token), so a client that went away (499), a stream that broke or was cut off (502),
+        or a provider's error in the stream after it had written something (its 500, 429 or 529) would be recorded as
+        nearly free. Where the provider didn't say, the prompt is the request's calibrated estimate, all of
         it as uncached input (what the cache held isn't known), and the output is what streamed, counted. The estimate
         stands in for a count the provider didn't send, never on top of one it did."""
         usage = tracker.usage
-        if status not in (499, 502):
+        if status < 400:
+            return usage, False
+        if status not in (499, 502) and (not tracker.streamed or usage.total_tokens):
+            # The provider's own error: before it wrote anything, nothing is known to be billed; and where it reported
+            # usage before failing (Claude's message_start), its count stands.
             return usage, False
         usage, estimated = replace(usage), False
         name = ctx.cand.model.name
@@ -2253,6 +2299,10 @@ def api_batch_price(cfg: Config, model: ModelConfig) -> Price:
     for route, bc in sorted(api, key=lambda x: batch_api(x[1])[0] is None):
         return route.batch_price(bc)
     return api_price(cfg, model).for_batch(BATCH_DISCOUNT)
+
+
+KEEPALIVE = b": keepalive\n\n"  # an SSE comment: bytes on the connection that no client reads as an event
+ANTHROPIC_PING = b'event: ping\ndata: {"type": "ping"}\n\n'  # the Messages API's own, once its message has started
 
 
 def _usage_only(ev: SSEEvent) -> bool:

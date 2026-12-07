@@ -852,7 +852,7 @@ each response's input and output, and each conversation's items, sealed with `ME
 | Who | Can |
 |---|---|
 | The person whose key made it, on the team it was made in | Read it, list its input items, chain from it, cancel it (background), delete it |
-| A role listed in the team's `stored_responses.readers` | Read and chain from it: admins from any team, the other roles on the same team. Not delete it |
+| A role listed in the team's `stored_responses.readers` | Read and chain from it: admins from any team, the other roles on the same team. Not delete it, and not add to a conversation (items, or a turn in it) |
 | Anyone else, admins included | Nothing: it's 404 to them, as if it didn't exist |
 
 - **A response belongs to its person and team.** Someone moved to another team can't read or chain from what they

@@ -1770,7 +1770,9 @@ blocks the prompt or stops with `SAFETY`, `RECITATION` and the like, which the g
 `content_filter`). For `auto` requests, Merit Order retries on the next eligible model:
 
 - Streams are buffered only until the first content arrives, so a refusal before any content is
-  retried invisibly; one that arrives after content has started streams through.
+  retried invisibly; one that arrives after content has started streams through. So does one that comes after the
+  gateway stopped waiting for content (`routing.stream_commit_seconds`, 10 s:
+  [02](02-request-flow.md#while-a-stream-hasnt-started)).
 - The refused attempt is recorded in the ledger (it cost tokens), and the response carries
   `x-meritorder-refused-by`.
 - A model the client named is never substituted. Teams can turn this off (`refusal_fallback: false`).

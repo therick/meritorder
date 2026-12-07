@@ -286,8 +286,12 @@ class ChatToResponsesStream:
         self.started = False
         self.output: list[dict] = []
         self.msg: dict | None = None  # open message item
-        self.calls: dict[int, dict] = {}  # chat tool index -> the call's item
-        self.raw: dict[int, tuple[dict | None, str, InputStream]] = {}  # chat tool index -> (entry, the function's name, arguments)
+        self.calls: dict[int, dict] = {}  # call number -> the call's item
+        self.raw: dict[int, tuple[dict | None, str, InputStream]] = {}  # call number -> (entry, the function's name, arguments)
+        # chat tool index -> the number of the call now on it, and that call's id as the provider gave it (a new id on an
+        # index is another call: some providers send parallel calls all on index 0)
+        self.at: dict[int, int] = {}
+        self.call_ids: dict[int, str | None] = {}
         self.usage = Usage()
         self.finish: str | None = None
         self.error: str | None = None  # the provider's error in the stream: the response ends failed with it
@@ -374,8 +378,11 @@ class ChatToResponsesStream:
             if isinstance(delta.get("refusal"), str) and delta["refusal"]:
                 out += self._write("refusal", delta["refusal"])
             for tc in delta.get("tool_calls") or []:
-                i = tc.get("index", 0)
+                at = tc.get("index", 0)
                 fn = tc.get("function") or {}
+                if at not in self.at or (tc.get("id") and self.call_ids.get(at) and tc["id"] != self.call_ids[at]):
+                    self.at[at], self.call_ids[at] = len(self.calls), tc.get("id")
+                i = self.at[at]
                 if i not in self.calls:
                     out += self._close_msg()
                     entry = entry_for(self.tools, fn.get("name", ""))

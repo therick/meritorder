@@ -16,6 +16,7 @@ from ..formats import gemini_upstream as gemini
 from ..formats.assemble import anthropic_message, openai_completion, plain_content
 from ..formats.responses_upstream import PROVIDER_CHAIN, chat_to_responses_request, responses_to_chat_completion, to_chat_stream
 from ..formats.sse import event, iter_sse
+from ..formats.translate import UsageTracker
 from .auth import BackendAuthProvider
 from .base import RETRYABLE_STATUS, Backend, BackendError, UpstreamResponse
 from ..guards import LARGE
@@ -277,8 +278,10 @@ class HTTPBackend(Backend):
 
         assert resp.events is not None
         events: list[dict] = []
+        tracker = UsageTracker(self.format)  # for whether the reply was ended, or the stream cut off
         try:
             async for ev in resp.events:
+                tracker.feed(ev)
                 d = ev.json()
                 if d is None:
                     continue
@@ -291,6 +294,8 @@ class HTTPBackend(Backend):
             raise BackendError(502, f"{self.name}: the stream broke off: {type(e).__name__}: {e}", retryable=True)
         finally:
             await resp.aclose()
+        if not tracker.ended:  # half a reply isn't the reply: another source can take the request
+            raise BackendError(502, f"{self.name}: the stream ended before the reply was finished", retryable=True)
         body = anthropic_message(events) if self.format == "anthropic" else openai_completion(events)
         return UpstreamResponse(resp.status, resp.headers, body=body)
 

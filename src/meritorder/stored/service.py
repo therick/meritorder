@@ -280,7 +280,8 @@ class StoredResponses:
             if prev.get("upstream_id"):
                 turn.provider_previous = {"backend": prev["backend"], "model": prev["upstream_model"], "id": prev["upstream_id"]}
         elif cid:
-            conv = await self.conversation_row(p, str(cid))
+            # A turn adds its input and its answer to the conversation: only its owner may (a reader reads, no more).
+            conv = await self.conversation_row(p, str(cid), owner=True)
             items = await self.store.conversation_items(conv["id"])
             turn.conversation, turn.session_id = conv, conv["session_id"]
             turn.conversation_upto = items[-1]["seq"] if items else 0

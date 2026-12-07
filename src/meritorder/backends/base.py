@@ -54,6 +54,9 @@ class UpstreamResponse:
     # it (known once a stream has started), and whether this turn went as the previous one's continuation there.
     provider_response_id: str | None = None
     provider_chained: bool = False
+    # A stream's content has started (failover.start_stream). False: the gateway stopped waiting for it and gave the
+    # stream to the client as it was (routing.stream_commit_seconds).
+    content_started: bool = True
     # A reply that isn't JSON (audio, plain text, subtitles) from a media endpoint (media.py); its type is in ``headers``.
     raw: bytes | None = None
 

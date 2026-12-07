@@ -493,7 +493,10 @@ async def test_a_stream_that_fails_after_content_still_records_the_tokens_gemini
 
 async def test_blocks_are_refusals_auto_retries_and_a_named_model_returns(monkeypatch):
     blocked = {"promptFeedback": {"blockReason": "SAFETY"}, "usageMetadata": {"promptTokenCount": 9, "totalTokenCount": 9}}
-    gw = gateway(monkeypatch, Upstream(lambda req: stream_response(sse(blocked)) if "alt=sse" in str(req.url) else httpx.Response(200, json=blocked)))
+    ok = (b'data: {"id":"c","choices":[{"index":0,"delta":{"content":"from or"}}]}\n\n'
+          b'data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    gw = gateway(monkeypatch, Upstream(lambda req: stream_response(sse(blocked)) if "alt=sse" in str(req.url) else httpx.Response(200, json=blocked)),
+                 Upstream(lambda req: stream_response(ok) if json.loads(req.content).get("stream") else httpx.Response(200, json=OPENAI_OK)))
     body = {"model": "auto", "max_tokens": 50, "messages": [{"role": "user", "content": "how do locks work"}]}
     r = await post(gw, body, **{"x-route-floor": "general:3"})
     assert r.status_code == 200 and r.headers["x-meritorder-model"] == "h" and r.headers["x-meritorder-refused-by"] == "g"

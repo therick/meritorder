@@ -193,17 +193,21 @@ def test_cache_key_ignores_transport_fields_and_respects_scope():
 
 def test_replay_stream_anthropic_text_and_tool_use():
     resp = {"id": "msg", "type": "message", "role": "assistant", "model": "m", "stop_reason": "tool_use",
-            "content": [{"type": "text", "text": "Let me look."}, {"type": "thinking", "thinking": "skip"},
+            "content": [{"type": "text", "text": "Let me look."}, {"type": "thinking", "thinking": "hm", "signature": "sig"},
                         {"type": "tool_use", "id": "tu1", "name": "read", "input": {"path": "a.py"}}],
             "usage": {"input_tokens": 5, "output_tokens": 9}}
     evs = replay_stream("anthropic", resp)
-    assert [e.event for e in evs] == ["message_start", "content_block_start", "content_block_delta", "content_block_stop",
-                                      "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]
+    block = ["content_block_start", "content_block_delta", "content_block_stop"]
+    assert [e.event for e in evs] == ["message_start", *block, "content_block_start", "content_block_delta", "content_block_delta",
+                                      "content_block_stop", *block, "message_delta", "message_stop"]
     assert evs[0].json()["message"]["content"] == []
     assert evs[2].json()["delta"] == {"type": "text_delta", "text": "Let me look."}
-    assert evs[4].json()["content_block"] == {"type": "tool_use", "id": "tu1", "name": "read", "input": {}} and evs[4].json()["index"] == 2
-    assert evs[5].json()["delta"] == {"type": "input_json_delta", "partial_json": '{"path": "a.py"}'}
-    assert evs[7].json()["delta"]["stop_reason"] == "tool_use" and evs[7].json()["usage"] == {"output_tokens": 9}
+    # The thinking block is replayed too, with its signature: every block keeps its place, so the indexes have no gap.
+    assert evs[4].json() == {"type": "content_block_start", "index": 1, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}
+    assert [e.json()["delta"] for e in evs[5:7]] == [{"type": "thinking_delta", "thinking": "hm"}, {"type": "signature_delta", "signature": "sig"}]
+    assert evs[8].json()["content_block"] == {"type": "tool_use", "id": "tu1", "name": "read", "input": {}} and evs[8].json()["index"] == 2
+    assert evs[9].json()["delta"] == {"type": "input_json_delta", "partial_json": '{"path": "a.py"}'}
+    assert evs[11].json()["delta"]["stop_reason"] == "tool_use" and evs[11].json()["usage"] == {"output_tokens": 9}
 
 
 def test_replay_stream_openai_with_tool_calls():

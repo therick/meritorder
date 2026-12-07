@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from .auth import AuthError, Principal
 from .formats.responses import request_echo
+from .formats.responses_tools import without_internal
 from .formats.sse import iter_sse
 
 log = logging.getLogger("meritorder.responses_ws")
@@ -193,7 +194,7 @@ class ResponsesSocket:
         from .stored.service import StoredError, normalize_input
 
         t0 = time.monotonic()
-        body = {k: v for k, v in msg.items() if k not in ENVELOPE}
+        body = without_internal({k: v for k, v in msg.items() if k not in ENVELOPE})
         if body.get("background"):
             return await self.error(lane, 400, "background isn't supported over WebSocket: use POST /v1/responses", param="background")
         try:
@@ -220,7 +221,7 @@ class ResponsesSocket:
         body["input"], body["stream"] = items, True
         if msg.get("generate") is False:
             return await self.prepare(lane, principal, body, prev if history is not None else None)
-        resp = await self.gw.respond(principal, body, self.headers, "openai", t0, wire="responses")
+        resp = await self.gw.respond(principal, body, dict(self.headers), "openai", t0, wire="responses")  # each turn its own
         if not isinstance(resp, StreamingResponse):  # refused before anything was sent upstream, or every route failed
             err = (json.loads(bytes(resp.body)).get("error") or {}) if resp.body else {}
             # A stored chain that isn't there (any 404 of a turn chaining from what the gateway stored): Codex then resends all.

@@ -1491,6 +1491,14 @@ class RoutingConfig(BaseModel):
     shadow_knee: float = 0.6  # self-hosted utilization where the shadow price starts rising
     shadow_floor: float = 0.02  # shadow price below the knee, as a fraction of API price
     max_attempts: int = Field(default=3, ge=1)  # backends tried per request; 0 would try none
+    # A stream is held back until its first content, so a failure before then can go to another backend. A model that
+    # reasons for a minute sends none for a minute, and clients and proxies give up on a silent connection: this long
+    # after the backend answered, the gateway commits to the stream (headers and what came so far go to the client) and
+    # failover is over for the request. None: wait for content however long it takes (decision 91).
+    stream_commit_seconds: float | None = Field(default=10.0, gt=0)
+    # While a stream is silent, a keepalive goes to the client this often (an SSE comment; Anthropic's ping once its
+    # message has started). None: none are sent.
+    stream_keepalive_seconds: float | None = Field(default=15.0, gt=0)
     # Reasoning effort for `auto` requests by quality-floor level (levels not listed keep the model default).
     # Set for every level so a model runs the same way whichever it is (Opus 5.5 and Haiku 5.5 default to medium,
     # most others to high), and evals measure each level at the effort it's served with.
