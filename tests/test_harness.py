@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from meritorder import harness
 
 
@@ -31,6 +33,47 @@ def test_write_claude_code(tmp_path, monkeypatch):
     assert data["env"]["ANTHROPIC_BASE_URL"] == "http://gw:8080"
     assert data["env"]["CLAUDE_CODE_GATEWAY_HINT_HEADERS"] == "1"  # else no x-claude-code-request-class
     assert data["apiKeyHelper"].startswith("cat ")
+
+
+def test_setup_codex_keeps_multi_line_values(tmp_path, monkeypatch):
+    """A line inside a multi-line string or array is part of a value, whatever it looks like: not a key to replace, and
+    not the start of a table."""
+    import tomllib
+
+    monkeypatch.setattr(harness, "KEY_FILE", tmp_path / "api_key")
+    existing = ('model = "x"\n'
+                'notes = """\nmodel_provider = "keepme"\n[model_providers.meritorder]\nmodel = "kept too" # \\""" still inside\n"""\n'
+                "literal = '''\nmodel = 1\n[not.a.table]\n'''\n"
+                'notify = [\n  "a # not a comment",\n  [1, 2],\n  """\nmodel = "in an array"\n""",\n]\n'
+                '"model_context_window" = 5\n'
+                "[model_providers.other]\nname = \"o\"\n\n[model_providers.meritorder] # old\nname = \"old\"\nextra = '''\n[profiles.lost]\n'''\n"
+                "[profiles.fast]\nmodel = \"y\"\n")
+    before = tomllib.loads(existing)
+    path = tmp_path / "config.toml"
+    path.write_text(existing)
+    harness.write_codex("http://gw:8080", path, "auto", 1000)
+    after = tomllib.loads(path.read_text())
+    assert after["model_provider"] == "meritorder" and after["model"] == "auto" and after["model_context_window"] == 1000
+    for key in ("notes", "literal", "notify"):
+        assert after[key] == before[key]
+    assert "keepme" in after["notes"] and after["notify"][2] == 'model = "in an array"\n'
+    assert after["profiles"] == {"fast": {"model": "y"}} and after["model_providers"]["other"] == {"name": "o"}
+    assert after["model_providers"]["meritorder"]["name"] == "Merit Order" and "extra" not in after["model_providers"]["meritorder"]
+    text = path.read_text()
+    assert harness.write_codex("http://gw:8080", path, "auto", 1000).read_text() == text  # and again changes nothing
+
+
+def test_setup_leaves_a_config_file_it_cannot_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "KEY_FILE", tmp_path / "api_key")
+    for name, text, write in (("settings.json", "{ // a comment\n}", lambda p: harness.write_claude_code("http://gw", p)),
+                              ("settings.json", "[1]", lambda p: harness.write_claude_code("http://gw", p)),
+                              ("models.json", "{ broken", lambda p: harness.write_pi("http://gw", [], p.parent)),
+                              ("config.toml", 'model = "x\n', lambda p: harness.write_codex("http://gw", p))):
+        path = tmp_path / name
+        path.write_text(text)
+        with pytest.raises(harness.ConfigFileError, match="nothing was changed"):
+            write(path)
+        assert path.read_text() == text and not list(tmp_path.glob("*.bak"))
 
 
 async def test_pi_session_header_is_used(client, gateway):

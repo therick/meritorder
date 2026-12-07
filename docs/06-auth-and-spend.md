@@ -55,6 +55,10 @@ rotates the key without touching them. pi is configured to send its session ID a
 to add cache breakpoints, which Merit Order uses for sticky routing and caching. `setup pi` keeps the
 previous `models.json` as `models.json.bak`.
 
+`setup --key <key>` saves that key to the key file when it differs from the one there (the harnesses read
+the file, not the flag). A harness config that isn't valid JSON or TOML is left as it is, and setup says
+which file to fix.
+
 `setup claude-code` writes to Claude Code's settings file: `$CLAUDE_CONFIG_DIR/settings.json` when that's
 set, else `~/.claude/settings.json`, or the folder given with `--config-dir` (then start Claude Code
 with `CLAUDE_CONFIG_DIR=<folder> claude`). It sets:
@@ -473,7 +477,8 @@ bearer_token_env_var = "MERITORDER_API_KEY"
 ```
 
 `GET /v1/mcp/servers` lists the servers the caller's team may use. Name a server in the agent as it's named here, so
-request screening recognizes its tools (`mcp__<server>__<tool>`).
+request screening recognizes its tools (`mcp__<server>__<tool>`). Agents write a character a tool name can't hold as
+`_` (the tools of `my.docs` are `mcp__my_docs__…`); both spellings are recognized.
 
 **How the gateway signs in to a server** (`auth.type`):
 
@@ -494,10 +499,22 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
   the agent) is recorded as `changed`. With `pinning: enforce` the changed tool is hidden, and calls to it refused, until
   an admin reviews the old and new definitions on the Tools page and approves the new one; with `new_tools: hold`, a
   tool first seen waits for approval too. `pinning: shadow` (the default) records and changes nothing.
+* **The server's instructions.** A server may send `instructions` when a session starts, and agents put them in front
+  of the model. They're pinned like a tool's definition and listed on the Tools page as `(server instructions)`:
+  a change is recorded, and with `pinning: enforce` changed instructions are left out of the answer until an admin
+  approves them there (new ones wait too with `new_tools: hold`).
 * **Descriptions that address the model** (`<IMPORTANT>`, "don't tell the user", paths like `~/.ssh`), and hidden
-  Unicode in them, are flagged on the Tools page.
+  Unicode in them, are flagged on the Tools page, for tools and for the server's instructions. The same is counted
+  (`meritorder_mcp_findings_total`) for what a server lists as prompts, resources and resource templates; those aren't
+  pinned, held or filtered by team.
 * **Keys** (the same patterns as request screening) in a call's arguments or a tool's result. With `secrets: block`, a
   call whose arguments carry one is refused, and one in a result is replaced with `[key removed by Merit Order: <kind>]`.
+  The whole message is read, object keys included, up to the size limits (4 MB for a request, 32 MB for an answer or
+  one event). A prompt's text (`prompts/get`) and a resource's contents (`resources/read`) are scanned as a tool's
+  result is.
+* **Every tool call.** Each `tools/call` is checked, in a batch too. One sent without an `id` (a JSON-RPC
+  notification, which has no answer) is refused with a 400 and never sent on, as is a batch with two requests under
+  one `id`.
 * **A per-person limit** on tool calls a minute.
 * **Sessions.** A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.
 
@@ -510,8 +527,17 @@ every team on the Tools page; team leads see their own team's calls. `meritorder
 `meritorder_mcp_findings_total` and `meritorder_mcp_call_seconds` carry the same for alerts.
 
 **Transport.** MCP's Streamable HTTP (2025-03-26 and later): POSTs answered with JSON or an event stream, the GET
-stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, except tool
-lists, tool calls and tool results. Servers that only speak stdio need a bridge that serves them over HTTP.
+stream for the server's own messages, and DELETE to end a session. Servers that only speak stdio need a bridge that
+serves them over HTTP.
+
+The gateway parses every answer and writes it again, so nothing reaches the agent that the checks didn't read
+([decision 90](09-decisions.md)). The media type is compared without case or parameters. A 2xx answer that is neither
+JSON-RPC in `application/json` nor `text/event-stream` gets a 502; an error status keeps its status, with the
+gateway's own message in place of a body it couldn't read. In an event stream, lines end at CR, LF or CRLF only, a
+leading byte order mark is dropped, each event is written again from its `event`, `id`, `retry` and `data` fields, and
+an event whose data isn't a JSON-RPC message is dropped (counted as `unreadable_event`). Anything with a `result` or an
+`error` is treated as an answer. What isn't checked: the server's own requests and notifications (sampling,
+elicitation, progress, log messages) pass through as they are.
 
 #### Signing agents in
 

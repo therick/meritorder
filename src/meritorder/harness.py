@@ -31,6 +31,23 @@ def saved() -> dict:
         return {}
 
 
+class ConfigFileError(Exception):
+    """A harness's own config file can't be read as what it should be, or can't be edited safely; setup leaves it alone."""
+
+
+def _json_object(path: Path) -> dict:
+    """A harness's JSON config file ({} when there's none yet)."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:
+        raise ConfigFileError(f"{path} isn't valid JSON ({e}). Fix it or move it away, then run setup again; nothing was changed.") from None
+    if not isinstance(data, dict):
+        raise ConfigFileError(f"{path} isn't a JSON object. Fix it or move it away, then run setup again; nothing was changed.")
+    return data
+
+
 def key_command() -> str:
     return f"!cat {shlex.quote(str(KEY_FILE))}"
 
@@ -73,10 +90,7 @@ def pi_provider(gateway: str, models: list[dict]) -> dict:
 def write_pi(gateway: str, models: list[dict], agent_dir: Path | None = None) -> Path:
     agent_dir = agent_dir or Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent"))
     path = agent_dir / "models.json"
-    try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        data = {}
+    data = _json_object(path)
     data.setdefault("$schema", "https://pi.dev/schemas/models.schema.json")
     data.setdefault("providers", {})["meritorder"] = pi_provider(gateway, models)
     agent_dir.mkdir(parents=True, exist_ok=True)
@@ -95,6 +109,38 @@ CODEX_PROVIDER = "meritorder"
 _CODEX_TOP = ("model_provider", "model", "model_context_window")  # the top-level keys setup sets
 
 
+def _toml_state(line: str, quote: str | None, depth: int) -> tuple[str | None, int]:
+    """Where a TOML line leaves off: inside a multi-line string (its quotes, else None), and how deep in a multi-line
+    array. ``quote`` and ``depth`` are where the line before left off."""
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote:  # in a multi-line string only its closing quotes matter
+            if quote == '"""' and c == "\\":
+                i += 2
+            elif line.startswith(quote, i):
+                i += 3
+                while i < n and line[i] == c:  # up to two more quotes may end the string's own text
+                    i += 1
+                quote = None
+            else:
+                i += 1
+        elif c == "#":
+            break
+        elif line.startswith(('"""', "'''"), i):
+            quote = line[i : i + 3]
+            i += 3
+        elif c in "\"'":  # a string on one line
+            i += 1
+            while i < n and line[i] != c:
+                i += 2 if c == '"' and line[i] == "\\" else 1
+            i += 1
+        else:
+            depth += (c == "[") - (c == "]")
+            i += 1
+    return quote, max(depth, 0)
+
+
 def codex_config(gateway: str, existing: str = "", model: str | None = "auto", context_tokens: int | None = None) -> str:
     """Codex CLI's config.toml with Merit Order as its model provider (Codex's config reference, read 15 November 2026).
 
@@ -104,19 +150,26 @@ def codex_config(gateway: str, existing: str = "", model: str | None = "auto", c
     kept; only the provider's table and the top-level keys set here are replaced."""
     top: list[str] = []
     rest: list[str] = []
-    in_table = skip = False
+    in_table = skip = drop = False
+    quote, depth = None, 0  # inside a multi-line string or array a line is the rest of a value: never a table or a key
     replaced = {"model_provider", *(("model", "model_context_window") if model else ())}
-    for line in existing.splitlines():
+    for line in existing.split("\n"):  # TOML's own line ends (a form feed or U+2028 inside a string isn't one)
+        line = line.removesuffix("\r")
         s = line.strip()
-        if s.startswith("["):
+        inside = bool(quote or depth)
+        if not inside and s.startswith("["):
             in_table = True
-            name = s.strip("[]").strip().strip('"')
+            name = s.split("#", 1)[0].strip().strip("[]").strip().strip('"')
             skip = name == f"model_providers.{CODEX_PROVIDER}" or name.startswith(f"model_providers.{CODEX_PROVIDER}.")
+        else:
+            quote, depth = _toml_state(line, quote, depth)
         if skip:
             continue
         if not in_table:
-            key = s.split("=", 1)[0].strip() if "=" in s and not s.startswith("#") else None
-            if key not in replaced:
+            if not inside:  # a key (or a comment or blank line); a value's later lines go where its first line went
+                key = s.split("=", 1)[0].strip().strip("\"'") if "=" in s and not s.startswith("#") else None
+                drop = key in replaced
+            if not drop:
                 top.append(line)
         else:
             rest.append(line)
@@ -153,8 +206,27 @@ def write_codex(gateway: str, config_path: Path | None = None, model: str | None
 
     path = config_path or codex_home() / "config.toml"
     existing = path.read_text() if path.exists() else ""
+    try:
+        before = tomllib.loads(existing)
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigFileError(f"{path} isn't valid TOML ({e}). Fix it or move it away, then run setup again; nothing was changed.") from None
     text = codex_config(gateway, existing, model, context_tokens)
-    tomllib.loads(text)  # never leave Codex a file it can't read
+    # Never leave Codex a file it can't read, or one that lost a setting: what setup doesn't set must read as it did.
+    ours = {"model_provider", *(_CODEX_TOP[1:] if model else ())}
+
+    def others(data: dict) -> dict:
+        kept = {k: v for k, v in data.items() if k not in ours and k != "model_providers"}
+        providers = data.get("model_providers", {})
+        kept["model_providers"] = {k: v for k, v in providers.items() if k != CODEX_PROVIDER} if isinstance(providers, dict) else providers
+        return kept
+
+    try:
+        same = others(tomllib.loads(text)) == others(before)
+    except tomllib.TOMLDecodeError:
+        same = False
+    if not same:
+        raise ConfigFileError(f"{path} is laid out in a way setup can't edit safely; nothing was changed. Add the provider by hand: "
+                              "`meritorder setup codex --config-dir <an empty folder>` writes the lines to copy.")
     if path.exists():
         path.with_suffix(".toml.bak").write_text(existing)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,10 +248,7 @@ def write_claude_code(gateway: str, settings_path: Path | None = None, model: st
     (the window the gateway reports for that model) is passed on, and the name is added to the /model picker.
     """
     path = settings_path or claude_config_dir() / "settings.json"
-    try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        data = {}
+    data = _json_object(path)
     if path.exists():
         path.with_suffix(".json.bak").write_text(path.read_text())
     env = data.setdefault("env", {})

@@ -390,6 +390,53 @@ def test_login_with_a_password_on_a_gateway_with_local_accounts(monkeypatch, cap
     assert harness.KEY_FILE.read_text().strip() == "mo-pw"
     assert sent[-1] == {"email": "pat@example.com", "password": "right one", "code": "123456"}
 
+    # No terminal to ask on (a script, a pipe that ended): one line, not a traceback.
+    def no_input(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", no_input)
+    with pytest.raises(SystemExit, match="no terminal to answer on.*meritorder use-key"):
+        cli.main(["login", "--gateway", "http://gw.test", *extra])
+
+
+@pytest.mark.parametrize("command", [["usage"], ["usage", "--bills"], ["setup", "pi"], ["setup", "codex"], ["login"]])
+def test_a_gateway_that_cannot_be_reached_is_one_line(command):
+    args = [*command, "--gateway", "http://127.0.0.1:1", *(["--key", "mo-x"] if command[0] != "login" else [])]
+    with pytest.raises(SystemExit, match=r"could not reach http://127\.0\.0\.1:1 \(ConnectError"):
+        cli.main(args)
+
+
+def test_setup_says_when_a_harness_config_cannot_be_read(live, tmp_path):
+    for harness_name, path, text, what in (("claude-code", tmp_path / "home" / ".claude" / "settings.json", "{ // comment\n}", "valid JSON"),
+                                           ("pi", tmp_path / "pi" / "models.json", "{ broken", "valid JSON"),
+                                           ("codex", tmp_path / "home" / ".codex" / "config.toml", "model = [", "valid TOML")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        with pytest.raises(SystemExit, match=f"{re.escape(str(path))} isn't {what}"):
+            cli.main(["setup", harness_name, "--gateway", live.url, "--key", TEST_KEY])
+        assert path.read_text() == text
+
+
+def test_setup_with_a_new_key_replaces_the_saved_one(live, tmp_path, capsys):
+    """The harnesses read the key file: a --key that left the old one there changed nothing."""
+    cli.main(["use-key", "mo-old-key", "--gateway", live.url])
+    with pytest.raises(SystemExit, match="could not list models"):
+        cli.main(["setup", "pi", "--gateway", live.url, "--key", "mo-wrong"])
+    assert harness.KEY_FILE.read_text().strip() == "mo-old-key"  # a key the gateway refused isn't saved
+    capsys.readouterr()
+    cli.main(["setup", "pi", "--gateway", live.url, "--key", TEST_KEY])
+    out = capsys.readouterr().out
+    assert harness.KEY_FILE.read_text().strip() == TEST_KEY and json.loads(harness.CREDENTIALS.read_text())["api_key"] == TEST_KEY
+    assert f"Replaced the key saved in {harness.KEY_FILE}" in out
+    # The count is of what was written: chat models, not the embedding model the gateway also lists.
+    written = json.loads((tmp_path / "pi" / "models.json").read_text())["providers"]["meritorder"]["models"]
+    listed = httpx.get(f"{live.url}/v1/models", headers={"authorization": f"Bearer {TEST_KEY}"}).json()["data"]
+    assert len(written) < len(listed) and f"({len(written)} models)" in out
+    for name in ("claude-code", "codex", "pi"):  # the same key, or the saved one: nothing to replace
+        cli.main(["setup", name, "--gateway", live.url, "--key", TEST_KEY])
+        cli.main(["setup", name, "--gateway", live.url])
+    assert "Replaced" not in capsys.readouterr().out and harness.KEY_FILE.read_text().strip() == TEST_KEY
+
 
 def install_idp(monkeypatch, poll, oidc=True, expires_in=60, exchange_status=200):
     """A fake gateway + identity provider for the OIDC device-code flow."""

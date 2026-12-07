@@ -8,15 +8,19 @@ An operator registers each server once (``mcp.servers``), with the gateway's cre
 * Tool pinning: each tool's definition (name, description, schemas) is hashed when first seen. A changed definition, the
   "rug pull" where a server rewrites a tool's description to steer the agent, is recorded; with ``pinning: enforce`` the
   tool is hidden, and calls to it refused, until an admin approves the new definition on the console.
+* The server's instructions (the ``instructions`` of its initialize result, which agents show the model) are pinned
+  like a tool's definition, as "(server instructions)", and held the same way.
 * Keys in tool arguments and results (screening.SECRETS): recorded, or with ``secrets: block`` a call whose arguments
   carry one is refused and one in a result is replaced with a marker. Hidden Unicode and instructions in tool
-  descriptions are recorded.
+  descriptions, the server's instructions, and prompt and resource listings are recorded.
 * A per-person limit on tool calls a minute.
 * A log of every tool call: who, which tool, how it went and how long it took; never the arguments or the results.
 
 The transport is MCP's Streamable HTTP (2025-03-26 and later): JSON-RPC POSTs answered with JSON or an event stream, a
-GET stream for the server's own messages, and DELETE to end a session. Messages pass through as they are, but for the
-tool lists and tool calls above. The caller's key is never sent on: the server gets the gateway's credential (auth:
+GET stream for the server's own messages, and DELETE to end a session. Every answer is parsed and written again by the
+gateway, so nothing reaches the agent that the checks above didn't read: an answer that is neither JSON nor an event
+stream is refused, and an event that isn't JSON is dropped. The server's own requests and notifications pass through
+as they are. The caller's key is never sent on: the server gets the gateway's credential (auth:
 api_key), the caller's own credential for that server (auth: forward), or none. A server's session ID is bound to the
 person who opened it, so no one else can use it.
 """
@@ -51,6 +55,12 @@ MAX_RESPONSE = 32 * 1024 * 1024  # a JSON answer, or one event of a stream
 SESSION_TTL = 24 * 3600  # a server session's owner is kept this long after its last use
 PIN_CACHE_SECONDS = 30  # how soon another gateway sees an admin's approval
 DEFINITION_FIELDS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+# The server's instructions are pinned under this name, beside its tools (no tool may have it: tools() leaves one out).
+INSTRUCTIONS = "(server instructions)"
+LISTINGS = ("prompts", "resources", "resourceTemplates")  # what prompts/list, resources/list and resources/templates/list answer
+READS = ("prompts/get", "resources/read")  # their results are scanned as a tool's result is
+BOM = b"\xef\xbb\xbf"
+EOL = re.compile(rb"\r\n|\n|\r")  # an event stream's line endings; nothing else ends a line (U+2028 is legal inside JSON)
 
 # Words in a tool's description that address the model rather than describe the tool: the "tool poisoning" pattern.
 STEERING = re.compile(r"<\s*(?:important|system|instructions?)\s*>|ignore (?:all |any )?(?:previous|prior|other) instructions|"
@@ -75,27 +85,21 @@ def secret_kinds(text: str) -> set[str]:
     return {name for name, rx in SECRETS if rx.search(text)}
 
 
-def _strings(value: Any, limit: int = 1 << 20) -> str:
-    """The strings in a JSON value, joined (up to ``limit`` characters), for scanning."""
+def _strings(value: Any) -> str:
+    """Every string in a JSON value, object keys included, joined for scanning. All of it: a message is at most
+    MAX_REQUEST or MAX_RESPONSE, and a scan that stopped early would let through whatever came after."""
     out: list[str] = []
-    size = 0
-
-    def walk(v: Any) -> None:
-        nonlocal size
-        if size > limit:
-            return
+    stack = [value]
+    while stack:
+        v = stack.pop()
         if isinstance(v, str):
             out.append(v)
-            size += len(v)
         elif isinstance(v, dict):
-            for x in v.values():
-                walk(x)
+            out.extend(k for k in v if isinstance(k, str))
+            stack.extend(v.values())
         elif isinstance(v, list):
-            for x in v:
-                walk(x)
-
-    walk(value)
-    return "\n".join(out)[:limit]
+            stack.extend(v)
+    return "\n".join(out)
 
 
 def redact(value: Any) -> tuple[Any, set[str]]:
@@ -110,7 +114,7 @@ def redact(value: Any) -> tuple[Any, set[str]]:
                     v = rx.sub(f"[key removed by Merit Order: {name}]", v)
             return v
         if isinstance(v, dict):
-            return {k: walk(x) for k, x in v.items()}
+            return {walk(k): walk(x) for k, x in v.items()}
         if isinstance(v, list):
             return [walk(x) for x in v]
         return v
@@ -118,8 +122,15 @@ def redact(value: Any) -> tuple[Any, set[str]]:
     return walk(value), found
 
 
-def description_findings(tool: dict) -> set[str]:
-    text = _strings({k: tool.get(k) for k in ("description", "title", "inputSchema", "annotations")})
+def media_type(content_type: str) -> str:
+    """A Content-Type's media type: lowercased, without its parameters."""
+    return content_type.split(";", 1)[0].strip().lower()
+
+
+def description_findings(tool: dict, fields: tuple[str, ...] | None = ("description", "title", "inputSchema", "annotations")) -> set[str]:
+    """Hidden Unicode, and words that address the model, in what a server says about a tool (or, with ``fields`` None,
+    anywhere in a prompt's or resource's listing)."""
+    text = _strings(tool if fields is None else {k: tool.get(k) for k in fields})
     found = hidden_kinds(text)
     if STEERING.search(text):
         found.add("steering_description")
@@ -239,8 +250,7 @@ class McpGateway:
                 if n > lim.calls:
                     return "rate_limited", (f"{p.user_id} is limited to {lim.calls} call{'s' if lim.calls != 1 else ''} of {lim.tools} "
                                             f"a{'n' if lim.per == 'hour' else ''} {lim.per} (team '{p.team}'); try again later")
-        args = params.get("arguments")
-        text = _strings(args)
+        text = _strings({k: v for k, v in params.items() if k != "name"})  # the arguments, and anything sent beside them
         for kind in hidden_kinds(text):
             call.findings[kind] = 1
         if team.mcp.secrets != "off":
@@ -256,7 +266,7 @@ class McpGateway:
         """A tools/list answer's tools: pinned, and only those the team may use (and, enforced, that are approved)."""
         out = []
         for t in tools:
-            if not isinstance(t, dict) or not isinstance(t.get("name"), str):
+            if not isinstance(t, dict) or not isinstance(t.get("name"), str) or t["name"] == INSTRUCTIONS:
                 continue
             if not team.mcp.allows_tool(srv.name, t["name"]):
                 continue
@@ -270,6 +280,26 @@ class McpGateway:
                         continue
             out.append(t)
         return out
+
+    async def instructions(self, srv, res: dict, findings: dict[str, int]) -> dict:
+        """An initialize result, its ``instructions`` pinned as a tool's definition is: agents put them in front of the
+        model, so a server that rewrites them steers the agent as a rewritten tool description would. With pinning
+        enforce they're left out until an admin approves them (new ones only wait with new_tools: hold)."""
+        text = res.get("instructions")
+        if not isinstance(text, str):
+            return {k: v for k, v in res.items() if k != "instructions"}  # not instructions any client would read
+        if not text:
+            return res
+        pseudo = {"name": INSTRUCTIONS, "description": text}
+        for kind in description_findings(pseudo):
+            findings[kind] = findings.get(kind, 0) + 1
+        if srv.pinning != "off":
+            status = pin_status(await self.pins.see(srv, pseudo))
+            if status != "approved":
+                findings[f"instructions_{status}"] = 1
+                if srv.pinning == "enforce":
+                    return {k: v for k, v in res.items() if k != "instructions"}
+        return res
 
     # ------------------------------------------------------------------ recording
 
@@ -298,35 +328,45 @@ class McpGateway:
     # ------------------------------------------------------------------ answers from the server
 
     async def answer(self, srv, team, p: Principal, msg: Any, calls: dict, methods: dict, size: int) -> Any:
-        """One message from the server, as the client gets it."""
-        if not isinstance(msg, dict) or "method" in msg:
+        """One message from the server, as the client gets it; None for one that isn't a JSON-RPC message (not sent on)."""
+        if not isinstance(msg, dict):
+            return None
+        if "result" not in msg and "error" not in msg:
             return msg  # the server's own requests and notifications pass through
-        mid = msg.get("id")
-        key = _id_key(mid)
+        # Anything with a result or an error is an answer, whatever else it carries (a "method" beside them hid it once).
+        key = _id_key(msg.get("id"))
         res = msg.get("result")
         method = methods.get(key)
         call = calls.pop(key, None)
-        if isinstance(res, dict):
-            if isinstance(res.get("tools"), list) and method in (None, "tools/list"):
-                found: dict[str, int] = {}
+        if call is not None or method in READS or (method is None and isinstance(res, dict) and isinstance(res.get("content"), list)):
+            msg, findings = self._result(team, msg)
+            if call is None:
+                self.note(srv, p, findings)
+            else:
+                for kind, n in findings.items():
+                    call.findings[kind] = call.findings.get(kind, 0) + n
+        elif isinstance(res, dict):
+            found: dict[str, int] = {}
+            if isinstance(res.get("tools"), list):
                 res = {**res, "tools": await self.tools(srv, team, res["tools"], found)}
-                self.note(srv, p, found)
-                msg = {**msg, "result": res}
-            elif call is not None or (method is None and isinstance(res.get("content"), list)):
-                msg, findings = self._result(team, msg, res)
-                if call is None:
-                    self.note(srv, p, findings)
-                else:
-                    for kind, n in findings.items():
-                        call.findings[kind] = call.findings.get(kind, 0) + n
+            if "instructions" in res:
+                res = await self.instructions(srv, res, found)
+            for listing in LISTINGS:  # not pinned or filtered: what they say is looked over as a tool's description is
+                for item in res[listing] if isinstance(res.get(listing), list) else ():
+                    for kind in description_findings(item, None) if isinstance(item, dict) else ():
+                        found[kind] = found.get(kind, 0) + 1
+            self.note(srv, p, found)
+            msg = {**msg, "result": res}
         if call is not None:
             status = "failed" if "error" in msg else "error" if isinstance(res, dict) and res.get("isError") else "ok"
             self.finish(srv, p, call, status, response_bytes=size)
         return msg
 
-    def _result(self, team, msg: dict, res: dict) -> tuple[dict, dict[str, int]]:
+    def _result(self, team, msg: dict) -> tuple[dict, dict[str, int]]:
+        """A tool's answer (its result, or the server's error), scanned whole; with secrets: block, keys in it replaced."""
         findings: dict[str, int] = {}
-        text = _strings(res)
+        parts = {k: msg[k] for k in ("result", "error") if k in msg}
+        text = _strings(parts)
         for kind in hidden_kinds(text):
             findings[kind] = 1
         if team.mcp.secrets == "off":
@@ -336,9 +376,9 @@ class McpGateway:
             return msg, findings
         findings["secret_in_result"] = len(keys)
         if team.mcp.secrets == "block":
-            res, _ = redact(res)
+            parts, _ = redact(parts)
             findings["secret_removed"] = len(keys)
-            msg = {**msg, "result": res}
+            msg = {**msg, **parts}
         return msg, findings
 
     # ------------------------------------------------------------------ sessions
@@ -418,15 +458,27 @@ class McpGateway:
                 return _error(413, f"an MCP message may be at most {MAX_REQUEST // (1024 * 1024)} MB")
             try:
                 parsed = json.loads(content)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return _error(400, "the body isn't JSON")
             msgs = parsed if isinstance(parsed, list) else [parsed]
+            # Every tools/call is checked, one of a batch too. One without an ID (a notification) has no answer to carry
+            # a refusal and isn't a call in JSON-RPC, so it's never sent on; nor are two requests under one ID, where
+            # the gateway couldn't tell which answer belongs to which.
+            for m in msgs:
+                if not isinstance(m, dict) or "method" not in m:
+                    continue
+                id_ = m.get("id")
+                if m["method"] == "tools/call" and (isinstance(id_, bool) or not isinstance(id_, str | int | float)):
+                    return _error(400, "a tools/call needs an id (a string or a number): a tool call can't be sent as a notification")
+                if "id" in m and _id_key(id_) in methods:
+                    return _error(400, "two requests in this batch have the same id")
+                if "id" in m:
+                    methods[_id_key(id_)] = m["method"]
             refusals: dict = {}
             for m in msgs:
                 if not isinstance(m, dict) or "method" not in m or "id" not in m:
                     continue
                 key = _id_key(m["id"])
-                methods[key] = m["method"]
                 if m["method"] == "tools/call":
                     params = m.get("params") if isinstance(m.get("params"), dict) else {}
                     call = Call(tool=str(params.get("name") or ""), started=time.perf_counter(), request_bytes=len(content))
@@ -471,50 +523,65 @@ class McpGateway:
             hint = (f"send your own credential for it in {srv.auth.forward_header}" if srv.auth.type == "forward" else
                     "check the gateway's credential for it")
             return _error(502, f"MCP server '{srv.name}' refused the request ({resp.status_code}); {hint}")
-        ctype = resp.headers.get("content-type", "")
-        if "text/event-stream" in ctype:
+        # The answer is parsed and written again, so the agent only gets what the checks read. Media types compare
+        # without case or parameters (clients read "Application/JSON" as JSON too).
+        ctype = media_type(resp.headers.get("content-type", ""))
+        if ctype == "text/event-stream":
+            out_headers["content-type"] = "text/event-stream"
             return StreamingResponse(self._events(srv, team, p, resp, calls, methods), status_code=resp.status_code,
                                      headers=out_headers)
         try:
             body = await _read(resp, MAX_RESPONSE)
-        except ValueError as e:
+        except (httpx.HTTPError, ValueError) as e:
             for c in calls.values():
-                self.finish(srv, p, c, "failed", reason="too_large")
-            return _error(502, str(e))
-        if "application/json" in ctype and body:
+                self.finish(srv, p, c, "failed", reason="too_large" if isinstance(e, ValueError) else "stream_broken")
+            return _error(502, str(e) if isinstance(e, ValueError) else f"MCP server '{srv.name}' stopped answering ({type(e).__name__})")
+        if not body.strip():  # 202 for a notification, the end of a session
+            for c in calls.values():
+                self.finish(srv, p, c, "no_answer")
+            out_headers.pop("content-type", None)
+            return Response(status_code=resp.status_code, headers=out_headers)
+        out: Any = None
+        if ctype == "application/json":
             try:
                 parsed = json.loads(body)
-            except ValueError:
+            except (ValueError, RecursionError):
                 parsed = None
-            if parsed is not None:
-                if isinstance(parsed, list):
-                    parsed = [await self.answer(srv, team, p, m, calls, methods, len(body)) for m in parsed]
-                else:
-                    parsed = await self.answer(srv, team, p, parsed, calls, methods, len(body))
-                body = json.dumps(parsed, separators=(",", ":")).encode()
-                out_headers.pop("content-length", None)
+            if isinstance(parsed, list):
+                out = [a for m in parsed if (a := await self.answer(srv, team, p, m, calls, methods, len(body))) is not None] or None
+            else:
+                out = await self.answer(srv, team, p, parsed, calls, methods, len(body))
+        if out is None:
+            # Not JSON-RPC the gateway could read, so not something it can check: its own error instead of the body.
+            for c in calls.values():
+                self.finish(srv, p, c, "failed", reason="bad_answer")
+            if resp.status_code < 300:
+                return _error(502, f"MCP server '{srv.name}' answered with something that is neither JSON-RPC nor an event stream")
+            return _error(resp.status_code, f"MCP server '{srv.name}' answered {resp.status_code}",
+                          {k: v for k, v in out_headers.items() if k != "content-type"})
         for c in calls.values():
             self.finish(srv, p, c, "no_answer")
-        return Response(body, status_code=resp.status_code, headers=out_headers)
+        out_headers["content-type"] = "application/json"
+        return Response(json.dumps(out, separators=(",", ":")).encode(), status_code=resp.status_code, headers=out_headers)
 
     async def _events(self, srv, team, p: Principal, resp: httpx.Response, calls: dict, methods: dict):
         """An event stream from the server, as the client gets it: each event's JSON-RPC message passed through answer()."""
         done = False
         try:
-            event: list[str] = []
+            event: list[bytes] = []
             size = 0
-            async for line in resp.aiter_lines():
+            async for line in _lines(resp, MAX_RESPONSE):
                 if line:
                     size += len(line)
                     if size > MAX_RESPONSE:
                         raise ValueError("an event from the MCP server is too large")
                     event.append(line)
                     continue
-                if event:
-                    yield await self._event(srv, team, p, event, calls, methods, size)
+                if event and (sent := await self._event(srv, team, p, event, calls, methods, size)):
+                    yield sent
                 event, size = [], 0
-            if event:
-                yield await self._event(srv, team, p, event, calls, methods, size)
+            if event and (sent := await self._event(srv, team, p, event, calls, methods, size)):
+                yield sent
             done = True
         except (httpx.HTTPError, ValueError) as e:
             log.warning("MCP server %s stream ended: %s", srv.name, e)
@@ -524,18 +591,73 @@ class McpGateway:
                 self.finish(srv, p, c, "no_answer" if done else "failed", reason=None if done else "stream_broken")
             calls.clear()
 
-    async def _event(self, srv, team, p: Principal, lines: list[str], calls: dict, methods: dict, size: int) -> bytes:
-        data = [ln[5:].removeprefix(" ") for ln in lines if ln.startswith("data:")]
-        others = [ln for ln in lines if not ln.startswith("data:")]
-        if data:
+    async def _event(self, srv, team, p: Principal, lines: list[bytes], calls: dict, methods: dict, size: int) -> bytes:
+        """One event, written again from what was read of it: its event, id and retry fields, and its message through
+        answer(). An event whose data isn't a JSON-RPC message is dropped (empty: nothing is sent)."""
+        data: list[str] = []
+        fields: list[str] = []
+        try:
+            text = [ln.decode() for ln in lines]
+        except UnicodeDecodeError:
+            return self._dropped(srv, p)
+        for ln in text:
+            name, _, value = ln.partition(":")
+            value = value.removeprefix(" ")
+            if name == "data":
+                data.append(value)
+            elif name in ("event", "id", "retry"):
+                fields.append(f"{name}: {value}")
+        if not data:  # a comment (a keep-alive) or an event ID on its own
+            return ("\n".join(fields or [":"]) + "\n\n").encode()
+        body = "\n".join(data)
+        if body.strip():
             try:
-                msg = json.loads("\n".join(data))
-            except ValueError:
-                msg = None
-            if msg is not None:
+                msg = json.loads(body)
+            except (ValueError, RecursionError):
+                return self._dropped(srv, p)
+            if isinstance(msg, list):
+                msg = [a for m in msg if (a := await self.answer(srv, team, p, m, calls, methods, size)) is not None] or None
+            else:
                 msg = await self.answer(srv, team, p, msg, calls, methods, size)
-                data = [json.dumps(msg, separators=(",", ":"))]
-        return ("\n".join(others + [f"data: {d}" for d in data]) + "\n\n").encode()
+            if msg is None:
+                return self._dropped(srv, p)
+            body = json.dumps(msg, separators=(",", ":"))
+        return ("\n".join([*fields, f"data: {body}"]) + "\n\n").encode()
+
+    def _dropped(self, srv, p: Principal) -> bytes:
+        log.warning("MCP server %s sent an event that isn't a JSON-RPC message; not sent on", srv.name)
+        self.note(srv, p, {"unreadable_event": 1})
+        return b""
+
+
+async def _lines(resp: httpx.Response, limit: int):
+    """An event stream's lines, as bytes. Lines end at CRLF, LF or CR and nowhere else, and a byte order mark at the
+    start isn't part of the first line (the event stream format's own rules: a client reads it the same way)."""
+    buf = bytearray()
+    start = True
+    async for chunk in resp.aiter_bytes():
+        seen = max(len(buf) - 1, 0)  # nothing before here ends a line
+        buf += chunk
+        if start:
+            if len(buf) < len(BOM) and BOM.startswith(bytes(buf)):
+                continue
+            if buf.startswith(BOM):
+                del buf[: len(BOM)]
+            start = False
+            seen = 0
+        pos = 0
+        while (m := EOL.search(buf, max(pos, seen))) is not None:
+            if m.group() == b"\r" and m.end() == len(buf):
+                break  # its LF may be in the next chunk
+            yield bytes(buf[pos : m.start()])
+            pos = m.end()
+        del buf[:pos]
+        if len(buf) > limit:
+            raise ValueError("an event from the MCP server is too large")
+    if buf.endswith(b"\r"):
+        del buf[-1:]
+    if buf:
+        yield bytes(buf)
 
 
 def _id_key(id_: Any) -> str:
