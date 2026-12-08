@@ -471,14 +471,14 @@ keep the shared ServiceAccount, with no Kubernetes permissions.</p>
 <tbody>
 <tr>
 <td><code>inferenceservices.serving.kserve.io</code></td>
-<td>get, create, update, patch, delete</td>
-<td>One InferenceService per deployment: start, scale, stop, and replace one a restarted controller finds</td>
+<td>get, list, create, update, patch, delete</td>
+<td>One InferenceService per deployment: start, scale, stop, and replace one a restarted controller finds. The sweep lists this install's, to delete leftovers</td>
 <td><code>apis</code> has <code>kserve</code></td>
 </tr>
 <tr>
 <td><code>deployments.apps</code></td>
-<td>get, create, update, patch, delete for <code>llm-d</code>; list for <code>kserve</code></td>
-<td>llm-d: the model server Deployment. KServe: list its predictor Deployment, for pods it can't create (quota)</td>
+<td>get, list, create, update, patch, delete for <code>llm-d</code>; list for <code>kserve</code></td>
+<td>llm-d: the model server Deployment. KServe: list its predictor Deployment, for pods it can't create (quota). The sweep lists this install's</td>
 <td>Always</td>
 </tr>
 <tr>
@@ -503,7 +503,9 @@ keep the shared ServiceAccount, with no Kubernetes permissions.</p>
 </table></div>
 <p>These are exactly the calls the controller makes: no watches, no <code>events</code>, no <code>services</code>. The kind check
 (<code>scripts/kind/check.py</code>, below) ran every lifecycle step and failure with this Role, for both APIs and for each alone,
-and no call was refused.</p>
+and no call was refused. It now also fails when the controller's log shows any refused call: on 8 December it found
+the sweep's list of InferenceServices refused every cycle (the Role had no <code>list</code> there), now granted. With <code>llm-d</code>
+alone the Role grants nothing on KServe, and the sweep skips that list quietly.</p>
 <p>The controller must reach the API server and the pods' port (8000, or the InferencePool's target
 port) for metrics; allow that if NetworkPolicies restrict the namespace. Outside the cluster, for
 development, it uses a kubeconfig (<code>kubernetes.kubeconfig</code>, <code>KUBECONFIG</code> or <code>~/.kube/config</code>), with a
@@ -511,12 +513,14 @@ token, a client certificate, or an exec plugin.</p>
 <p><strong>Trying it without GPUs.</strong> <code>scripts/kind/setup.sh</code> makes a kind cluster whose node advertises eight fake
 <code>nvidia.com/gpu</code>, installs cert-manager, KServe (Standard mode) and the InferencePool CRD, a Service standing in for
 llm-d's Gateway, Postgres and Redis, and Merit Order from this chart with the values in <code>scripts/kind/values.yaml</code>
-(the controller with <code>kubernetes.enabled</code>, both APIs, <code>readNodes</code>). The model servers are <code>scripts/fake_vllm.py</code> in a
+(the controller with <code>kubernetes.enabled</code>, both APIs, <code>readNodes</code>, and the chart's NetworkPolicies on). The model servers are <code>scripts/fake_vllm.py</code> in a
 tiny image: it takes <code>vllm serve</code>'s command line and serves <code>/health</code>, <code>/v1/models</code>, chat and completions, and
 <code>/metrics</code> with vLLM's metric names. <code>scripts/kind/check.py</code> then drives every step through the admin API and prints
 what Kubernetes and Merit Order showed; <code>scripts/kind/setup.sh down</code> removes it all. It writes its own kubeconfig and
-leaves <code>~/.kube/config</code> alone. What it verified, and what still needs real GPUs:
-<a href="gpu-autoscaling.html#checked-on-kind">05</a>.</p>
+leaves <code>~/.kube/config</code> alone. Its <code>netpol</code> step checks that the worker reaches the gateway and a pod in another
+namespace doesn't. CI's <code>kind</code> job runs the same setup and <code>check.py --only gpu-kserve gpu-llmd gpu-no-secret
+gpu-bad-image netpol</code> on every pull request; the crash loop, the missing node and the quota run only locally. What it
+verified, and what still needs real GPUs: <a href="gpu-autoscaling.html#checked-on-kind">05</a>.</p>
 <h2 id="skypilot-gpus">SkyPilot GPUs</h2>
 <p>The controller launches one SkyPilot cluster per replica on your cloud accounts
 (<a href="gpu-autoscaling.html#how-skypilot-runs-a-deployment">05</a>). Where it runs, it needs SkyPilot (the <code>-gpu</code> image has
@@ -1701,7 +1705,7 @@ These are the rules the repo follows:</p>
 </tr>
 <tr>
 <td><strong>Images</strong></td>
-<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfile and <code>compose.yaml</code> are named by tag; Renovate's <code>docker:pinDigests</code> (in <code>renovate.json</code>) proposes pinning each to its digest and keeps the digests current. SkyPilot in the <code>-gpu</code> image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed.</td>
+<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfiles (and their <code># syntax</code> frontend and the <code>uv</code> binary they copy), the images in <code>compose.yaml</code>, CI's service containers and <code>scripts/kind/setup.sh</code> are pinned by digest, the tag kept beside it (<code>python:3.14-slim@sha256:...</code>); GitHub Actions are pinned by commit SHA with the version in a comment. Renovate (<code>renovate.json</code>: <code>docker:pinDigests</code>, <code>helpers:pinGitHubActionDigests</code>, and a regex manager for <code>setup.sh</code>) proposes each update as a new digest or SHA. The chart's own images are Merit Order's, named by the chart's appVersion; it ships no third-party image. SkyPilot in the <code>-gpu</code> image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed.</td>
 </tr>
 <tr>
 <td><strong>Models</strong></td>

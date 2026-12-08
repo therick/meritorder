@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- The gaps left after the third audit, and live checks on a real GPU and a real Entra tenant (#66–#71):
+  - **Upgrade notes.**
+    - A batch job whose create call got no clear answer (a timeout, a 502/504) is no longer sent to the next route.
+      The gateway looks it up at the provider by its tag and adopts it, or fails it at no cost after an hour
+      (decision 108).
+    - A request for structured output (`response_format`, Responses `text.format`, Anthropic `output_config.format`)
+      is routed only to models that give it. A named model known not to give it is a 400 that names the option
+      (decision 109).
+    - OpenAI's code interpreter is priced and sent: one 20-minute container session per container in a reply, at its
+      size ($0.03 for 1 GB to $1.92 for 64 GB, from OpenAI's page of 8 December 2026). A container named by id is
+      charged at the size OpenAI reports for it (decision 110).
+    - Base images, Compose services and CI service containers are pinned by digest; Renovate keeps them current.
+  - **Batches.** A failed submit deletes its upload (OpenAI-style files, the Gemini Files API, the GCS and S3 input).
+  - **Kubernetes.**
+    - The chart's Role lets the controller list InferenceServices, and Deployments for llm-d. Its cleanup sweep got a
+      403 every cycle without it.
+    - CI runs the chart on a kind cluster.
+  - **GPUs.** KV-cache affinity follows a hybrid model's full-attention group. On Qwen3.5 it followed a Mamba group
+      and saw 528 cached tokens where vLLM reused 6,336. Found on a Lambda A10.
+  - **SCIM.** Reading one group honours `excludedAttributes=members`. The Entra setup in docs/06 is checked against
+    a real tenant.
+  - **Codex.** The "Model metadata for `auto` not found" warning stays. docs/04 says why, and gives a Codex-side
+    workaround.
 - A third audit: six code reviews and three end-to-end tests with the real SDKs, Claude Code and Codex (#59–#64). The
   ones that change behaviour:
   - **Upgrade notes.**

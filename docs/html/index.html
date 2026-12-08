@@ -379,7 +379,7 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 </thead>
 <tbody>
 <tr>
-<td>3,536 tests (2,755 run anywhere; the other 781, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
+<td>3,589 tests (2,801 run anywhere; the other 788, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
 <td>The smoke test on Bedrock (blocked: the account's applied Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
 </tr>
 <tr>
@@ -1925,7 +1925,8 @@ adapter to that contract (<a href="#decisions-88-every-endpoint-is-provider-neut
   names or shapes them differently is translated at the backend, in both directions.</li>
 <li><strong>Each model declares which standard options it honors</strong> (<code>capabilities.py</code>: its provider API's, or the model's own
   <code>features</code>). <code>/v1/capabilities</code> lists every kind's standard options and each model's features; <code>/v1/routes</code> and the
-  Models page show them too.</li>
+  Models page show them too. A chat model declares what it reads (<code>inputs</code>), whether it calls tools (<code>tools</code>) and what
+  structured output it gives (<code>structured_output</code>: a JSON schema, JSON mode only, or neither).</li>
 <li><strong>An option is never dropped silently.</strong> A request asking for one a model can't honor skips that model's routes; if
   no route can, it's refused with a 400 naming the option as the request spells it, each route's backend and in
   plain words whose API lacks it, and the models that can (or that no other model configured can).</li>
@@ -2047,7 +2048,7 @@ provider API.</p>
 </tr>
 <tr>
 <td><code>response_format</code> (JSON schema or object)</td>
-<td><code>responseMimeType: application/json</code> and <code>responseJsonSchema</code></td>
+<td><code>responseMimeType: application/json</code> and <code>responseJsonSchema</code> (the schema; JSON mode has none)</td>
 </tr>
 <tr>
 <td><code>reasoning_effort</code></td>
@@ -2503,9 +2504,9 @@ that a converter can't read is a 400 too ("the request couldn't be read"), with 
 <td></td>
 </tr>
 <tr>
-<td>JSON mode without a schema</td>
-<td></td>
-<td><code>response_format: {"type": "json_object"}</code> becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. <code>json_schema</code> becomes <code>output_config.format</code>. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend</td>
+<td>Structured output</td>
+<td><code>output_config.format</code> (or the deprecated top-level <code>output_format</code>) becomes <code>response_format: {type: json_schema}</code>, with <code>strict: true</code> when OpenAI's strict mode takes the schema (every object closed with <code>additionalProperties: false</code> and every property required; Claude needs only the first, so a schema with an optional property goes without <code>strict</code>, and the provider follows it without being held to it). On a backend with <code>api: gemini</code> it becomes <code>responseJsonSchema</code>; with <code>api: responses</code>, <code>text.format</code>. An Anthropic client sending <code>output_format</code> to a Claude backend has it sent as <code>output_config.format</code>, which every Claude platform takes without a beta header</td>
+<td><code>json_schema</code> becomes <code>output_config.format</code>. <code>response_format: {"type": "json_object"}</code>, or a <code>json_schema</code> that gives no schema, becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend (<code>text.format</code> on <code>api: responses</code>, <code>responseJsonSchema</code> on <code>api: gemini</code>). Which models give structured output, and what happens when one can't: <a href="#routing-requests-for-structured-output">03</a></td>
 </tr>
 <tr>
 <td><code>n</code> above 1</td>
@@ -3002,11 +3003,33 @@ responses' retention, the MCP log) runs on its own: one that fails is logged and
 (1,800). Provider errors back off the same way, honoring <code>Retry-After</code>, and alert after five in a row. A job the provider no
 longer knows (404) fails its requests at no cost. The gateway gives a provider 20 minutes to take a job (counted from
 when it starts sending it, not while it waits its turn), then counts it as refused. A provider's job id is stored the moment
-the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job, and
-an upload made for a job that was never created is deleted. A job still "submitting" 30 minutes after that start (the
-gateway or worker stopped) is followed like any other if its provider id was stored: the provider is running it and
-will bill it. Without an id it fails. One gap is left: a process that dies while the provider's create call is in
-flight can leave a job the gateway never heard of. An ended job whose results can't be read is tried again; if the
+the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job. A job
+still "submitting" 30 minutes after that start (the gateway or worker stopped) is followed like any other if its provider
+id was stored: the provider is running it and will bill it.</p>
+<p><strong>Jobs the gateway never heard back about</strong> (decision 108). The job's row, "submitting", is written before the provider
+is asked, and its id tags the provider's job: OpenAI's, Azure's, Moonshot's and Mistral's <code>metadata.meritorder_job</code>, the
+Gemini API's batch display name, Vertex AI's display name (and <code>meritorder_job</code> and <code>meritorder_batch</code> labels), Bedrock's
+job name and client request token. A create call that gets no clear answer (no reply in time, a connection dropped after
+the request went out, a 502 or 504 from a gateway in between) may still have made the job. The gateway asks the provider
+for the job with that tag at once: found, it's followed as if the call had answered. Not found, the job stays
+"submitting" and its requests are not sent to their next routes (they could run twice). A clear answer (a refusal, a
+500 or 503 from the provider, a connection never made) counts as refused, as before. The worker looks up every job left
+"submitting" without an id (unconfirmed, or 30 minutes after its gateway stopped) every 5 minutes: found, the job is
+adopted, polled and settled like any other, so its results and ledger rows come through. Not found an hour after the
+submission started, it fails at no cost, its upload is deleted, and an alert says so. A provider that can't be asked
+(say, no permission to list jobs) is asked for a day before the job fails. Nothing is ever submitted twice for one job.
+Anthropic's and OpenRouter's batches take no tag, so the lookup matches on what is known: a batch made in the
+submission's window, with as many requests (and for OpenRouter the same model), that no other job follows. Exactly one
+such batch is adopted; with two or more, none is. xAI's batch is made empty and its requests added after, so its id is
+stored before the first request is added: an xAI batch the gateway never heard of holds no requests and bills nothing.</p>
+<p><strong>Uploads.</strong> What a submission uploads is noted on the job's row before the create call: the input file's id (OpenAI,
+Azure, Moonshot, Mistral, the Gemini API's Files API) or the job's folder in the bucket (Bedrock, Vertex AI). When the
+provider refuses the create call, the upload is deleted at once; a delete that fails is logged and doesn't hide the
+refusal. When the create call got no clear answer, the upload stays until the job is adopted (the provider's job reads
+it) or fails. The worker's retention pass also deletes what failed submissions left behind, including those from before
+uploads were noted: a bucket input's name follows from the job's id. Inputs the Files APIs hold expire on their own
+(OpenAI's and Azure's are uploaded with an expiry; the Gemini API deletes files after 48 hours).</p>
+<p>An ended job whose results can't be read is tried again; if the
 provider no longer has them (404 or 410, five times), or anything else still fails 24 hours after the job ended, its
 remaining requests fail at no cost, the batch ends, its reservation is released, and an alert says the provider's bill
 for that job isn't in the ledger. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
@@ -3106,6 +3129,10 @@ need checking with real accounts:</p>
   (<code>--scheduling-policy priority</code>, which Merit Order's provisioners set; a static server without it refuses the field,
   and its batch requests go to their fallbacks).</li>
 <li>Buckets: Azure's <code>x-ms-date</code> with an Entra token, and S3 regions other than the backend's (set <code>batches.storage.region</code>).</li>
+<li>Looking up a job the gateway never heard back about (read 8 December 2026): whether Moonshot keeps <code>metadata</code>; the
+  order of OpenAI's list (newest first is assumed; the lookup stops at the submission's window); Mistral's <code>created_after</code>
+  format (ISO 8601 is sent); the fields of OpenRouter's <code>GET /api/v1/batches</code> (undocumented; its batch object's are read);
+  and whether the Gemini API's <code>batches.list</code> carries the batch's <code>displayName</code> in each operation's <code>metadata</code>.</li>
 </ul>
 <p>Looked at and not built: Bedrock's OpenAI-compatible batch API (on <code>bedrock-runtime</code>, for OpenAI's gpt-oss models only,
 which no Bedrock route here serves, with the same S3 input as batch inference); Vertex AI has no OpenAI-compatible batch
@@ -5110,6 +5137,51 @@ comes from OpenRouter's list (<code>supported_parameters</code>, which says so e
 (<code>supports_function_calling</code>, counted only when true) when prices are refreshed; <code>tools: true</code> or <code>false</code> on a model
 sets it by hand. A model no list knows isn't ruled out, and when every model at the level is known not to call tools
 the request is sent anyway. A model the client names always gets the request.</p>
+<h3 id="routing-requests-for-structured-output">Requests for structured output</h3>
+<p>A request can ask for its reply to follow a JSON schema: <code>response_format: {type: json_schema}</code> (Chat Completions),
+<code>text.format</code> (the Responses API), <code>output_config.format</code> (Anthropic's Messages API, or its deprecated top-level
+<code>output_format</code>). Or it can ask for JSON with no schema: <code>json_object</code>. Each chat model says what it gives
+(<code>structured_output</code>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Value</th>
+<th>What the model does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>schema</code></td>
+<td>Holds its reply to the schema, and answers in JSON when asked for JSON with no schema</td>
+</tr>
+<tr>
+<td><code>json</code></td>
+<td>JSON mode only: it takes no schema</td>
+</tr>
+<tr>
+<td><code>none</code></td>
+<td>Neither</td>
+</tr>
+<tr>
+<td>unset</td>
+<td>Not known: never ruled out</td>
+</tr>
+</tbody>
+</table></div>
+<p>When <code>auto</code> or a tier chooses, the models known not to give what the request asks for are ruled out ("ruled out x (no
+JSON schema)"). When none at the level gives it (a session kept on one, say), the models at the level that do are
+taken, else the best the team may use that does ("x gives no JSON schema: using y"). When no model the team may use is
+known to give it, the request is refused with a 400 that names the option. A model the client names that's known not to
+give it is refused the same way, naming the models that do. The request is never sent without the schema.</p>
+<p>The value comes from OpenRouter's list (<code>supported_parameters</code>: <code>structured_outputs</code> is <code>schema</code>, <code>response_format</code>
+alone is <code>json</code>, neither is <code>none</code>) and LiteLLM's (<code>supports_response_schema</code>, counted only when true) when prices are
+refreshed, the most any route's list says; <code>structured_output:</code> on a model sets it by hand. All the shipped chat models
+are <code>schema</code> (Claude, GPT, Gemini and Grok on their own APIs too; vLLM takes <code>response_format</code> for a self-hosted
+route). <code>/v1/models</code>, <code>/v1/routes</code>, <code>/v1/capabilities</code>, the Models page and <code>meritorder check</code> show it.</p>
+<p>OpenRouter's list says some provider of a model gives structured output, not that each one does. A request that asks
+for it is sent to OpenRouter with <code>provider.require_parameters: true</code>, so only a provider that takes every parameter
+answers it; a client's own <code>provider.require_parameters</code> stands. How the schema reaches each API is in
+<a href="#request-flow">02</a> (the translation table) and <a href="#architecture-geminis-native-api">01</a>.</p>
 <h3 id="routing-context-windows">Context windows</h3>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
 <ul>
@@ -8406,8 +8478,12 @@ are with a 10-second controller cycle (60 by default) and the image already on t
 <td>NetworkPolicies between the controller and the pods</td>
 </tr>
 <tr>
-<td>The chart's Role, narrowed to the calls the controller makes (no <code>list</code> on InferenceServices, no <code>get</code> on pods): no request was refused</td>
+<td>The chart's Role, narrowed to the calls the controller makes (no <code>get</code> on pods): no request was refused. On 8 December the check found the sweep's list of InferenceServices refused every cycle; the Role now grants <code>list</code> there, and the check fails on any refused call in the controller's log</td>
 <td>Exec-plugin kubeconfigs against EKS, GKE and AKS; workload identity</td>
+</tr>
+<tr>
+<td>The chart's NetworkPolicies (8 December, kindnet enforcing them): the worker reaches the gateway at its Service, a pod in another namespace times out. The controller's Deployment uses <code>Recreate</code>, and a second <code>setup.sh</code> (a Helm upgrade) replaced its pod cleanly</td>
+<td>Policies under Calico, Cilium or a cloud's CNI</td>
 </tr>
 <tr>
 <td>The controller on the plain image (no SkyPilot): it now says once, not every cycle, that catalog prices can't be fetched</td>
@@ -10664,14 +10740,14 @@ keep the shared ServiceAccount, with no Kubernetes permissions.</p>
 <tbody>
 <tr>
 <td><code>inferenceservices.serving.kserve.io</code></td>
-<td>get, create, update, patch, delete</td>
-<td>One InferenceService per deployment: start, scale, stop, and replace one a restarted controller finds</td>
+<td>get, list, create, update, patch, delete</td>
+<td>One InferenceService per deployment: start, scale, stop, and replace one a restarted controller finds. The sweep lists this install's, to delete leftovers</td>
 <td><code>apis</code> has <code>kserve</code></td>
 </tr>
 <tr>
 <td><code>deployments.apps</code></td>
-<td>get, create, update, patch, delete for <code>llm-d</code>; list for <code>kserve</code></td>
-<td>llm-d: the model server Deployment. KServe: list its predictor Deployment, for pods it can't create (quota)</td>
+<td>get, list, create, update, patch, delete for <code>llm-d</code>; list for <code>kserve</code></td>
+<td>llm-d: the model server Deployment. KServe: list its predictor Deployment, for pods it can't create (quota). The sweep lists this install's</td>
 <td>Always</td>
 </tr>
 <tr>
@@ -10696,7 +10772,9 @@ keep the shared ServiceAccount, with no Kubernetes permissions.</p>
 </table></div>
 <p>These are exactly the calls the controller makes: no watches, no <code>events</code>, no <code>services</code>. The kind check
 (<code>scripts/kind/check.py</code>, below) ran every lifecycle step and failure with this Role, for both APIs and for each alone,
-and no call was refused.</p>
+and no call was refused. It now also fails when the controller's log shows any refused call: on 8 December it found
+the sweep's list of InferenceServices refused every cycle (the Role had no <code>list</code> there), now granted. With <code>llm-d</code>
+alone the Role grants nothing on KServe, and the sweep skips that list quietly.</p>
 <p>The controller must reach the API server and the pods' port (8000, or the InferencePool's target
 port) for metrics; allow that if NetworkPolicies restrict the namespace. Outside the cluster, for
 development, it uses a kubeconfig (<code>kubernetes.kubeconfig</code>, <code>KUBECONFIG</code> or <code>~/.kube/config</code>), with a
@@ -10704,12 +10782,14 @@ token, a client certificate, or an exec plugin.</p>
 <p><strong>Trying it without GPUs.</strong> <code>scripts/kind/setup.sh</code> makes a kind cluster whose node advertises eight fake
 <code>nvidia.com/gpu</code>, installs cert-manager, KServe (Standard mode) and the InferencePool CRD, a Service standing in for
 llm-d's Gateway, Postgres and Redis, and Merit Order from this chart with the values in <code>scripts/kind/values.yaml</code>
-(the controller with <code>kubernetes.enabled</code>, both APIs, <code>readNodes</code>). The model servers are <code>scripts/fake_vllm.py</code> in a
+(the controller with <code>kubernetes.enabled</code>, both APIs, <code>readNodes</code>, and the chart's NetworkPolicies on). The model servers are <code>scripts/fake_vllm.py</code> in a
 tiny image: it takes <code>vllm serve</code>'s command line and serves <code>/health</code>, <code>/v1/models</code>, chat and completions, and
 <code>/metrics</code> with vLLM's metric names. <code>scripts/kind/check.py</code> then drives every step through the admin API and prints
 what Kubernetes and Merit Order showed; <code>scripts/kind/setup.sh down</code> removes it all. It writes its own kubeconfig and
-leaves <code>~/.kube/config</code> alone. What it verified, and what still needs real GPUs:
-<a href="#gpu-autoscaling-checked-on-kind">05</a>.</p>
+leaves <code>~/.kube/config</code> alone. Its <code>netpol</code> step checks that the worker reaches the gateway and a pod in another
+namespace doesn't. CI's <code>kind</code> job runs the same setup and <code>check.py --only gpu-kserve gpu-llmd gpu-no-secret
+gpu-bad-image netpol</code> on every pull request; the crash loop, the missing node and the quota run only locally. What it
+verified, and what still needs real GPUs: <a href="#gpu-autoscaling-checked-on-kind">05</a>.</p>
 <h3 id="deployment-skypilot-gpus">SkyPilot GPUs</h3>
 <p>The controller launches one SkyPilot cluster per replica on your cloud accounts
 (<a href="#gpu-autoscaling-how-skypilot-runs-a-deployment">05</a>). Where it runs, it needs SkyPilot (the <code>-gpu</code> image has
@@ -11894,7 +11974,7 @@ These are the rules the repo follows:</p>
 </tr>
 <tr>
 <td><strong>Images</strong></td>
-<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfile and <code>compose.yaml</code> are named by tag; Renovate's <code>docker:pinDigests</code> (in <code>renovate.json</code>) proposes pinning each to its digest and keeps the digests current. SkyPilot in the <code>-gpu</code> image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed.</td>
+<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfiles (and their <code># syntax</code> frontend and the <code>uv</code> binary they copy), the images in <code>compose.yaml</code>, CI's service containers and <code>scripts/kind/setup.sh</code> are pinned by digest, the tag kept beside it (<code>python:3.14-slim@sha256:...</code>); GitHub Actions are pinned by commit SHA with the version in a comment. Renovate (<code>renovate.json</code>: <code>docker:pinDigests</code>, <code>helpers:pinGitHubActionDigests</code>, and a regex manager for <code>setup.sh</code>) proposes each update as a new digest or SHA. The chart's own images are Merit Order's, named by the chart's appVersion; it ships no third-party image. SkyPilot in the <code>-gpu</code> image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed.</td>
 </tr>
 <tr>
 <td><strong>Models</strong></td>
@@ -16694,7 +16774,51 @@ a price for code interpreter at the 1 GB rate (a 64 GB container costs 64 times 
 it was); fetching these prices live (no price list carries them); passing the provider's in-progress and searching
 events through a stream (the item whole, when it's done, is what a client needs to show and to send back).</p>
 <p><strong>Revisit if:</strong> OpenAI changes either price (the bills page shows the difference; change the routes), publishes
-per-call prices for the others, or a client needs the hosted calls' progress events.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+per-call prices for the others, or a client needs the hosted calls' progress events.</p>
+<h3 id="decisions-108-a-batch-job-the-provider-may-have-made-is-looked-up-by-its-tag-never-submitted-again">108. A batch job the provider may have made is looked up by its tag, never submitted again</h3>
+<p><strong>Why:</strong> a provider job made in a crash or timeout window ran and billed with nothing following it. The create call can
+time out after the provider made the job, or the process can die before the id is stored. The gateway counted a
+timeout as a refusal and sent the job's requests to their next route, so they could run twice, and a job left
+"submitting" without an id was failed with whatever the provider made left running. Uploads for a create call the
+provider refused were left in the bucket (Bedrock, Vertex AI) or the Gemini Files API.</p>
+<p><strong>How:</strong> the job's row ("submitting", with a stable <code>bj_</code> id) is the submit intent. It's written before the provider is
+asked, and the id tags the provider's job wherever the provider allows: OpenAI-style <code>metadata</code>, the Gemini API's display
+name, Vertex AI's display name and labels, Bedrock's job name and client request token. A create call that gets no
+clear answer (no reply, a connection dropped after sending, a 502 or 504) marks the job unsure. The gateway asks the
+provider for the tagged job at once and adopts it if found. If not, the job stays "submitting" (<code>provider.unconfirmed</code>)
+and its requests stay on it. The worker looks it up every 5 minutes and adopts it when it appears, or fails it at no
+cost an hour after the submission started and deletes its upload. Anthropic and OpenRouter take no tag: a batch is
+matched by its window, request count (and model), and not being followed already, and only a single match is adopted.
+xAI's batch id is stored right after the empty batch is made, before any request is added. What a submission uploads
+is noted on the row first. A refused create deletes it at once (at best effort, never hiding the refusal), and the
+retention pass sweeps what older failed submissions left.</p>
+<p><strong>Not chosen:</strong> sending an unsure job's requests to their next route (they could run twice: the case this fixes);
+cancelling a job found late instead of adopting it (its requests would then fail though they ran and billed); treating
+a provider's own 500 or 503 as unsure (each would hold its requests for an hour; a provider that answered didn't make
+the job); making Anthropic's <code>custom_id</code>s unique per job to match on results (results exist only once the batch ends,
+up to 24 hours later); no migration (the row and its <code>provider</code> record already hold everything).</p>
+<p><strong>Revisit if:</strong> Anthropic or OpenRouter add batch metadata or an idempotency key (tag and match on it instead), a
+provider's list call turns out to lag by more than the hour, or the alert for unconfirmed jobs that weren't found fires.</p>
+<h3 id="decisions-109-structured-output-is-a-chat-models-declared-capability-and-a-schema-no-model-gives-is-refused">109. Structured output is a chat model's declared capability, and a schema no model gives is refused</h3>
+<p><strong>Why:</strong> a request with a JSON schema for its reply (<code>response_format</code>, <code>text.format</code>, <code>output_config.format</code>) could be
+sent by <code>auto</code> or a tier to any model, and nothing recorded which models hold a reply to a schema. A model that ignores
+it answers in prose the caller then fails to parse; one that refuses it fails the request at the provider. Services
+built on the gateway (Blackstart's structured steps) rely on the schema holding.</p>
+<p><strong>How:</strong> each chat model has <code>structured_output</code>: <code>schema</code> (a JSON schema, and JSON mode), <code>json</code> (JSON mode only) or
+<code>none</code>, from OpenRouter's <code>supported_parameters</code> and LiteLLM's <code>supports_response_schema</code> when prices refresh, or the
+config. Unset is unknown and never rules a model out. Under <code>auto</code> and tiers the models known not to give what's asked
+are ruled out; with none left at the level, the models at the level that do, else the best that does. A model named
+that's known not to give it, or a request no model the team may use is known to serve, gets a 400 naming the option
+and the models that do. Translation carries the schema to every API (Claude's <code>output_config.format</code>, Chat
+Completions' <code>response_format</code>, the Responses API's <code>text.format</code>, Gemini's <code>responseJsonSchema</code>), sent <code>strict</code> to
+OpenAI-style APIs when strict mode takes the schema. Requests to OpenRouter that ask for it carry
+<code>provider.require_parameters: true</code>, since its list says some provider of a model takes the schema, not each one.</p>
+<p><strong>Not chosen:</strong> sending a named model the request anyway, as with tools and images (decision 87): a reply without the
+schema looks complete, and a caller that set a schema can't tell; a per-route value (every Claude platform takes it,
+and OpenRouter's providers are handled by <code>require_parameters</code>); turning JSON mode into a schema for Claude (an object
+schema with no properties only lets Claude write <code>{}</code>), so Claude's JSON mode stays an instruction, as before.</p>
+<p><strong>Revisit if:</strong> a provider serves a model with structured output on one platform and not another, or OpenRouter stops
+honoring <code>require_parameters</code>.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),
@@ -19362,7 +19486,9 @@ decision. How it does on real traffic is what the shadow report is for.</p>
   name, never served without it. A provider's own extras pass through in <code>provider_options</code>.</li>
 <li><strong>Translation.</strong> When a tool and the chosen model speak the same format, the request passes through untouched, so
   Claude's cache markers and thinking signatures survive. When they differ, Merit Order converts requests, replies and
-  streams both ways: messages, tool calls, images, usage and stop reasons.</li>
+  streams both ways: messages, tool calls, images, usage and stop reasons, and a JSON schema for the reply.</li>
+<li><strong>Structured output.</strong> A request with a JSON schema (<code>response_format</code>, <code>text.format</code>, <code>output_config.format</code>) goes
+  only to models that hold the reply to one; a model named that can't is refused by name, never answered without it.</li>
 <li><strong>Providers.</strong> Anthropic, Claude in Amazon Bedrock, Microsoft Foundry, Vertex AI (Claude and Gemini), the Gemini API,
   Azure OpenAI, OpenAI, xAI, OpenRouter, DeepSeek, Mistral, Moonshot, Z.ai, MiniMax, any OpenAI-compatible server (vLLM,
   SGLang, ...), and vLLM on your own GPUs. Failover moves a request to the next route on errors, rate limits and
@@ -19617,7 +19743,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h3 id="feature-sheet-honest-limits">Honest limits</h3>
-<p>Merit Order is 0.0.1. About 3,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,600 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real

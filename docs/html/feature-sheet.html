@@ -514,7 +514,9 @@ decision. How it does on real traffic is what the shadow report is for.</p>
   name, never served without it. A provider's own extras pass through in <code>provider_options</code>.</li>
 <li><strong>Translation.</strong> When a tool and the chosen model speak the same format, the request passes through untouched, so
   Claude's cache markers and thinking signatures survive. When they differ, Merit Order converts requests, replies and
-  streams both ways: messages, tool calls, images, usage and stop reasons.</li>
+  streams both ways: messages, tool calls, images, usage and stop reasons, and a JSON schema for the reply.</li>
+<li><strong>Structured output.</strong> A request with a JSON schema (<code>response_format</code>, <code>text.format</code>, <code>output_config.format</code>) goes
+  only to models that hold the reply to one; a model named that can't is refused by name, never answered without it.</li>
 <li><strong>Providers.</strong> Anthropic, Claude in Amazon Bedrock, Microsoft Foundry, Vertex AI (Claude and Gemini), the Gemini API,
   Azure OpenAI, OpenAI, xAI, OpenRouter, DeepSeek, Mistral, Moonshot, Z.ai, MiniMax, any OpenAI-compatible server (vLLM,
   SGLang, ...), and vLLM on your own GPUs. Failover moves a request to the next route on errors, rate limits and
@@ -769,7 +771,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h2 id="honest-limits">Honest limits</h2>
-<p>Merit Order is 0.0.1. About 3,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,600 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real
