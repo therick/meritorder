@@ -297,7 +297,10 @@ domains, with exceptions pinned on the People page.
   **spend spikes** (a person suddenly at 5× normal usually means an agent stuck in a loop), GPU
   state changes, every admin GPU action, provider outages and recoveries, changed live prices
   or quality scores, a day's bill that differs from the ledger, a bill that can't be fetched, a model that becomes the
-  cheapest at a level, and a level recommendation from the outcome report.
+  cheapest at a level, and a level recommendation from the outcome report. An alert the webhook didn't take
+  (a timeout, an error status) is kept and sent again by the worker each cycle, oldest first, for up to a
+  day (at most 100 are kept); it is in the log and the console's list from the start. A weekly digest whose
+  query fails is tried again on the next cycle.
   In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
   about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
   about what every team uses: a backend failing or recovering, changed or held prices, quality scores and GPU tier

@@ -247,7 +247,7 @@ def build_router(gateway) -> APIRouter:
                 used = by_team.get(t.name, 0.0) / t.budget_usd_month
                 if used >= 0.8:
                     items.append({"level": "critical" if used >= 1 else "warning", "title": f"Team {t.name} at {used:.0%} of budget",
-                                  "detail": f"${by_team.get(t.name, 0):,.2f} of ${t.budget_usd_month:,.0f} this month.", "page": "teams"})
+                                  "detail": f"{spend.money(by_team.get(t.name, 0))} of {spend.money(t.budget_usd_month)} this month.", "page": "teams"})
         controls = await gateway.store.get_setting("gpu_controls") or {}
         if controls.get("paused"):
             items.append({"level": "warning", "title": "All GPUs are stopped",
@@ -277,7 +277,7 @@ def build_router(gateway) -> APIRouter:
                 used = spent / budget
                 if used >= 0.8:
                     items.append({"level": "critical" if used >= 1 else "warning", "title": f"{label} spend at {used:.0%} of budget",
-                                  "detail": f"${spent:,.2f} of ${budget:,.2f} this month."
+                                  "detail": f"{spend.money(spent)} of {spend.money(budget)} this month."
                                             + (" Requests are being refused." if used >= 1 and label == "Organization" else "")
                                             + (" GPUs are draining and none will start." if used >= 1 and label == "GPU" else ""),
                                   "page": "controls"})

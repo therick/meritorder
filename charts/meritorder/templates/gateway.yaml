@@ -63,6 +63,7 @@ kind: Service
 metadata:
   name: {{ include "meritorder.fullname" . }}
   labels: {{- include "meritorder.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway  # the ServiceMonitor selects on it (ingress.yaml)
 spec:
   type: {{ .Values.service.type }}
   selector: {{- include "meritorder.selector" . | nindent 4 }}

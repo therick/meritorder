@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import json
 import logging
 import os
 import struct
@@ -38,6 +39,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Protocol
 
 from fastapi import FastAPI, HTTPException, Request
+
+from .sidecar import MAX_BODY_BYTES, env_int, read_body, require_key, revision_for
 
 log = logging.getLogger("meritorder.embedder_service")
 
@@ -106,8 +109,9 @@ def _b64(vec: list[float]) -> str:
     return base64.b64encode(struct.pack(f"<{len(vec)}f", *vec)).decode()
 
 
-def create_app(engines: dict[str, Engine], api_key: str | None = None) -> FastAPI:
+def create_app(engines: dict[str, Engine], api_key: str | None = None, max_body_bytes: int | None = None) -> FastAPI:
     app = FastAPI(title="Merit Order embedder")
+    max_body_bytes = max_body_bytes or env_int("MERITORDER_EMBEDDER_MAX_BODY_BYTES", MAX_BODY_BYTES)
     worker = ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)), thread_name_prefix="model2vec")
     by_name: dict[str, Engine] = {}
     for e in engines.values():
@@ -132,8 +136,9 @@ def create_app(engines: dict[str, Engine], api_key: str | None = None) -> FastAP
     @app.post("/v1/embeddings")
     async def embeddings(request: Request):
         check(request)
+        raw = await read_body(request, max_body_bytes)  # up to its limit; MAX_INPUTS and MAX_CHARS apply to what's parsed
         try:
-            body: Any = await request.json()
+            body: Any = json.loads(raw)
         except ValueError:
             raise HTTPException(400, "request body must be valid JSON") from None
         if not isinstance(body, dict):
@@ -162,10 +167,13 @@ def serve(host: str, port: int, models: list[str], revision: str | None, log_lev
     import uvicorn
 
     logging.basicConfig(level=log_level.upper())
+    key = os.environ.get("MERITORDER_EMBEDDER_KEY") or None
+    require_key("embedder", host, key, "MERITORDER_EMBEDDER_KEY")  # before a model loads: a refusal is immediate
     engines: dict[str, Engine] = {}
     for repo in models:
-        log.info("loading %s", repo)
-        e = Model2Vec(repo, revision if len(models) == 1 else None)
+        at = revision_for(repo, revision if len(models) == 1 else None)  # the default model at its pinned commit
+        log.info("loading %s%s", repo, f" at {at}" if at else "")
+        e = Model2Vec(repo, at)
         engines[e.name] = e
         log.info("serving %s (%d dimensions)", e.name, e.dim)
-    uvicorn.run(create_app(engines, os.environ.get("MERITORDER_EMBEDDER_KEY") or None), host=host, port=port, log_level=log_level.lower())
+    uvicorn.run(create_app(engines, key), host=host, port=port, log_level=log_level.lower())

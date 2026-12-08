@@ -9,7 +9,7 @@ x-meritorder: &meritorder
   # checkout on the same machine its own (and its own COMPOSE_PROJECT_NAME and MERITORDER_PORT), or each build
   # replaces the other's image.
   image: ${MERITORDER_IMAGE:-meritorder}:dev
-  build:
+  build: &build
     context: .
     # SkyPilot in its own environment: the gateway prices GPUs from its catalog (Models → GPU break-even), which needs
     # no cloud's extras beyond these. Empty (SKYPILOT_VERSION= docker compose build) leaves it out.
@@ -142,9 +142,10 @@ services:
   # Model-based compression of tool results (docs/04-caching-and-sessions.md). Its own image: torch and the model stay
   # out of the gateway's. The model (2.2 GB for XLM-RoBERTa, 0.7 GB for multilingual BERT) downloads on first start into
   # the hf-cache volume. Then set MERITORDER_COMPRESSOR_URL=http://compressor:8090 in .env and turn it on per team.
-  # A shared secret, MERITORDER_COMPRESSOR_KEY, goes in .env too: this service and the gateways both read .env.
+  # MERITORDER_COMPRESSOR_KEY (a long random string) goes in .env too: the gateways send it, and this service doesn't
+  # start without it. It gets that key and HF_TOKEN from .env and nothing else (no env_file): it downloads and loads a
+  # model, and has no use for provider keys or the database's address.
   compressor:
-    <<: *meritorder
     image: ${MERITORDER_IMAGE:-meritorder}:compressor
     build:
       context: .
@@ -155,6 +156,10 @@ services:
       MERITORDER_COMPRESSOR_MODEL: ${MERITORDER_COMPRESSOR_MODEL:-microsoft/llmlingua-2-xlm-roberta-large-meetingbank}
       MERITORDER_COMPRESSOR_DEVICE: ${MERITORDER_COMPRESSOR_DEVICE:-auto}
       MERITORDER_COMPRESSOR_THREADS: ${MERITORDER_COMPRESSOR_THREADS:-}
+      MERITORDER_COMPRESSOR_REVISION: ${MERITORDER_COMPRESSOR_REVISION:-}   # empty: the published models' pinned commits
+      MERITORDER_COMPRESSOR_KEY: ${MERITORDER_COMPRESSOR_KEY:-}
+      HF_TOKEN: ${HF_TOKEN:-}   # for a gated model
+      MERITORDER_LOG_LEVEL: ${MERITORDER_LOG_LEVEL:-INFO}
     volumes:
       - hf-cache:/home/meritorder/.cache/huggingface
     healthcheck:
@@ -172,13 +177,19 @@ services:
   # Static embedding models (Model2Vec) on CPU, behind OpenAI's embeddings API: the work classifier's default model and
   # a free embedding model for anything else (config/models-embeddings.yaml, local-embedder). The default image has it.
   # The model (129 MB for potion-base-32M) downloads on first start into the hf-cache volume. Set MERITORDER_EMBEDDER=true
-  # and MERITORDER_EMBEDDER_KEY (a long random string) in .env: this service and the gateways both read it.
+  # and MERITORDER_EMBEDDER_KEY (a long random string) in .env: the gateways send it, and this service doesn't start
+  # without it. It gets that key and HF_TOKEN from .env and nothing else (no env_file).
   embedder:
-    <<: *meritorder
+    image: ${MERITORDER_IMAGE:-meritorder}:dev
+    build: *build
     profiles: ["embedder"]
     command: ["meritorder", "embedder", "--host", "0.0.0.0", "--port", "8091"]
     environment:
       MERITORDER_EMBEDDER_MODELS: ${MERITORDER_EMBEDDER_MODELS:-minishlab/potion-base-32M}
+      MERITORDER_EMBEDDER_REVISION: ${MERITORDER_EMBEDDER_REVISION:-}   # empty: potion-base-32M's pinned commit
+      MERITORDER_EMBEDDER_KEY: ${MERITORDER_EMBEDDER_KEY:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      MERITORDER_LOG_LEVEL: ${MERITORDER_LOG_LEVEL:-INFO}
     volumes:
       - hf-cache:/home/meritorder/.cache/huggingface
     healthcheck:

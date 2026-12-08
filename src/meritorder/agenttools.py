@@ -22,10 +22,52 @@ still read a skill's file from disk: this limits what an agent is offered, not w
 
 from __future__ import annotations
 
+import logging
 import re
+import time
 from dataclasses import dataclass, field
 
 from .formats.responses_tools import TOOLS_KEY, chat_name
+
+log = logging.getLogger("meritorder.agenttools")
+
+# The console's inventory (``agenttools:seen:<team>``, one hash field per name). The names come from requests, so the
+# inventory is bounded: a name longer than any harness's or provider's isn't kept, an entry not seen for 30 days goes,
+# and a team keeps at most 2,000 (the ones seen longest ago go first: tools in use are noted again every ten minutes).
+SEEN_NAME_MAX = 200
+SEEN_MAX = 2000
+SEEN_DAYS = 30
+
+
+def seen_key(team: str) -> str:
+    return f"agenttools:seen:{team}"
+
+
+async def note_seen(state, team: str, fresh: list[tuple[str, dict]], now: float | None = None) -> None:
+    """Write what a request offered into the team's inventory, and keep the inventory inside its bounds."""
+    now = now or time.time()
+    key = seen_key(team)
+    fresh = [(f, v) for f, v in fresh if len(str(v.get("name", ""))) <= SEEN_NAME_MAX][:SEEN_MAX]
+    if not fresh:
+        return
+    try:
+        held = await state.hgetall_json(key)
+        new = {f for f, _ in fresh}
+
+        def at(f: str) -> float:
+            v = held[f]
+            return float(v.get("at", 0)) if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) else 0.0
+
+        drop = {f for f in held if f not in new and (at(f) < now - SEEN_DAYS * 86400 or len(f) > SEEN_NAME_MAX + 8)}
+        rest = sorted((f for f in held if f not in new and f not in drop), key=at)
+        drop.update(rest[: max(0, len(rest) + len(new) - SEEN_MAX)])
+        if drop:
+            await state.hdel(key, sorted(drop))
+        for f, v in fresh:
+            await state.hset_json(key, f, v)
+    except Exception as e:  # noqa: BLE001  the inventory is for the console: never a request's problem
+        log.warning("agent tools inventory for %s not written: %s", team, type(e).__name__)
+
 
 MCP_NAME = re.compile(r"^mcp__(.+?)__(.+)$")
 SKILL_TOOLS = ("skill", "skills__read", "skills.read")  # the tools that run skills (lowercased), Claude Code and Codex

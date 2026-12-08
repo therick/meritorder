@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import math
 import os
@@ -33,7 +34,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+from .sidecar import MAX_BODY_BYTES, env_int, read_body, require_key, revision_for
 
 log = logging.getLogger("meritorder.compressor_service")
 
@@ -43,6 +46,10 @@ LABEL_SEP = " "
 # llmlingua 0.2.2 picks its token rules by these substrings of the model name (utils.is_begin_of_new_word), so a local
 # path must keep them, e.g. /models/llmlingua-2-xlm-roberta-large-meetingbank.
 FAMILIES = ("xlm-roberta-large", "bert-base-multilingual-cased")
+# What one request may carry (each has a variable: MERITORDER_COMPRESSOR_MAX_BODY_BYTES, _MAX_TEXTS, _MAX_CHARS). The
+# model runs one request at a time, so one oversized request would hold up every gateway's.
+MAX_TEXTS = 4096
+MAX_CHARS = 8_000_000  # across a request's texts
 
 
 class Engine(Protocol):
@@ -191,8 +198,12 @@ class CompressRequest(BaseModel):
     texts: list[str]
 
 
-def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
+def create_app(engine: Engine, api_key: str | None = None, max_body_bytes: int | None = None, max_texts: int | None = None,
+               max_chars: int | None = None) -> FastAPI:
     app = FastAPI(title="Merit Order compressor")
+    max_body_bytes = max_body_bytes or env_int("MERITORDER_COMPRESSOR_MAX_BODY_BYTES", MAX_BODY_BYTES)
+    max_texts = max_texts or env_int("MERITORDER_COMPRESSOR_MAX_TEXTS", MAX_TEXTS)
+    max_chars = max_chars or env_int("MERITORDER_COMPRESSOR_MAX_CHARS", MAX_CHARS)
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="llmlingua")  # one at a time; run replicas to scale
 
     def check(request: Request) -> None:
@@ -213,8 +224,19 @@ def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
         return {"ok": True, "model": engine.model, "version": engine.version, "device": engine.device}
 
     @app.post("/v1/compress")
-    async def compress(req: CompressRequest, request: Request):
+    async def compress(request: Request):
         check(request)
+        try:  # the body is read up to its limit, then parsed: never a body of any size straight into the parser
+            # json.loads, not pydantic's own parser: a lone surrogate escape (half an emoji) is valid here.
+            req = CompressRequest.model_validate(json.loads(await read_body(request, max_body_bytes)))
+        except ValidationError as e:
+            raise HTTPException(422, e.errors(include_url=False, include_input=False)) from None
+        except ValueError:
+            raise HTTPException(422, "request body must be valid JSON") from None
+        if len(req.texts) > max_texts:
+            raise HTTPException(413, f"at most {max_texts} texts a request")
+        if sum(len(t) for t in req.texts) > max_chars:
+            raise HTTPException(413, f"at most {max_chars} characters a request, across its texts")
         if req.model and req.model != engine.model:
             raise HTTPException(409, f"this compressor runs {engine.model}, not {req.model}")
         results = await asyncio.get_running_loop().run_in_executor(worker, run, req)
@@ -228,7 +250,8 @@ def serve(host: str, port: int, model: str, device: str, revision: str | None, b
     """Load the model, then answer gateways until stopped."""
     import uvicorn
 
-    engine = LLMLingua2(model, device, revision, batch_size, threads)
+    key = os.environ.get("MERITORDER_COMPRESSOR_KEY") or None
+    require_key("compressor", host, key, "MERITORDER_COMPRESSOR_KEY")  # before the model loads: a refusal is immediate
+    engine = LLMLingua2(model, device, revision_for(model, revision), batch_size, threads)
     log.info("compressor ready: %s on %s, %d threads (%s)", engine.model, engine.device, engine.threads, engine.version)
-    uvicorn.run(create_app(engine, os.environ.get("MERITORDER_COMPRESSOR_KEY") or None), host=host, port=port,
-                log_level=log_level.lower())
+    uvicorn.run(create_app(engine, key), host=host, port=port, log_level=log_level.lower())

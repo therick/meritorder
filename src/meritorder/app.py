@@ -389,8 +389,11 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     async def readyz():
         try:
             ok = await gw.store.ping() and await gw.state.ping()
-        except Exception as e:
-            return JSONResponse({"status": "unavailable", "error": str(e)}, status_code=503)
+        except Exception as e:  # noqa: BLE001
+            # Anyone can call this: a driver's error text can name the database's host and user, so it goes to the log.
+            log.warning("readyz: the database or Redis didn't answer: %s: %s", type(e).__name__, e)
+            return JSONResponse({"status": "unavailable", "error": "the database or Redis didn't answer; see the gateway's log"},
+                                status_code=503)
         return {"status": "ok" if ok else "unavailable", "backends": sorted(gw.backends)}
 
     @app.get("/auth/config")

@@ -24,6 +24,12 @@ metadata:
   {{- include "meritorder.deploymentAnnotations" $ | nindent 2 }}
 spec:
   replicas: {{ $v.replicas | default 1 }}
+  {{- if eq $component "controller" }}
+  # One controller at a time (it holds an advisory lock), and its SkyPilot home may be a ReadWriteOnce claim: a rolling
+  # update would start the new pod while the old one still holds the volume, and hang. Stop the old one first.
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels: {{- include "meritorder.selector" $ | nindent 6 }}
       app.kubernetes.io/component: {{ $component }}

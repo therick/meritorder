@@ -24,6 +24,8 @@ negative, and is shown that way.
 
 from __future__ import annotations
 
+import math
+
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -33,6 +35,16 @@ from .store import SUM_FIELDS, month_start, sort_summary
 IDLE_KEY = "GPU idle, unallocated"  # the summary row that carries gpu_idle when rows are teams, people, models or tags
 TIME_GROUPS = ("none", "hour", "day", "month")
 SPLIT_FIELDS = ("api_cost", "gpu_cost", "gpu_idle_cost")  # what every summary row adds to the ledger's sums
+
+
+def money(x: float) -> str:
+    """An amount of money for a message or an alert: cents from a dollar up, and two significant digits below one, so a
+    $12.50 budget isn't shown as $13 nor a $0.001 one as $0.00."""
+    if not x:
+        return "$0.00"
+    sign, x = ("-" if x < 0 else ""), abs(x)
+    digits = 2 if x >= 1 else max(2, 1 - math.floor(math.log10(x)))
+    return f"{sign}${x:,.{digits}f}"
 
 
 def gpu_backends(cfg, accrued: set[str] | frozenset[str] = frozenset()) -> list[str]:

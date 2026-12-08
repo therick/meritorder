@@ -446,9 +446,37 @@ class Progress:
         return self.stopping
 
 
+LEASE_SECONDS = 180  # a worker's run whose lease is older than this has no worker any more
+LEASE_BEAT_SECONDS = 30
+WORKER_ID = uuid.uuid4().hex[:12]  # this process, as the owner of the runs it is running
+
+
+def lease(owner: str) -> dict:
+    """A running run's lease: who runs it and when they last said so. It is kept in the run's ``progress`` (written with
+    every save and every LEASE_BEAT_SECONDS), so several workers can tell a run someone is running from one nobody is."""
+    return {"owner": owner, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+
+
+def lease_expired(run: dict, now: datetime | None = None) -> bool:
+    """Whether nobody has renewed a run's lease for LEASE_SECONDS. A run with no lease yet (just claimed, before its
+    first save) goes by when it started."""
+    now = now or datetime.now(UTC)
+    held = (run.get("progress") or {}).get("lease") or {}
+    try:
+        seen = datetime.fromisoformat(held["at"])
+    except (KeyError, TypeError, ValueError):
+        seen = run.get("started_at") or run.get("created_at")
+    if not isinstance(seen, datetime):
+        return True
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    return (now - seen).total_seconds() > LEASE_SECONDS
+
+
 async def execute(store, run: dict, gateway_url: str, key: str, sandbox=None, concurrency: int = 4,
-                  client: httpx.AsyncClient | None = None) -> dict:
-    """Run a queued (or client-claimed) eval run to the end and save its results. Returns the final row."""
+                  client: httpx.AsyncClient | None = None, owner: str | None = None) -> dict:
+    """Run a queued (or client-claimed) eval run to the end and save its results. Returns the final row. With ``owner``
+    (the worker), the run carries a lease the owner renews while it runs."""
     req = run["request"]
     try:
         suite = plan(req)
@@ -459,7 +487,7 @@ async def execute(store, run: dict, gateway_url: str, key: str, sandbox=None, co
                      backends=dict(req.get("backends") or {}), formats=dict(req.get("formats") or {}))
 
     async def save(progress: dict, cost: float) -> None:
-        await store.update_eval_run(run["id"], progress=progress, cost=round(cost, 6))
+        await store.update_eval_run(run["id"], progress={**progress, "lease": lease(owner)} if owner else progress, cost=round(cost, 6))
 
     async def cancelled() -> bool:
         row = await store.get_eval_run(run["id"])
@@ -467,12 +495,25 @@ async def execute(store, run: dict, gateway_url: str, key: str, sandbox=None, co
 
     tracker = Progress(len(suite["tasks"]) * repeat * len(models), save, cancelled, cap=req.get("max_cost_usd"))
     await save(tracker.snapshot(), 0.0)
+
+    async def heartbeat() -> None:  # the lease stays fresh through a long task, when no result arrives to save
+        while True:
+            await asyncio.sleep(LEASE_BEAT_SECONDS)
+            try:
+                await store.update_eval_run(run["id"], progress={**tracker.snapshot(), "lease": lease(owner)})
+            except Exception:  # noqa: BLE001 (the next beat tries again)
+                log.warning("eval run %s: the lease couldn't be renewed", run["id"])
+
+    beat = asyncio.create_task(heartbeat()) if owner else None
     try:
         results = await run_suite(gateway_url, key, models, suite, concurrency=concurrency, repeat=repeat, progress=tracker,
                                   client=client, ctx=ctx, should_stop=tracker.stop)
     except Exception as e:  # noqa: BLE001
         log.exception("eval run %s failed", run["id"])
         return await store.update_eval_run(run["id"], status="failed", error=f"{type(e).__name__}: {e}"[:500], finished_at=datetime.now(UTC))
+    finally:
+        if beat is not None:
+            beat.cancel()
     scores = score(results)
     # Stopped at the cap, the run still counts: its results are as good as a smaller run's.
     status = "cancelled" if tracker.stopping and not tracker.capped else "done"
@@ -488,11 +529,13 @@ async def execute(store, run: dict, gateway_url: str, key: str, sandbox=None, co
     return row
 
 
-async def interrupted(store) -> int:
-    """Runs a stopped worker left half-done: mark them failed so they don't look stuck forever."""
+async def interrupted(store, now: datetime | None = None) -> int:
+    """Runs a stopped worker left half-done: mark them failed so they don't look stuck forever. Only runs whose lease
+    ran out: a run another worker is running (a second replica, the old pod of a rolling update) keeps its lease fresh
+    and is left alone."""
     n = 0
     for r in await store.list_eval_runs(200):
-        if r["executor"] == "worker" and r["status"] in ("running", "cancelling"):
+        if r["executor"] == "worker" and r["status"] in ("running", "cancelling") and lease_expired(r, now):
             await store.update_eval_run(r["id"], status="failed", error="interrupted: the worker stopped while it was running",
                                         finished_at=datetime.now(UTC))
             n += 1
@@ -512,18 +555,22 @@ async def worker_loop(store, gateway_url: str, poll: float = 5.0, once: bool = F
         sandbox = None
     await store.set_setting("eval_runner", {"sandbox": why is None, "why": why, "gateway": gateway_url,
                                             "seen_at": datetime.now(UTC).isoformat(timespec="seconds")})
-    if await interrupted(store):
-        log.warning("marked interrupted eval runs as failed")
+    swept = float("-inf")
     while True:
         run = None
         try:
+            if time.monotonic() - swept >= LEASE_BEAT_SECONDS or once:  # at start, and while idle: a worker that died is noticed
+                swept = time.monotonic()
+                if await interrupted(store):
+                    log.warning("marked interrupted eval runs as failed")
             run = await store.claim_eval_run()
             if run:
                 key_id, secret = await store.create_key(run["created_by"], run["team"], "user", name=f"eval run {run['id']}",
                                                         tags={"eval_run": run["id"]}, expires_at=datetime.now(UTC) + timedelta(hours=12))
                 try:
                     log.info("running eval %s: %s on %s", run["id"], run["request"].get("suite"), ", ".join(run["request"]["models"]))
-                    await execute(store, run, gateway_url, secret, sandbox, concurrency=int(run["request"].get("concurrency", 4)), client=client)
+                    await execute(store, run, gateway_url, secret, sandbox, concurrency=int(run["request"].get("concurrency", 4)), client=client,
+                                  owner=WORKER_ID)
                 finally:
                     await store.revoke_key(key_id)
         except Exception:  # noqa: BLE001 (keep serving runs after a database hiccup)

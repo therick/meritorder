@@ -7,6 +7,7 @@ import asyncio
 import copy
 import csv
 import io
+import logging
 import json
 import os
 import re
@@ -809,7 +810,7 @@ def test_accounts_create_and_links(pg_store, capsys, monkeypatch):
 
     cli.main(["accounts", "create", "ada@example.com", "--team", "eng", "--role", "admin", "--link", "--url", "https://llm.example.com/"])
     out = capsys.readouterr().out
-    assert "now on team eng" in out and "Invite link for ada@example.com" in out
+    assert "now on team eng" in out and "Password reset link for ada@example.com" in out  # she has a password: a reset, not an invite
     assert re.search(r"https://llm\.example\.com/ui/#invite=\S+", out)
     cli.main(["accounts", "reset", "ada@example.com"])
     out = capsys.readouterr().out
@@ -817,3 +818,91 @@ def test_accounts_create_and_links(pg_store, capsys, monkeypatch):
     assert len([i for i in pg_store.invites.values() if not i["revoked_at"]]) == 1  # the newer link replaces the older
     with pytest.raises(SystemExit, match="no one called"):
         cli.main(["accounts", "reset", "nobody@example.com"])
+
+
+def test_accounts_create_on_someone_who_exists_keeps_what_isnt_named_and_ends_what_was_open(pg_store, capsys, monkeypatch):
+    """A changed role or team withdraws open password links, sessions and password-login keys, as the People page does;
+    without --team or --role nothing about them changes."""
+    from meritorder import accounts
+
+    monkeypatch.setattr(accounts, "SCRYPT_N", 2**10)
+    cli.main(["accounts", "create", "bo@example.com", "--team", "eng", "--link"])  # a user, with an open invite link
+    assert "Invite link for bo@example.com" in capsys.readouterr().out
+    old_link = next(iter(pg_store.invites.values()))
+    asyncio.run(pg_store.create_key("bo@example.com", "eng", "user", name="password login"))
+    asyncio.run(pg_store.create_key("bo@example.com", "eng", "user", name="ci"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("a long enough passphrase\n"))
+    cli.main(["accounts", "create", "bo@example.com", "--role", "admin", "--password-stdin"])
+    out = capsys.readouterr().out
+    assert "now on team eng with role admin" in out  # the team wasn't named: kept
+    assert old_link["revoked_at"] is not None  # the link made for a user can't open an admin's session
+    keys = {k["name"]: k for k in asyncio.run(pg_store.list_keys(user_id="bo@example.com"))}
+    assert keys["password login"]["revoked_at"] is not None and keys["ci"]["revoked_at"] is None
+    # No --team, no --role: an admin stays an admin on their team.
+    monkeypatch.setattr("sys.stdin", io.StringIO("another long passphrase\n"))
+    cli.main(["accounts", "create", "bo@example.com", "--password-stdin"])
+    assert "(admin, team eng)" in capsys.readouterr().out
+    assert (pg_store.users["bo@example.com"]["team"], pg_store.users["bo@example.com"]["role"]) == ("eng", "admin")
+    cli.main(["accounts", "create", "bo@example.com", "--link"])
+    assert "Password reset link" in capsys.readouterr().out
+    assert pg_store.users["bo@example.com"]["role"] == "admin"
+
+
+def test_accounts_create_checks_the_password_first_and_against_the_configured_length(pg_store, tmp_path, monkeypatch):
+    from meritorder import accounts
+
+    monkeypatch.setattr(accounts, "SCRYPT_N", 2**10)
+    monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
+    with pytest.raises(SystemExit, match="nothing was changed"):
+        cli.main(["accounts", "create", "cy@example.com", "--password-stdin"])
+    assert "cy@example.com" not in pg_store.users  # a refused password creates nobody
+    raw = copy.deepcopy(TEST_CONFIG)
+    raw["auth"]["local"] = {"enabled": True, "min_password_length": 20}
+    monkeypatch.setenv("MERITORDER_CONFIG", str(write_config(tmp_path, raw)))
+    monkeypatch.setattr("sys.stdin", io.StringIO("sixteen chars ok!\n"))  # past the default 12, short of the configured 20
+    with pytest.raises(SystemExit, match="at least 20"):
+        cli.main(["accounts", "create", "cy@example.com", "--password-stdin"])
+    assert "cy@example.com" not in pg_store.users
+    monkeypatch.setattr("sys.stdin", io.StringIO("twenty characters or more\n"))
+    cli.main(["accounts", "create", "cy@example.com", "--password-stdin"])
+    assert pg_store.users["cy@example.com"]["role"] == "user" and pg_store.users["cy@example.com"]["team"] == "default"
+
+
+def test_commands_that_upload_a_file_send_a_form_httpx_takes(tmp_path, monkeypatch, capsys):
+    """transcribe, ocr and image --edit against a mock gateway: the real httpx builds the multipart body (a list of pairs
+    next to files= made it raise), and the gateway reads every field, repeated ones included."""
+    import email.parser
+    import email.policy
+
+    seen = {}
+    quiet = logging.getLogger("httpx")  # these commands turn httpx's request log down: put it back for the tests after this one
+    monkeypatch.setattr(quiet, "setLevel", lambda level: None)
+
+    def gateway(request: httpx.Request) -> httpx.Response:
+        head = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+        parts = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(head + request.read()).iter_parts()
+        fields = [(part.get_param("name", header="content-disposition"), part.get_payload(decode=True)) for part in parts]
+        seen[request.url.path] = fields
+        if request.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "hello there"})
+        if request.url.path == "/v1/ocr":
+            return httpx.Response(200, text="# A page\n", headers={"content-type": "text/markdown"})
+        return httpx.Response(200, json={"data": [{"b64_json": "QUJD"}]})
+
+    monkeypatch.setattr(cli.httpx, "post", lambda url, **kw: httpx.Client(transport=httpx.MockTransport(gateway)).post(url, **kw))
+    audio = tmp_path / "call.m4a"
+    audio.write_bytes(b"audio-bytes")
+    cli.main(["transcribe", str(audio), "--gateway", "http://test", "--key", TEST_KEY, "--language", "en", "--keyword", "Merit",
+              "--keyword", "Order"])
+    assert capsys.readouterr().out.strip() == "hello there"
+    assert seen["/v1/audio/transcriptions"] == [("response_format", b"json"), ("language", b"en"), ("keywords[]", b"Merit"),
+                                                ("keywords[]", b"Order"), ("file", b"audio-bytes")]
+    doc = tmp_path / "scan.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    cli.main(["ocr", str(doc), "--gateway", "http://test", "--key", TEST_KEY, "--pages", "0-1"])
+    assert "# A page" in capsys.readouterr().out and ("file", b"%PDF-1.4") in seen["/v1/ocr"]
+    picture = tmp_path / "in.png"
+    picture.write_bytes(b"png-bytes")
+    cli.main(["image", "make it night", "--edit", str(picture), "--gateway", "http://test", "--key", TEST_KEY, "--out", str(tmp_path / "out.png")])
+    assert ("prompt", b"make it night") in seen["/v1/images/edits"] and ("image[]", b"png-bytes") in seen["/v1/images/edits"]
+    assert (tmp_path / "out.png").read_bytes() == b"ABC"

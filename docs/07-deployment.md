@@ -14,7 +14,7 @@ organization picks one.
 | **Setup** | `docker compose up`, minutes | Needs a cluster and Helm |
 | **High availability** | One machine | Multiple gateways, restarts, rolling upgrades |
 | **Scaling** | Manual | Gateway autoscales |
-| **Postgres / Redis** | Containers in the compose file | Usually managed cloud services |
+| **Postgres / Redis** | Containers in the compose file | Usually managed cloud services (Redis 6.2 or newer: the gateways use `GETEX`) |
 | **Secrets** | `.env` | A Secret synced from your cloud's store by External Secrets ([Secrets](#secrets)) |
 
 What keeps supporting both cheap:
@@ -24,7 +24,11 @@ What keeps supporting both cheap:
   where GPUs run, not how Merit Order itself runs.)
 - **One active controller, enforced by a Postgres advisory lock.** Works the same under both.
 - **Migrations are a command** (`meritorder migrate`): a one-off service in Compose, a pre-install /
-  pre-upgrade hook in Helm.
+  pre-upgrade hook in Helm. Two runs at once are safe: each migration takes a Postgres advisory lock in
+  its transaction and looks again whether the other run applied it. A migration waits at most 10 seconds
+  for a table's lock (`MERITORDER_MIGRATE_LOCK_SECONDS`), so an `ALTER TABLE` behind a long query gives
+  up instead of holding every ledger insert behind it; it is tried six times, then the command fails
+  with nothing changed, to be run again.
 - **CI checks both** on every change: a Compose smoke test (build, start, send requests) and a Helm
   lint plus schema validation of the rendered manifests (kubeconform).
 - Nomad, ECS, Docker Swarm, etc. can be community recipes; they aren't officially supported.
@@ -57,6 +61,9 @@ Kubernetes, build and push them to your own registry). From then on, tag `v0.0.1
 | compressor (profile: compressor) | `meritorder compressor` on the **`-compressor` image variant** (`--build-arg EXTRAS="--extra otel --extra compressor"`): LLMLingua-2 for model-based compression of tool results ([04](04-caching-and-sessions.md#model-based-llmlingua-2)). Only this image has torch and llmlingua; the model downloads on first start (2.2 GB for XLM-RoBERTa large, 0.7 GB for multilingual BERT) into the `hf-cache` volume. CPU, or one NVIDIA GPU (commented example in `compose.yaml`) | Only for teams with `compression.model` on |
 | caddy (profile: tls) | HTTPS for single-machine installs | No |
 | clickhouse (profile: clickhouse) | A copy of the ledger that long-range reports read, for very large deployments ([08](08-reporting.md#clickhouse-for-very-large-deployments)) | No |
+
+**Redis 6.2 or newer.** The gateways use `GETEX` (added in 6.2), and Compose runs Redis 7. An older server answers
+those commands with an error, and model-based compression's stored decisions fail on it.
 
 **Redis keeps nothing on disk.** The compose file starts it with `--save "" --appendonly no`. The spend counters that
 budgets read live in Redis, but the ledger in Postgres is the source of truth. A Redis that restarts empty seeds each
@@ -91,8 +98,17 @@ run yet: it needs a cloud account, and `scripts/skypilot_check.py` does it ([05]
 the config, and a team can't turn on model-based compression without it) and restart. Pick the model with
 `MERITORDER_COMPRESSOR_MODEL` (the gateways ask for the same one), the device with
 `MERITORDER_COMPRESSOR_DEVICE`, CPU threads with `MERITORDER_COMPRESSOR_THREADS` (default: the container's CPU
-limit), and a shared secret with `MERITORDER_COMPRESSOR_KEY`, also in `.env`: the compressor checks it and the
-gateways send it (`Authorization: Bearer`). Each process compresses one request at a time.
+limit), and a shared secret with `MERITORDER_COMPRESSOR_KEY` (any long random string), also in `.env`: the
+compressor checks it and the gateways send it (`Authorization: Bearer`). The compressor doesn't start without the
+key unless it listens on `127.0.0.1` only; the embedder (`MERITORDER_EMBEDDER_KEY`) is the same. Of `.env`, these
+two services get only their own key and `HF_TOKEN` (Compose names each variable; they have no `env_file`), and in
+Kubernetes only those two keys of the Secret: they download and load a model, and have no use for provider keys or
+the database's address. The published models load at a fixed Hugging Face commit (`sidecar.py`,
+`DEFAULT_REVISIONS`), so a later push to the model's repository changes nothing here; pin another model, or another
+commit, with `MERITORDER_COMPRESSOR_REVISION` / `MERITORDER_EMBEDDER_REVISION` (`main` follows the repository).
+One request may carry at most 32 MB, 4,096 texts and 8 million characters (`MERITORDER_COMPRESSOR_MAX_BODY_BYTES`,
+`_MAX_TEXTS`, `_MAX_CHARS`; the embedder: 32 MB, `MERITORDER_EMBEDDER_MAX_BODY_BYTES`); past that it answers 413 and
+the gateway sends the tool results as they are. Each process compresses one request at a time.
 Measured ([04](04-caching-and-sessions.md#measured-on-the-published-models)): on a CPU, the default model
 (XLM-RoBERTa large) takes about half a second per 512-token chunk even with 12 cores, so most results miss the
 1-second deadline and go uncompressed; multilingual BERT on a CPU does every 4k-character result and most 16k ones
@@ -524,15 +540,20 @@ Behind a proxy, have it pass the `Host` header through. The links the gateway wr
 **Network policies.** With `networkPolicy.enabled` (off by default; it needs a CNI that enforces policies, such as
 Calico, Cilium or the cloud's), the chart adds NetworkPolicies that limit who may connect: the gateways' port 8080
 from `networkPolicy.gatewayFrom` (NetworkPolicy peers, e.g. the ingress controller's namespace; empty: any source,
-that port only), the worker's metrics port from `networkPolicy.metricsFrom`, and the worker, controller and
-compressor only from the release's own pods. Outbound traffic isn't limited, since the gateways call providers,
-Postgres, Redis and GPU replicas wherever those are.
+that port only), the worker's metrics port from `networkPolicy.metricsFrom`, and the worker, controller,
+compressor and embedder only from the release's own pods. When `gatewayFrom` is set, the chart always adds the
+release's own pods to it (the worker runs eval runs through the gateway) and the peers in `metricsFrom`.
+Prometheus scrapes the gateways' `/metrics` on port 8080: with `metrics.serviceMonitor`, list its namespace in
+`metricsFrom` (or in `gatewayFrom`), or its scrapes of the gateways are dropped. Outbound traffic isn't limited,
+since the gateways call providers, Postgres, Redis and GPU replicas wherever those are.
 
 ```yaml
 networkPolicy:
   enabled: true
   gatewayFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  metricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 ```
 
 ## Configuration
@@ -683,6 +704,16 @@ The `ExternalSecret` is a pre-install/pre-upgrade hook, because the migration ho
 `MERITORDER_DATABASE_URL` before anything else starts. Its synced Secret is kept across upgrades;
 delete it by hand after `helm uninstall`.
 
+With `migrations.enabled` (the default), the chart-made Secret (`secretEnv`) and the ConfigMap (`configFiles`)
+are hooks too, for the same reason, and Helm doesn't track what a hook made. Three things follow:
+
+- An upgrade replaces them before the migration runs. If the migration then fails, the release stays on the old
+  Deployments, but a pod that restarts, or one the autoscaler adds, reads the new config and Secret with the old
+  image. Fix the migration and upgrade again, or `helm upgrade` back to the old values.
+- `helm rollback` doesn't put the old Secret and ConfigMap back: roll back by upgrading with the old values.
+- `helm uninstall` leaves `<release>-meritorder-env` (provider keys, with `secretEnv`) and
+  `<release>-meritorder-config` in the namespace. Delete them by hand.
+
 ### Rotating keys
 
 | Approach | Values | What happens when a key changes |
@@ -829,7 +860,7 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 | `gateway.autoscaling` | on, 2 to 10 pods at 70% CPU | HPA on CPU; `gateway.podDisruptionBudget.minAvailable` is 1 |
 | `gateway.terminationGracePeriodSeconds`, `gateway.preStopSeconds`, `gateway.shutdownSeconds` | 600, 5, blank (570) | How long a stopping pod's open streams may finish before they're cut and recorded ([Stopping a gateway](#stopping-a-gateway)) |
 | `worker.metricsPort` | `9464` | The worker's batch metrics, with a Service the ServiceMonitor scrapes; `0` turns it off |
-| `controller.enabled` | `false` | Turn on with self-hosted backends; extra replicas stand by |
+| `controller.enabled` | `false` | Turn on with self-hosted backends; extra replicas stand by. Its Deployment is replaced, not rolled (`strategy: Recreate`): the old pod stops before the new one starts, so a ReadWriteOnce claim for SkyPilot's home can move with it |
 | `controller.imageSuffix` | `-gpu` | The controller runs the image variant with SkyPilot; `""` for GPUs on Kubernetes alone |
 | `controller.kubernetes.enabled` | `false` | GPUs on this cluster: the controller's own ServiceAccount and a Role in each GPU namespace ([GPUs on your Kubernetes cluster](#gpus-on-your-kubernetes-cluster)) |
 | `controller.kubernetes.namespaces` | `[]` (the release namespace) | Where GPU deployments run; the first becomes `MERITORDER_GPU_NAMESPACE` |
@@ -839,13 +870,14 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 | `controller.skypilot.enabled` | `true` | A writable home for SkyPilot's `~/.sky` in the controller ([SkyPilot GPUs](#skypilot-gpus)); `false` with GPUs on Kubernetes alone |
 | `controller.skypilot.home` | an emptyDir | `existingClaim`, or `persistence: true` (with `size`, `storageClass`) for a claim the chart makes and keeps on uninstall |
 | `controller.skypilot.credentials` | `[]` | Secrets mounted read-only at `/home/meritorder/<path>`: `{secret: lambda-keys, path: .lambda_cloud}` |
-| `compressor.enabled` | `false` | `meritorder compressor` on the `-compressor` image, with a Service; every component then gets `MERITORDER_COMPRESSOR_URL` and `MERITORDER_COMPRESSOR_MODEL`. A shared secret, `MERITORDER_COMPRESSOR_KEY`, goes in the env Secret, which the compressor pod and every gateway read |
-| `compressor.model`, `compressor.revision`, `compressor.device` | XLM-RoBERTa large, unpinned, `auto` | `auto` uses a GPU when the pod has one: add `nvidia.com/gpu: 1` to `compressor.resources.limits` and a `compressor.nodeSelector`. Without a GPU, use the multilingual BERT model: XLM-RoBERTa large is too slow on a CPU for the 1-second deadline ([04](04-caching-and-sessions.md#measured-on-the-published-models)) |
+| `compressor.enabled` | `false` | `meritorder compressor` on the `-compressor` image, with a Service; every component then gets `MERITORDER_COMPRESSOR_URL` and `MERITORDER_COMPRESSOR_MODEL`. `MERITORDER_COMPRESSOR_KEY` (a long random string) goes in the env Secret: the compressor doesn't start without it. The compressor pod gets only that key and `HF_TOKEN` from the Secret, the gateways all of it. `embedder.enabled` is the same with `MERITORDER_EMBEDDER_KEY` |
+| `compressor.model`, `compressor.revision`, `compressor.device` | XLM-RoBERTa large, the commit the service pins for it, `auto` | `auto` uses a GPU when the pod has one: add `nvidia.com/gpu: 1` to `compressor.resources.limits` and a `compressor.nodeSelector`. Without a GPU, use the multilingual BERT model: XLM-RoBERTa large is too slow on a CPU for the 1-second deadline ([04](04-caching-and-sessions.md#measured-on-the-published-models)) |
 | `compressor.cache.existingClaim` | `""` (an emptyDir) | A PersistentVolumeClaim for the model's files (`HF_HOME`), so a restart doesn't download them again |
 | `compressor.replicas`, `compressor.resources` | 1; 2 CPUs, 4–6 GiB | One request at a time per pod. On a CPU it uses a thread per CPU of its limit (all the node's cores without one), and more cores make it faster |
 | `migrations.enabled` | `true` | `meritorder migrate` as a pre-install/pre-upgrade hook |
 | `serviceAccount.annotations`, `podLabels` | `{}` | Workload identity (IRSA, GKE, AKS) for keyless Bedrock, Vertex, and Azure OpenAI |
-| `metrics.serviceMonitor` | `false` | Prometheus Operator scraping `/metrics` |
+| `metrics.serviceMonitor` | `false` | Prometheus Operator scraping `/metrics` on the gateway's and the worker's Services only (the compressor and embedder have none). With NetworkPolicies, see `networkPolicy.metricsFrom` |
+| `networkPolicy.enabled`, `.gatewayFrom`, `.metricsFrom` | `false`, `[]`, `[]` | Who may connect to each component ([Ingress and TLS](#ingress-and-tls)) |
 | `metrics.tokenKey` | `""` | The env Secret's key that holds `MERITORDER_METRICS_TOKEN`, so the ServiceMonitor scrapes with it |
 | `metrics.grafanaDashboard.enabled` | `false` | A ConfigMap with the Grafana dashboard, for Grafana's sidecar ([08](08-reporting.md#prometheus-and-grafana)) |
 | `ingress.enabled`, `ingress.host`, `ingress.tls` | `false`, `meritorder.example.com`, `[]` | An Ingress for the gateway Service |
@@ -979,7 +1011,8 @@ These are the rules the repo follows:
 | **Lockfile** | `uv.lock` with hashes. `exclude-newer` in `pyproject.toml` is a fixed cutoff date, set a few days back and bumped deliberately, so a new release isn't used until it has been out that long: the window in which most malicious releases are caught and pulled. |
 | **Updates** | Renovate waits 7 days before proposing a new version; `pip-audit` and `npm audit` in CI. The UI's npm dependencies are pinned exactly and install scripts are disabled. CI's own tools are pinned too: `pip-audit` to a version (`uvx pip-audit==2.10.1`), and the kubeconform image to its digest. |
 | **Our releases** | `.github/workflows/release.yml` runs on a pushed `v*` tag. It builds three images for linux/amd64 and linux/arm64 with Docker Buildx and pushes them to `ghcr.io/therick/meritorder`, tagged with the version without the `v`: `<version>` (the gateway, worker and migrate image), `<version>-gpu` (adds SkyPilot 0.14.2) and `<version>-compressor` (adds llmlingua and torch, no SkyPilot). Each also moves its own `latest`: `latest`, `latest-gpu` and `latest-compressor` (the variants' `flavor` sets `onlatest=true`, so the suffix applies to `latest` too and a variant never overwrites the main image's). Each push carries an SBOM and build provenance (`provenance: mode=max`) as attestations, and each image digest is signed with cosign, keyless, through GitHub's OIDC token (Sigstore). Every action is pinned to a commit hash. The workflow then verifies what it published, as below, and fails if a signature, an SBOM or the provenance is missing. The workflow doesn't publish the Helm chart or a PyPI package: install the chart from `charts/meritorder` in the repo. |
-| **Images** | Slim base image (`python:3.14-slim`; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. |
+| **Images** | Slim base image (`python:3.14-slim`; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfile and `compose.yaml` are named by tag; Renovate's `docker:pinDigests` (in `renovate.json`) proposes pinning each to its digest and keeps the digests current. SkyPilot in the `-gpu` image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed. |
+| **Models** | The compressor and embedder load their published models at a fixed Hugging Face commit, with `trust_remote_code` off (the embedder reads safetensors only), and hold none of the provider keys ([Containers](#containers)). |
 | **Reporting issues** | `SECURITY.md`: report privately through GitHub's private vulnerability reporting. |
 
 ### Verifying an image
