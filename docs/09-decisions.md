@@ -3036,7 +3036,7 @@ next to the config file (a clone of this repository is a normal place to run cli
 **Revisit if:** people who run a gateway from a clone miss `MERITORDER_URL` in `.env` for the client commands; a
 `meritorder login --gateway http://localhost:8080` once is the answer today.
 
-## 102. Output tokens are what the total shows, when it shows more than the completion
+## 106. Output tokens are what the total shows, when it shows more than the completion
 
 **Why:** `completion_tokens` isn't the same number at every OpenAI-format provider. OpenAI counts reasoning inside it.
 Vertex's OpenAI-compatible endpoint, the default route of every Gemini model, leaves thinking out and adds it to

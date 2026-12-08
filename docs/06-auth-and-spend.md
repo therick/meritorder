@@ -1324,7 +1324,7 @@ request with `completion_tokens: 6`, `completion_tokens_details.reasoning_tokens
 `total_tokens: 242` (measured 8 December 2026; streamed, the same request gave 6, 361, 49 and 416). The thinking is
 billed as output, and only `total_tokens` shows it. So for every Chat Completions reply the gateway compares
 `total_tokens` with `prompt_tokens + completion_tokens`, and counts what's left over as output
-([decision 102](09-decisions.md)):
+([decision 106](09-decisions.md)):
 
 | The reply says | Output tokens counted |
 |---|---|
