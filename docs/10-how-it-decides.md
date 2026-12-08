@@ -781,7 +781,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | Streaming from the provider for a non-streaming request | When its output limit is over 21,333 tokens (or unset), so a long reply can't hit an idle-connection timeout | fixed |
 | How long a backend keeps a session's cache warm | What the request's last cache marker asked for (300 s, or 3600 s for the gateway's markers on the shipped Claude backends from a session's second turn); else the backend's `cache_ttl_seconds` (300 s by default); on a GPU, until its KV events or KV-cache metrics say it's evicted (the TTL only without either) | `backends.*.cache_ttl_seconds` |
 | Sending a session back to the GPU replica that holds its cache | on, where replicas can be addressed | `serve.replica_affinity`, `serve.static_urls` |
-| Following vLLM's KV events | off (port 5557) | `serve.kv_events`, `serve.kv_events_port` |
+| Following vLLM's KV events | off (through the gate on SkyPilot; port 5557 elsewhere, and on Kubernetes only with `kv_events_private_network`) | `serve.kv_events`, `serve.kv_events_port`, `serve.kv_events_private_network` |
 | A session counts as warm on a replica | at least half its prefix still cached there | fixed |
 | Skipping a GPU replica the gateway can't connect to | 60 s | fixed |
 | Skipping a failing backend or model | See [When a backend fails](#when-a-backend-fails-or-a-model-refuses) | fixed; `Retry-After` from the provider |

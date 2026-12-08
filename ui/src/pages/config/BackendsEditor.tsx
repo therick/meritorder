@@ -215,8 +215,11 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
                   onChange={(e) => set(["serve", "replica_affinity"], e.currentTarget.checked ? undefined : false)} />
                 <Switch mt="md" {...lbl("Follow vLLM's KV events", H.kv_events)} checked={!!b.serve.kv_events}
                   onChange={(e) => set(["serve", "kv_events"], e.currentTarget.checked || undefined)} />
-                {b.serve.kv_events && <Num label="KV events port" value={b.serve.kv_events_port} onChange={(v) => set(["serve", "kv_events_port"], v)} min={1} max={65535}
+                {b.serve.kv_events && (b.serve.provisioner ?? "skypilot") !== "skypilot" && <Num label="KV events port" value={b.serve.kv_events_port} onChange={(v) => set(["serve", "kv_events_port"], v)} min={1} max={65535}
                   placeholder="5557" help={H.kv_events_port} />}
+                {b.serve.kv_events && b.serve.provisioner === "kubernetes" && <Switch mt="md" {...lbl("The events port is limited to the controller", H.kv_events_private_network)}
+                  checked={!!b.serve.kv_events_private_network}
+                  onChange={(e) => set(["serve", "kv_events_private_network"], e.currentTarget.checked || undefined)} />}
               </SimpleGrid>
             </Stack>
           )}

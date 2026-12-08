@@ -74,6 +74,7 @@ PRICE_TTL = 6 * 3600
 STALE_SECONDS = 3600
 DRAIN_SETTLE_SECONDS = 30  # a draining replica isn't called idle before this: gateways pick up its state every 5 s
 CRASH_WINDOW = 3600  # a replica whose vLLM exits after it was ready a second time within this long waits LAUNCH_RETRY_SECONDS
+KV_EVENTS_SOCKET = "/tmp/meritorder-kv-events.sock"  # where vLLM publishes KV events on a replica, for its gate alone
 TUNNEL_AFTER = 3  # cycles a replica's port times out from here before an SSH tunnel is used instead (ssh_tunnel: auto)
 AUTODOWN_RETRY_SECONDS = 600  # how often autodown is set again on a cluster that shows none
 NO_FIREWALL = {("lambda", "us-south-1")}  # SkyPilot 0.14.2 skips opening ports there: Lambda has no firewall rules in it
@@ -620,14 +621,16 @@ class SkyPilotProvisioner:
         """The SkyPilot task for one replica. ``pairs`` are the (cloud, region) pairs it may launch in (from the catalog,
         so each region goes only with its own cloud); without regions, the clouds alone; with neither, anywhere."""
         s = self.serve
-        upstream = s.port + 1 if s.port + 1 != s.kv_events_port else s.port + 2
-        args = gpu.vllm_command(self.backend, self.cfg, port=upstream, host="127.0.0.1")
+        upstream = s.port + 1
+        # KV events: vLLM's ZeroMQ socket has no authentication and carries every prompt's token ids, so it's a Unix
+        # socket in the container, never a port. The gate reads it and relays it to callers with the key.
+        args = gpu.vllm_command(self.backend, self.cfg, port=upstream, host="127.0.0.1", kv_endpoint=f"ipc://{KV_EVENTS_SOCKET}")
         # vllm_args are arguments, never shell: each token is quoted, so `;` or `$(...)` reach vLLM as text.
         vllm = " ".join(shlex.quote(a) for a in [*args, *shlex.split(s.vllm_args or "")])
-        gate =(Path(__file__).parent / "replica_gate.py").read_text()
+        gate = (Path(__file__).parent / "replica_gate.py").read_text()
         run = ("cat > /tmp/meritorder_gate.py <<'MERITORDER_GATE_EOF'\n" + gate + "MERITORDER_GATE_EOF\n"
                f"exec python3 /tmp/meritorder_gate.py -- {vllm}\n")
-        ports = [s.port, s.kv_events_port] if s.kv_events else [s.port]  # the gate (and the KV events, when asked)
+        ports = [s.port]  # the gate, and nothing else
         resources: dict = {
             "accelerators": s.accelerators,
             "use_spot": s.use_spot,
@@ -654,6 +657,8 @@ class SkyPilotProvisioner:
         envs = {**FAST_START_ENV, "MERITORDER_KEY_SHA256": self.fleet.identity.key_sha256(self.backend.name),
                 "MERITORDER_LEASE_SECONDS": str(s.lease_minutes * 60), "MERITORDER_PORT": str(s.port),
                 "MERITORDER_UPSTREAM_PORT": str(upstream)}
+        if s.kv_events:
+            envs["MERITORDER_KV_EVENTS"] = KV_EVENTS_SOCKET
         task = {"name": name, "resources": resources, "envs": envs, "run": run}
         if s.weights_cache == "volume":
             # The Hugging Face cache, and vLLM's compile cache, on the deployment's volume: the first start fills them.

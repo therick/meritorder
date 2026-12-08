@@ -319,10 +319,16 @@ class ServeConfig(BaseModel):
     replica_affinity: bool = True
     # Follow vLLM's KV-cache events (ZeroMQ, `--kv-events-config`) from each replica, so the controller sees when a
     # session's cached blocks are evicted. Needs the `kv-events` extra (pyzmq, msgpack) where the controller runs, and
-    # vLLM 0.30 or later for events tagged with the session. The events carry token ids, so the port must be reachable
-    # only from the controller (a private network). Off: eviction is estimated from each replica's KV-cache metrics.
+    # vLLM 0.30 or later for events tagged with the session. Off: eviction is estimated from each replica's KV-cache
+    # metrics. The events carry token ids (the prompts), and vLLM's socket has no authentication:
+    # - skypilot: no port. vLLM publishes on a Unix socket in its container, and the replica's gate relays the events to
+    #   callers with the deployment's key (replica_gate.py). kv_events_port isn't used.
+    # - kubernetes, static: vLLM publishes on kv_events_port, on every interface of the pod or server. That port must be
+    #   reachable from the controller only (a NetworkPolicy, a firewall). On Kubernetes, where Merit Order starts vLLM
+    #   itself, kv_events is refused until kv_events_private_network says that's so.
     kv_events: bool = False
     kv_events_port: int = 5557
+    kv_events_private_network: bool = False
     kubernetes: KubernetesServe | None = None  # provisioner=kubernetes (defaults: KServe in kubernetes.namespace)
     # provisioner=skypilot: each replica is its own SkyPilot cluster, and a watchdog on it (replica_gate.py) stops vLLM
     # when the controller hasn't renewed its lease for lease_minutes; SkyPilot then deletes the cluster after
@@ -395,8 +401,12 @@ class ServeConfig(BaseModel):
         if self.provisioner == "skypilot" and not self.replica_affinity:
             raise ValueError("SkyPilot deployments need replica_affinity: each replica is its own cluster with no load balancer in "
                              "front, so the gateway picks the replica (the least loaded, or the one holding the session's cache)")
-        if self.provisioner == "skypilot" and self.kv_events and self.kv_events_port == self.port:
-            raise ValueError("kv_events_port and port must differ")
+        if self.provisioner == "kubernetes" and self.kv_events and not self.kv_events_private_network:
+            raise ValueError(
+                f"kv_events on Kubernetes makes each vLLM pod publish every prompt's token ids on port {self.kv_events_port}, "
+                "without authentication, to anything that can reach the pod. Limit that port to the controller with a "
+                "NetworkPolicy (docs/05-gpu-autoscaling.md, \"KV events on Kubernetes\"), then set "
+                "kv_events_private_network: true; or leave kv_events off, and eviction is estimated from vLLM's metrics")
         bad = sky_clouds.unusable(self.clouds) if self.provisioner == "skypilot" else []
         if bad:
             raise ValueError("serve.clouds names clouds a SkyPilot replica can't run on: " + "; ".join(bad))

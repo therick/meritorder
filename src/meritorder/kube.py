@@ -517,8 +517,7 @@ class KubernetesProvisioner:
         if current is None:
             await self.api.call("POST", self.path(), obj)
             return
-        theirs = ((current.get("metadata") or {}).get("labels") or {}).get(INSTALL)
-        if theirs and self.install and theirs != self.install:
+        if theirs := self.others(current):
             raise KubeError(f"{self.kind} {self.namespace}/{self.name} belongs to another Merit Order install ({theirs}): give this "
                             "deployment another backend name or namespace", 409, "Conflict")
         if (current.get("metadata") or {}).get("deletionTimestamp"):
@@ -526,6 +525,12 @@ class KubernetesProvisioner:
         obj["metadata"]["resourceVersion"] = current["metadata"]["resourceVersion"]
         await self.api.call("PUT", self.path(self.name), obj)
         log.info("%s: updated existing %s %s/%s to %d replica(s)", self.backend.name, self.kind, self.namespace, self.name, replicas)
+
+    def others(self, obj: dict) -> str | None:
+        """The id of the other Merit Order install this object belongs to, or None when it's this install's (or carries
+        no install label: made before the label existed, or by hand)."""
+        theirs = ((obj.get("metadata") or {}).get("labels") or {}).get(INSTALL)
+        return theirs if theirs and self.install and theirs != self.install else None
 
     async def scale(self, replicas: int) -> None:
         replicas = max(replicas, 1)
@@ -542,9 +547,15 @@ class KubernetesProvisioner:
     async def down(self) -> None:
         """Delete it, and wait until it and its pods are gone: they bill until then (their grace period), and a start
         right after would find it still being deleted. Raises when they're still there after the grace period and
-        DOWN_WAIT_SECONDS, so the controller keeps it as running, and billed, and tries again next cycle."""
-        await self.api.call("DELETE", self.path(self.name), params={"propagationPolicy": "Background"}, missing_ok=True)
+        DOWN_WAIT_SECONDS, so the controller keeps it as running, and billed, and tries again next cycle. Another
+        install's resource under this name is never deleted: nothing of this install's runs there."""
+        current = await self.api.call("GET", self.path(self.name), missing_ok=True)
         self.endpoint, self.replicas_info = None, []
+        if current is not None and (theirs := self.others(current)):
+            log.warning("%s: %s %s/%s belongs to another Merit Order install (%s): not deleting it", self.backend.name, self.kind,
+                        self.namespace, self.name, theirs)
+            return
+        await self.api.call("DELETE", self.path(self.name), params={"propagationPolicy": "Background"}, missing_ok=True)
         selector = f"{KSERVE_LABEL}={self.name}" if self.k.api == "kserve" else f"{MANAGED}={self.name}"
         deadline = time.monotonic() + self.k.termination_grace_seconds + DOWN_WAIT_SECONDS
         while True:
@@ -565,6 +576,11 @@ class KubernetesProvisioner:
         (controller.rebuild_record). Raises when the cluster can't be asked."""
         obj = await self.api.call("GET", self.path(self.name), missing_ok=True)
         if obj is None or (obj.get("metadata") or {}).get("deletionTimestamp"):
+            return 0
+        if theirs := self.others(obj):
+            # Not this install's: it isn't tracked, billed or stopped here. A start under this name is refused (up()).
+            log.warning("%s: %s %s/%s belongs to another Merit Order install (%s): leaving it alone", self.backend.name, self.kind,
+                        self.namespace, self.name, theirs)
             return 0
         spec = obj.get("spec") or {}
         asked = (spec.get("predictor") or {}).get("minReplicas") if self.k.api == "kserve" else spec.get("replicas")

@@ -155,7 +155,8 @@ def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: flo
         if new_state == API_ONLY and rec.get("started_at") is not None:
             rec["last_run"] = {"started_at": rec["started_at"], "ended_at": now, "cost": round(rec.get("run_cost") or 0, 2)}
             rec.update(started_at=None, warm_at=None, run_cost=0.0, replicas_info=[])
-        rec.update(state=new_state, since=now, reason=reason)
+        # A wait to give up a replica belongs to the state it began in: it isn't carried into the next run.
+        rec.update(state=new_state, since=now, reason=reason, scale_in_since=None)
         log.info("deployment -> %s: %s", new_state, reason)
 
     def stop_now(reason: str) -> None:
@@ -219,6 +220,7 @@ def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: flo
         else:
             rec.setdefault("under_since", None)
             rec["under_since"] = rec["under_since"] or now
+            rec["scale_in_since"] = None  # no demand at all: the stop's own wait runs, not the wait for fewer replicas
             held = now - (rec.get("warm_at") or rec["since"]) >= serve.hold_minutes * 60
             under = now - rec["under_since"] >= serve.scale_up_after_minutes * 60
             if held and under:
@@ -323,10 +325,13 @@ def served_name(backend: BackendConfig, cfg: Config) -> str:
     return model.hf_id if model and model.hf_id else serve.model
 
 
-def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: str = "0.0.0.0") -> list[str]:
+def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: str = "0.0.0.0",
+                 kv_endpoint: str | None = None) -> list[str]:
     """`vllm serve` for a deployment, the same on every provisioner: prefix caching and priority scheduling always on
     (free upgrades are sent at a lower priority), tensor parallel across the replica's GPUs. ``vllm_args`` come after.
-    On SkyPilot it listens on the loopback address only, behind the replica's gate (replica_gate.py)."""
+    On SkyPilot it listens on the loopback address only, behind the replica's gate (replica_gate.py). ``kv_endpoint``:
+    where it publishes KV events when ``serve.kv_events`` is on (default: ``kv_events_port`` on every interface, for a
+    pod; SkyPilot gives a Unix socket that only the gate reads)."""
     serve = backend.serve
     assert serve is not None
     model = cfg.model(serve.model)
@@ -346,9 +351,10 @@ def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: st
         args += ["--load-format", serve.load_format]  # docs/05, "Faster starts": not every model loads every way
     if serve.kv_events:
         # Publish block stored / removed events (tagged with the session the gateway sends in X-Session-ID) for
-        # the controller's KV-event subscriber (kv_events.py).
+        # the controller's KV-event subscriber (kv_events.py). The socket has no authentication and the events carry
+        # every prompt's token ids. vLLM binds a `tcp://*` or `ipc://` endpoint, and connects out to any other.
         args += ["--kv-events-config", json.dumps({"enable_kv_cache_events": True, "publisher": "zmq",
-                                                    "endpoint": f"tcp://*:{serve.kv_events_port}"}, separators=(",", ":"))]
+                                                    "endpoint": kv_endpoint or f"tcp://*:{serve.kv_events_port}"}, separators=(",", ":"))]
     return args
 
 

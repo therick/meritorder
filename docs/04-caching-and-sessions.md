@@ -132,7 +132,7 @@ The warm share comes from the best source available, in this order:
 
 | Source | When | How |
 |---|---|---|
-| **KV events** | `serve.kv_events: true`, vLLM 0.30 or later, and the controller can reach each replica's events port | Below |
+| **KV events** | `serve.kv_events: true`, vLLM 0.30 or later, and the controller can reach each replica's events (its gate on SkyPilot, its events port elsewhere) | Below |
 | **Estimate from KV-cache metrics** | The replica's `/metrics` report its cache size and token counters (vLLM does) | Below; labelled *estimate* everywhere |
 | **Cache TTL** | Neither is available | Warm for `cache_ttl_seconds` after the turn, as for an API |
 
@@ -149,10 +149,24 @@ is ignored (that turn rebuilt the cache). Lost events (a gap in the sequence num
 away, or a reader that stops drop what was known for that replica, and its sessions fall back to the
 estimate. Only blocks on the GPU count, and only the first KV-cache group of hybrid models.
 
-The events carry token ids, which are the prompts' content, so the events port must be reachable only from
-the controller: a private network, a VPC with internal IPs, or Kubernetes. SkyPilot opens the port it lists
-to anyone who can reach the replica, like the API port. The controller needs the `kv-events` extra
-(pyzmq, msgpack; in the default image).
+The events carry token ids, which are the prompts' content, with each session's id, and vLLM's ZeroMQ
+socket has no authentication. Who can read them depends on where vLLM runs:
+
+| Where | How the controller gets the events | Who else can |
+|---|---|---|
+| SkyPilot | vLLM publishes on a Unix socket inside its container (`ipc:///tmp/meritorder-kv-events.sock`). The replica's gate reads it and relays it on `GET /meritorder/kv-events`, on the gate's own port, to callers with the deployment's key. No events port is opened, and `kv_events_port` isn't used. Works through an SSH tunnel too | Nobody without the key |
+| Kubernetes | vLLM publishes on `kv_events_port` of each pod, and the controller connects to the pod | Anything that can reach the pod, unless a NetworkPolicy limits the port. `kv_events` is refused when the configuration loads until `kv_events_private_network: true` says one does ([05](05-gpu-autoscaling.md#kv-events-on-kubernetes)) |
+| A static server | You start vLLM with `--kv-events-config`, and the controller connects to `kv_events_port` | Whatever your network lets reach that port: keep it to the controller (a firewall, a private network) |
+
+The gate's relay is one HTTP response that doesn't end: a record per message (vLLM's sequence number, a length,
+the msgpack payload), and an empty record every 15 seconds, so the controller notices a connection that died and
+connects again. Like the rest of the traffic to a replica it's plain HTTP with the key
+([05](05-gpu-autoscaling.md#the-key)). The controller needs the `kv-events` extra (pyzmq, msgpack;
+in the default image).
+
+A note is written when a session's held share changes. When Redis can't be written, the session stays marked as
+changed and the next flush, a second later, writes it: an eviction seen during a Redis failure still reaches the
+gateways.
 
 **Estimate from KV-cache metrics.** vLLM evicts the least recently freed blocks first, and a finished
 request's blocks join the back of that queue, its last block first. So everything that was free when the
