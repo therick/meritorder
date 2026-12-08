@@ -457,7 +457,12 @@ class McpGateway:
             if len(content) > MAX_REQUEST:
                 return _error(413, f"an MCP message may be at most {MAX_REQUEST // (1024 * 1024)} MB")
             try:
-                parsed = json.loads(content)
+                parsed = read_request(content)
+                # What goes to the server is what was checked, written again: never the client's own bytes, which a
+                # server's JSON reader may read differently than this one did (decision 90).
+                content = json.dumps(parsed, allow_nan=False).encode()
+            except AmbiguousRequest as e:
+                return _error(400, str(e))
             except (ValueError, RecursionError):
                 return _error(400, "the body isn't JSON")
             msgs = parsed if isinstance(parsed, list) else [parsed]
@@ -662,6 +667,52 @@ async def _lines(resp: httpx.Response, limit: int):
 
 def _id_key(id_: Any) -> str:
     return json.dumps(id_)
+
+
+# The names the gateway's checks read in a request, and where: in a message, and in its params. A key that differs from
+# one of them only by case ("Method", "Name") is refused there: Python reads it as another key, and a server whose JSON
+# reader matches names without case (Go's encoding/json) reads it as the same one.
+MESSAGE_KEYS = frozenset({"jsonrpc", "id", "method", "params", "result", "error"})
+PARAMS_KEYS = frozenset({"name", "arguments"})
+
+
+class AmbiguousRequest(ValueError):
+    """A request two JSON readers could read differently, so what was checked might not be what a server runs."""
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise AmbiguousRequest(f"the key {json.dumps(k)} is there twice in one object: a request that two readers could "
+                                   "read differently isn't sent on")
+        out[k] = v
+    return out
+
+
+def _no_constant(name: str) -> Any:
+    raise AmbiguousRequest(f"{name} isn't JSON")
+
+
+def _no_lookalikes(obj: Any, names: frozenset[str], where: str) -> None:
+    if not isinstance(obj, dict):
+        return
+    for k in obj:
+        if k not in names and k.casefold() in names:
+            raise AmbiguousRequest(f'the key {json.dumps(k)} in {where} differs from "{k.casefold()}" only by case: a request '
+                                   "that two readers could read differently isn't sent on")
+
+
+def read_request(content: bytes) -> Any:
+    """A client's JSON-RPC request (or batch), parsed. Refused (AmbiguousRequest) when a key is there twice in any
+    object, since readers differ on which one counts, or when a message or its params has a key that is one of the
+    names the checks read, in another case. Tool arguments may use any names: the gateway reads none of them by name."""
+    parsed = json.loads(content, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+    for m in parsed if isinstance(parsed, list) else [parsed]:
+        _no_lookalikes(m, MESSAGE_KEYS, "the message")
+        if isinstance(m, dict):
+            _no_lookalikes(m.get("params"), PARAMS_KEYS, "params")
+    return parsed
 
 
 async def _read(resp: httpx.Response, limit: int) -> bytes:

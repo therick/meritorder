@@ -557,7 +557,7 @@ Useful commands:
 | Command | What it does |
 |---|---|
 | `meritorder check` | Which backends and models are usable with the current credentials; with Google Groups on, which key or identity it would call Google as (nothing is sent) |
-| `meritorder prices refresh` | Write the live prices, context windows, output limits, and quality scores to `prices.json` (the worker keeps the stored ones current on its own) |
+| `meritorder prices refresh` | Write the live prices, context windows, output limits, and quality scores to `prices.json` (the worker keeps the stored ones current on its own). As the worker does, it keeps a route's price when its list can't be fetched, and holds back a price below a tenth or above ten times the one in the file, saying which |
 | `meritorder models discover` | List the model IDs each enabled backend serves |
 | `meritorder keys create / list / revoke` | Manage API keys |
 | `meritorder login` or `use-key <key>`, then `meritorder setup pi` / `claude-code` | Sign in with Entra or Google (or save a key you were given) and point a harness at the gateway; `setup claude-code --config-dir <dir>` writes a separate Claude Code profile |

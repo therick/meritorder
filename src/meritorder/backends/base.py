@@ -17,10 +17,13 @@ MAX_CAPACITY_WAIT = 300.0
 # A 403 or 404 is often about one request (input the provider's moderation flagged, a file or previous response it
 # doesn't know), so one of them must not stop everyone's traffic. Unless it plainly is about the key (403) or the model
 # (404), it opens the shared breaker only after SOFT_FAILURES of them from at least SOFT_PRINCIPALS different callers
-# within SOFT_WINDOW seconds, with no success in between.
+# within SOFT_WINDOW seconds, with no success in between. A caller nobody named isn't counted as one of them.
+# Where there is one caller (a service key, one person's install) that never happens, so it also opens after
+# SOFT_IN_A_ROW of them in a row with no success in between, whoever sent them (routing.breaker_soft_failures).
 SOFT_FAILURES = 3
 SOFT_PRINCIPALS = 2
 SOFT_WINDOW = 300.0
+SOFT_IN_A_ROW = 10
 _CREDENTIALS = re.compile(r"api[ _-]?key|credential|permission|authori[sz]|authenticat|access[ _]?denied|billing|subscription", re.IGNORECASE)
 _MODEL_MISSING = re.compile(r"\b(model|deployment|engine)\b.{0,80}(not found|not exist|no such|unknown|not deployed)|"
                             r"(not found|not exist|no such|unknown).{0,40}\b(model|deployment|engine)\b|model_not_found|deploymentnotfound",
@@ -47,10 +50,13 @@ def about_the_backend(status: int, message: str = "", body: dict | None = None, 
 
 class BackendError(Exception):
     def __init__(self, status: int, message: str, body: dict | None = None, retryable: bool = False,
-                 retry_after: float | None = None, unreachable: bool = False):
+                 retry_after: float | None = None, unreachable: bool = False, said: str | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
+        # The provider's own words, without the backend's name or the gateway's filler ("" when it sent none); None when
+        # the error isn't a provider's answer. What a 403 or 404 is about is read from these (about_the_backend).
+        self.said = said
         self.body = body
         self.retryable = retryable
         self.retry_after = retry_after  # seconds, from the provider's Retry-After header
@@ -111,6 +117,7 @@ class Backend:
         self._model_open: dict[str, Outage] = {}
         # 403s (key None) and 404s (key: the model) that may be about one request: (when, who) inside SOFT_WINDOW.
         self._soft: dict[str | None, list[tuple[float, str]]] = {}
+        self._soft_run: dict[str | None, int] = {}  # and how many of them in a row, with no success between
         self.outage: Outage | None = None  # the whole backend's, while it's being skipped
         # Self-hosted deployments managed by the controller: set from published state.
         self.available = not (cfg.kind == "self_hosted" and cfg.serve is not None)
@@ -142,7 +149,8 @@ class Backend:
     #   credentials rejected (401, or a 403 that speaks of the key, permissions or the account): skip the backend for
     #     1 minute doubling to 10
     #   any other 403 or 404 (it may be about one request's content): the request goes to the next backend, and the
-    #     breaker opens as above only after 3 of them from 2 or more callers in 5 minutes with no success in between
+    #     breaker opens as above only after 3 of them from 2 or more callers in 5 minutes with no success in between,
+    #     or after 10 of them in a row with no success in between, whoever sent them
     #   anything else (5xx, timeouts, network): after 3 in a row, skip the backend for 5 s doubling to 60 s
     def healthy(self, now: float, model: str | None = None) -> bool:
         if now < self._open_until:
@@ -163,15 +171,21 @@ class Backend:
         return {m: o for m, o in self._model_open.items() if now < o.until}
 
     def record_failure(self, now: float, model: str | None = None, status: int = 0, retry_after: float | None = None,
-                       message: str = "", body: dict | None = None, who: str | None = None) -> Outage | None:
+                       message: str = "", body: dict | None = None, who: str | None = None, said: str | None = None,
+                       in_a_row: int = SOFT_IN_A_ROW) -> Outage | None:
         """Count a failure. Returns the outage if this one started skipping the backend or model (for alerts).
-        ``who``: the caller whose request failed (a 403 or 404 that may be about one request, see SOFT_FAILURES)."""
+        ``who``: the caller whose request failed (a 403 or 404 that may be about one request, see SOFT_FAILURES); a
+        failure with no caller named counts, but not as another caller. ``said``: the provider's own words when they're
+        known (BackendError.said), which is what says whose fault a 403 or 404 is; else ``message`` is read.
+        ``in_a_row``: this many such 403s or 404s with no success between open the breaker whoever sent them (0: never)."""
         scoped = model is not None and status in MODEL_SCOPED_STATUS
-        if status in (403, 404) and not about_the_backend(status, message, body, model):
+        if status in (403, 404) and not about_the_backend(status, message if said is None else said, body, model):
             key = model if scoped else None
             seen = [(t, w) for t, w in self._soft.get(key, []) if now - t < SOFT_WINDOW] + [(now, who or "")]
             self._soft[key] = seen[-50:]
-            if len(seen) < SOFT_FAILURES or len({w for _, w in seen}) < SOFT_PRINCIPALS:
+            run = self._soft_run[key] = self._soft_run.get(key, 0) + 1
+            several = len(seen) >= SOFT_FAILURES and len({w for _, w in seen if w}) >= SOFT_PRINCIPALS
+            if not several and not (in_a_row and run >= in_a_row):
                 return None
         n = (self._model_failures.get(model, 0) if scoped else self._failures) + 1
         if scoped:
@@ -203,8 +217,10 @@ class Backend:
         self._open_until = 0.0
         self.outage = None
         self._soft.pop(None, None)
+        self._soft_run.pop(None, None)
         if model is not None:
             self._soft.pop(model, None)
+            self._soft_run.pop(model, None)
             self._model_failures.pop(model, None)
             self._model_open.pop(model, None)
         return recovered

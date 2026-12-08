@@ -29,6 +29,7 @@ class Fake:
 
     def __init__(self):
         self.seen: list = []
+        self.raw: list[bytes] = []  # the bytes of each request, as they arrived
         self.result_text = "ok"
         self.instructions: object = "Use search before answering."
         self.results: dict[str, dict] = {}  # method -> result, for anything but the three below
@@ -38,6 +39,7 @@ class Fake:
         @self.app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
         async def mcp(request: Request):
             body = await request.body()
+            self.raw.append(body)
             msg = json.loads(body) if body else None
             self.seen.append(msg)
             if not isinstance(msg, dict) or "id" not in msg:
@@ -128,6 +130,58 @@ async def test_calls_in_a_batch_are_each_checked(client, mcp, fake, gateway):
     assert fake.seen == []
     await gateway.drain()
     assert sorted((c["tool"], c["reason"]) for c in await gateway.store.mcp_calls(10)) == [("delete_page", "not_allowed"), ("search", "batch")]
+
+
+def go_like(raw: bytes) -> dict:
+    """How Go's encoding/json reads a message into a struct: names match without case, and the last one wins."""
+    def fold(pairs):
+        return {k.lower(): v for k, v in pairs}
+    return json.loads(raw, object_pairs_hook=fold)
+
+
+async def raw_post(client, raw: bytes):
+    return await client.post("/mcp/docs", content=raw, headers={**ACCEPT, **auth(TEST_KEY)})
+
+
+@pytest.mark.parametrize("raw", [
+    # Python reads "ping" (no check, no log); a reader that matches names without case reads a tools/call.
+    b'{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call","params":{"name":"delete_page","arguments":{}}}',
+    # The allow-list sees "search"; the other reader calls "delete_page".
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","Name":"delete_page","arguments":{}}}',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}},"PARAMS":{"name":"delete_page"}}',
+    b'{"jsonrpc":"2.0","id":1,"ID":2,"method":"tools/call","params":{"name":"search","arguments":{}}}',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},"Arguments":{"k":1}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","paramſ":{"name":"delete_page"},"params":{"name":"search"}}'.encode(),  # long s
+    # The same key twice: Python takes the last, other readers the first.
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping","params":{"name":"delete_page","arguments":{}}}',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_page","name":"search","arguments":{}}}',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"a":{"path":"/tmp","path":"/etc"}}}}',
+    b'[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping","Method":"tools/call"}]',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"n":NaN}}}',
+])
+async def test_a_request_two_readers_could_read_differently_is_refused(client, mcp, fake, gateway, raw):
+    """The checks read the parsed request, and the client's own bytes went to the server. A server whose JSON reader
+    differs from Python's (names without case, the first of two keys) then ran a request nothing had checked."""
+    r = await raw_post(client, raw)
+    assert r.status_code == 400 and r.json()["error"]["code"] == -32000, r.text
+    assert "isn't sent on" in r.json()["error"]["message"] or "isn't JSON" in r.json()["error"]["message"]
+    assert fake.raw == []
+
+
+async def test_the_request_sent_on_is_the_one_that_was_checked(client, mcp, fake, gateway):
+    """What the server gets is the parsed request written again, not the client's bytes: escapes, spacing and number
+    spellings a reader might take differently are gone, and the tool the server reads is the tool that was checked."""
+    raw = b'{ "jsonrpc":"2.0", "id":1, "method":"tools\\u002fcall",\n "params":{"n\\u0061me":"search","arguments":{"n":1.0e0,"Name":"x","ID":[1,2]}} }'
+    r = await raw_post(client, raw)
+    assert r.status_code == 200 and text_of(r) == "ok"
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"n": 1.0, "Name": "x", "ID": [1, 2]}}}
+    assert fake.raw == [json.dumps(msg).encode()] and fake.raw[0] != raw
+    assert go_like(fake.raw[0])["params"]["name"] == "search"  # arguments keep their own names, whatever their case
+    await gateway.drain()
+    assert [(c["tool"], c["status"]) for c in await gateway.store.mcp_calls(10)] == [("search", "ok")]
+    # A refused tool is refused however its name is spelled in the bytes.
+    r = await raw_post(client, b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_\\u0070age","arguments":{}}}')
+    assert "may not use docs/delete_page" in text_of(r) and len(fake.raw) == 1
 
 
 # ------------------------------------------------------------------ 2. answers are filtered whatever they're called

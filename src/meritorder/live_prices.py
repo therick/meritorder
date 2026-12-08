@@ -23,10 +23,24 @@ PRICE_SECTIONS = ("prices", "context", "max_output", "reasoning", "inputs", "too
 HOLD_SECONDS = 24 * 3600  # a suspect price is applied once the list has said the same for this long
 
 
+UNITS = (("per_page", "a page"), ("per_image", "an image"), ("per_second", "a second"), ("per_character", "a character"),
+         ("per_query", "a search"))
+
+
 def _fmt(p: dict | None) -> str:
-    if p and p.get("per_page") is not None:
-        return f"${p['per_page']:g} a page"
-    return "none" if not p else f"${p.get('input', 0):g}/${p.get('output', 0):g}"
+    """A price in words: a media model's by its unit, else input/output per million tokens."""
+    if not p:
+        return "none"
+    for field, unit in UNITS:
+        if p.get(field) is not None:
+            return f"${p[field]:g} {unit}"
+    return f"${p.get('input', 0):g}/${p.get('output', 0):g}"
+
+
+def _differ(a: dict, b: dict) -> str:
+    """Which prices differ between two of a route's, for an alert whose input/output prices alone wouldn't show it."""
+    names = sorted(k for k in set(a) | set(b) if k not in ("source", "caches", "input", "output") and a.get(k) != b.get(k))
+    return f" ({', '.join(names)})" if names else ""
 
 
 def changes(old: dict, new: dict) -> list[str]:
@@ -42,53 +56,69 @@ def changes(old: dict, new: dict) -> list[str]:
     return out
 
 
-def hold_suspect(old: dict, data: dict, now: float) -> list[str]:
-    """Sanity bounds on a refresh: a route's price that drops below a tenth of its previous price, or rises above ten
-    times it, keeps the previous price. Such a jump is usually a list's mistake, and a wrong low price would win every
-    ranking. ``data["held"]`` records what the list said and since when; a list that still says the same after
-    HOLD_SECONDS is believed, and the price applied. Returns the newly held routes, in words, for an alert."""
+def hold_suspect(old: dict, data: dict, now: float, unfetched: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Sanity bounds on a refresh: a route whose price (any of its prices: catalog.suspect) drops below a tenth of its
+    previous one, or rises above ten times it, keeps the previous price. Such a jump is usually a list's mistake, and
+    a wrong low price would win every ranking. ``data["held"]`` records what the list said and since when.
+
+    The hold lasts HOLD_SECONDS from when the list first said so. While it lasts the list may move a little (a held
+    price that is refreshed to another one within the bounds of the first is the same change, and the hold goes on from
+    where it was); a listed price that jumps out of bounds again, against what the list last said, starts the hold
+    again. A refresh that couldn't fetch the route's list (``unfetched``: the routes keep_unfetched put back) says
+    nothing either way: the hold is carried over as it was, and its time keeps running. After HOLD_SECONDS the list is
+    believed and the price applied. Returns the newly held routes, in words, for an alert."""
     before = old.get("held") or {}
     held: dict[str, dict] = {}
     fresh: list[str] = []
     for key, new in list(data["prices"].items()):
         prev = (old.get("prices") or {}).get(key)
+        was = before.get(key) or {}
+        if key in unfetched:
+            if was:
+                held[key] = was  # nothing new was heard about this route: what was held still is
+            continue
         if not prev or not suspect(prev, new):
             continue
-        listed = {"input": new.get("input") or 0.0, "output": new.get("output") or 0.0}
-        was = before.get(key) or {}
-        since = float(was.get("since") or now) if was.get("listed") == listed else now
+        # What the list says: every price of the route's (the console shows input and output, so they're always there).
+        listed = {**{k: v for k, v in new.items() if k not in ("source", "caches")}, "input": new.get("input") or 0.0, "output": new.get("output") or 0.0}
+        same = isinstance(was.get("listed"), dict) and not suspect(was["listed"], listed) and not suspect(listed, was["listed"])
+        since = float(was.get("since") or now) if same else now
         if now - since >= HOLD_SECONDS:
             continue  # the list has said so for a day: it's the price
         held[key] = {"listed": listed, "since": since}
         data["prices"][key] = prev
-        if was.get("listed") != listed:
-            fresh.append(f"{key}: {_fmt(prev)} -> {_fmt(new)}")
+        if not same:
+            fresh.append(f"{key}: {_fmt(prev)} -> {_fmt(new)}{_differ(prev, new)}")
     data["held"] = held
     return fresh
 
 
-def keep_unfetched(cfg: Config, old: dict, data: dict) -> None:
-    """A list that couldn't be fetched keeps its routes' previous prices (and limits), rather than leaving them unpriced."""
+def keep_unfetched(cfg: Config, old: dict, data: dict) -> set[str]:
+    """A list that couldn't be fetched keeps its routes' previous prices (and limits), rather than leaving them
+    unpriced. Returns the routes whose prices were put back (hold_suspect leaves their holds as they were)."""
     failed = {name for name, s in data.get("sources", {}).items() if not s.get("ok")}
+    kept: set[str] = set()
     if not failed or not old:
-        return
+        return kept
     kinds = {b.name: price_source(b)[0] for b in cfg.backends}
     for key, price in (old.get("prices") or {}).items():
         source = price.get("source") or kinds.get(key.split(":", 1)[0], "openrouter")
         if source in failed and key not in data["prices"]:
             data["prices"][key] = price
+            kept.add(key)
     for section in ("context", "max_output", "inputs", "tools"):
         for k, v in (old.get(section) or {}).items():
             data.setdefault(section, {}).setdefault(k, v)
     data["reasoning"] = sorted(set(data.get("reasoning") or []) | set(old.get("reasoning") or [])) if "openrouter" in failed else data.get("reasoning", [])
+    return kept
 
 
 async def refresh_once(cfg: Config, store, state, fetch=refresh_prices) -> dict:
     """One refresh: fetch, store if anything changed, alert, and record when it last checked (``prices_status``)."""
     _, priced, missing, data = await asyncio.to_thread(fetch, cfg, None, False)
     old = await store.get_setting("prices") or {}
-    keep_unfetched(cfg, old, data)
-    newly_held = hold_suspect(old, data, datetime.now(UTC).timestamp())
+    kept = keep_unfetched(cfg, old, data)
+    newly_held = hold_suspect(old, data, datetime.now(UTC).timestamp(), kept)
     data["tier_pins"], moved = pin_tiers(cfg, old.get("tier_pins"))
     if old.get("quality"):
         data["quality"] = old["quality"]  # quality scores share the stored catalog; they're refreshed on their own schedule

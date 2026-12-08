@@ -558,12 +558,17 @@ How long a failing backend or model is skipped:
 | Over capacity (429, 503, 529) | That model on that backend | The provider's `Retry-After` if it sends one, else 10 s doubling; at most 5 min either way. Still tried as a last resort |
 | Model or deployment not found: a 404 that says so (it speaks of the model or deployment, or names the model sent) | That model on that backend | 5 min, doubling to 1 hour while it stays missing (a model not deployed there yet is checked less and less often). Turn a backend off in `.env` (`MERITORDER_BEDROCK=false`, `MERITORDER_FOUNDRY_CLAUDE=false`) until its models exist |
 | Credentials rejected: a 401, or a 403 that speaks of the key, permissions, authorization, billing or the subscription (or says nothing) | The backend | 1 min doubling to 10 min |
-| Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know) | Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, with no request succeeding there in between: the backend (403) or that model on it (404) | Then as the two rows above |
+| Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know) | Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (`routing.breaker_soft_failures`), with no request succeeding there in between: the backend (403) or that model on it (404) | Then as the two rows above |
 | Anything else (5xx, timeouts, network) | The model (408, 409, 425, 500) or the backend (402, 502, 504, network) | After 3 in a row: 5 s doubling to 60 s. A `Retry-After` on a retryable error (not 402) applies at once, up to 5 min |
 
 A 403 or a 404 can be about one request's content rather than the backend, so one of them must not stop everyone's
-traffic: that's the last row. One caller alone never opens it, however often their request fails, and any request
-that works on the backend (for a 404, on that model) starts the count again. The counts are each gateway's own.
+traffic: that's the last row. One caller's few failed requests don't open it, and any request that works on the
+backend (for a 404, on that model) starts the counts again. Ten of them in a row with nothing working in between do
+open it, whoever sent them: where one key or one person makes every request there is never a second caller, and a
+revoked key answered in words the gateway doesn't know would otherwise be tried first forever, with no alert. Set
+`routing.breaker_soft_failures` to another number, or to 0 so that only several callers open it. A failure whose
+caller isn't known counts, but not as another caller. Whose fault a 403 or 404 is, is read from the provider's own
+words: one with no body at all is the backend's. The counts are each gateway's own.
 
 When something starts being skipped, an alert goes to the console's "needs attention" list, the log,
 and `MERITORDER_ALERT_WEBHOOK_URL`. It says why and where its traffic goes meanwhile. That's at most once
@@ -719,7 +724,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | **A provider is down** (timeouts, connection errors, 5xx) | Same: next backend; skipped after 3 failures in a row; alert, and another when it recovers |
 | **A provider accepts a stream but never answers** | Abandoned after `first_byte_timeout_seconds` (120 s; off for self-hosted GPUs) and sent to the next backend |
 | **A provider rejects the key (401, or a 403 about the key or permissions)** | Next backend; the backend is skipped for a minute (doubling). Fix the key; `meritorder check` shows what's usable |
-| **A provider refuses one request's content (another 403), or doesn't know a file or response it names (404)** | Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same ([how long](#when-a-backend-fails-or-a-model-refuses)) |
+| **A provider refuses one request's content (another 403), or doesn't know a file or response it names (404)** | Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same, or ten such requests in a row fail there with none working ([how long](#when-a-backend-fails-or-a-model-refuses)) |
 | **A model refuses** (`stop_reason: refusal`, `content_filter`) | `auto`: retried on the next model, refusal billed and logged. Named model: the refusal is returned |
 | **The harness compacts history** | Every cache for that session is dead, so it's a free moment to re-route |
 | **A conversation outgrows its model** (prompt plus the client's `max_tokens` > 95% of the window) | `auto`: the next turn moves to the cheapest model with room at the same floor, even mid-task, and rebuilds its cache there. The floor never rises with length. A named model is sent anyway; the provider decides |
@@ -785,6 +790,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | A session counts as warm on a replica | at least half its prefix still cached there | fixed |
 | Skipping a GPU replica the gateway can't connect to | 60 s | fixed |
 | Skipping a failing backend or model | See [When a backend fails](#when-a-backend-fails-or-a-model-refuses) | fixed; `Retry-After` from the provider |
+| 403s or 404s that may be about one request, in a row with no success, before the backend or model is skipped | 10 (0: only when several callers see them) | `routing.breaker_soft_failures` |
 | Waiting for a stream to start | 120 s for APIs; none for self-hosted unless set | `backends.*.first_byte_timeout_seconds` |
 | Waiting for a stream's first content before the client gets the stream as it is (no failover after) | 10 s | `routing.stream_commit_seconds` |
 | Keepalive to the client while a stream is silent | every 15 s | `routing.stream_keepalive_seconds` |

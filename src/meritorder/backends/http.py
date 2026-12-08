@@ -70,7 +70,8 @@ async def _note_response_id(events, resp: UpstreamResponse):
         yield ev
 
 
-def _error_message(body: dict | None, raw: bytes) -> str:
+def _said(body: dict | None, raw: bytes) -> str:
+    """What the provider said in an error answer, in its own words: "" when it sent nothing."""
     if isinstance(body, dict):
         err = body.get("error")
         if isinstance(err, dict) and err.get("message"):
@@ -79,7 +80,11 @@ def _error_message(body: dict | None, raw: bytes) -> str:
             return err
         if body.get("message"):
             return str(body["message"])
-    return raw[:500].decode(errors="replace") or "upstream error"
+    return raw[:500].decode(errors="replace").strip()
+
+
+def _error_message(body: dict | None, raw: bytes) -> str:
+    return _said(body, raw) or "upstream error"
 
 
 def retry_after(headers: httpx.Headers) -> float | None:
@@ -170,6 +175,7 @@ class HTTPBackend(Backend):
                 resp.status_code,
                 f"{self.name}: {_error_message(err_body, raw)}",
                 body=err_body if isinstance(err_body, dict) else None,
+                said=_said(err_body, raw),
                 retryable=resp.status_code in RETRYABLE_STATUS,
                 retry_after=retry_after(resp.headers),
             )
@@ -237,7 +243,7 @@ class HTTPBackend(Backend):
         if resp.status_code >= 400:
             raise BackendError(resp.status_code, f"{self.name}: {_error_message(parsed if isinstance(parsed, dict) else None, raw)}",
                                body=parsed if isinstance(parsed, dict) else None, retryable=resp.status_code in RETRYABLE_STATUS,
-                               retry_after=retry_after(resp.headers))
+                               retry_after=retry_after(resp.headers), said=_said(parsed if isinstance(parsed, dict) else None, raw))
         if isinstance(parsed, dict):
             return UpstreamResponse(resp.status_code, headers_out, body=parsed)
         if "json" in headers_out.get("content-type", ""):
@@ -268,7 +274,8 @@ class HTTPBackend(Backend):
             parsed = None
         if resp.status_code >= 400:
             raise BackendError(resp.status_code, f"{self.name}: {_error_message(parsed if isinstance(parsed, dict) else None, raw)}",
-                               retryable=resp.status_code in RETRYABLE_STATUS, retry_after=retry_after(resp.headers))
+                               retryable=resp.status_code in RETRYABLE_STATUS, retry_after=retry_after(resp.headers),
+                               said=_said(parsed if isinstance(parsed, dict) else None, raw))
         return UpstreamResponse(resp.status_code, {k.lower(): v for k, v in resp.headers.items()},
                                 body=parsed if isinstance(parsed, dict) else None)
 

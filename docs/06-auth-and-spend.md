@@ -418,7 +418,10 @@ Per team, `moderation.mode` has OpenAI's moderation endpoint (`omni-moderation-l
 the `openai` backend) read what a person wrote, not tool results, each time a new prompt arrives
 ([decision 82](09-decisions.md)). It reads every message of theirs in the request that the session hasn't had checked
 yet, newest first, up to `read_chars` (8,000) characters: a first request that arrives with a history has its history
-read, and after that each message is read once.
+read, and after that each message is read once. A prompt is read on whichever request brings it, not only one that
+starts a task: text a person wrote beside a tool result, or before an assistant message the client wrote itself, is
+checked like any other, and a task flagged that way moves to `safe_models` from that request on. Requests that bring
+nothing new from a person (an agent's tool results) aren't sent.
 
 | Mode | What happens |
 |---|---|
@@ -541,6 +544,12 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
 * **Every tool call.** Each `tools/call` is checked, in a batch too. One sent without an `id` (a JSON-RPC
   notification, which has no answer) is refused with a 400 and never sent on, as is a batch with two requests under
   one `id`.
+* **The request the server gets is the one that was checked.** The gateway parses a request, checks it, and sends the
+  server what it parsed, written again; the client's own bytes go nowhere. A request that two JSON readers could read
+  differently is refused with a 400: one with the same key twice in an object (at any depth), or with a key in the
+  message or its `params` that is `jsonrpc`, `id`, `method`, `params`, `result`, `error`, `name` or `arguments` in
+  another case (`Method`, `Name`). Some servers match names without case or take the first of two keys, and would run
+  a call the checks never saw. A tool's own arguments may use any names.
 * **A per-person limit** on tool calls a minute.
 * **Sessions.** A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.
 
@@ -1172,8 +1181,14 @@ GPUs can also be stopped, pinned, or stopped all at once from the console; see
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
 admin API's price status records it (`prices.held`), and the console's Models page lists it: the price in use, what the
-list says, and when that would apply. If the list still says the same 24 hours later the new price is taken
-as real and applied. To settle it sooner either way, set the route's `price:`.
+list says, and when that would apply. Every price a route has is compared, not only input and output: cache reads and
+writes, a page, an image, a second, a character or a search, image and audio tokens, OCR add-ons, each long-prompt
+tier and the batch prices. A unit price that disappears from the list counts as a drop to nothing. If the list still
+says so 24 hours after it first did, the new price is taken as real and applied
+([decision 99](09-decisions.md)). Small moves in what the list says don't start the 24 hours again; another jump out
+of bounds does. A refresh that can't fetch the list leaves the hold as it was. To settle it sooner either way, set the
+route's `price:`. `meritorder prices refresh` follows the same rules against the prices already in `prices.json`, and
+keeps a route's price there when its list can't be fetched.
 
 **An unknown price is never served as free.** A route with no price (none in the live list yet, no `price:` override)
 on an API backend can't be used: `auto` passes it by, and a request that names its model, an embedding request and a
