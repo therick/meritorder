@@ -373,3 +373,16 @@ async def test_official_sdk_client(gateway):
     rows = await ledger(gateway)
     assert len(rows) == 2 and rows[1]["input_tokens"] > rows[0]["input_tokens"]
 
+
+
+async def test_input_items_that_arent_objects_are_refused_by_name(gateway):
+    ws = await connect(gateway).open()
+    for value, message in (([[]], "input[0] must be an object (an input item), not an array"),
+                           ([1], "input[0] must be an object (an input item), not a number"),
+                           (7, "input must be a string or an array of input items, not a number"),
+                           ([{"role": "user", "content": [1]}], "input[0].content[0] must be an object (a content part), not a number")):
+        for extra in ({}, {"generate": False}):
+            out = await ws.turn(model="small", input=value, store=False, **extra)
+            assert out[0]["type"] == "error" and out[0]["status"] == 400 and out[0]["error"]["message"] == message, out
+    assert (await ws.turn(model="small", input="still works", store=False))[-1]["type"] == "response.completed"
+    await ws.close()

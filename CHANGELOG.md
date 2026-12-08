@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Audit follow-ups: a PDF sent to `/v1/ocr` as `image_url` goes to Mistral as a document; judged-label replays and
+  their judge keep the request's data policy; `/v1/responses` input items that aren't objects get a 400 naming the
+  item, not a 500; the response guard keeps parallel tool calls on one index apart; `/v1/admin` requests are
+  authenticated before their body is read; the Models page shows price changes held by the refresh's sanity check;
+  Azure Document Intelligence add-ons that cost extra are refused unless the route prices them
+  (`price.per_page_addons`, decision 97).
 - An audit of the whole gateway (security, routing, the proxy path, scaling, media, the MCP gateway, the console and
   docs), with every finding fixed and covered by a test (#44–#49). The ones that change behaviour:
   - **Keys.** A team lead creates keys only for themselves or for people already on their team as users; a lead's key

@@ -24,6 +24,7 @@ from .evals import jobs as eval_jobs
 from .evals.runner import BUILTIN as BUILTIN_SUITES
 from .evals.runner import DEFAULT_SUITE
 from .evals.runner import MIN_HARD
+from .live_prices import HOLD_SECONDS
 from .store import ANY_VERSION, ConfigConflict
 
 log = logging.getLogger("meritorder.admin")
@@ -650,7 +651,9 @@ def build_router(gateway) -> APIRouter:
                    "stale": bool(q) and (q.get("source"), q.get("reference")) != (cfg.quality.source, cfg.quality.reference)}
         return {"baseline_model": cfg.baseline_model, "backends": backends, "models": models, "teams": teams,
                 "oidc": bool(cfg.auth.oidc), "effort_by_floor": cfg.routing.effort_by_floor,
-                "prices": {**(await gateway.store.get_setting("prices_status") or {}), "refresh_minutes": cfg.prices_refresh_minutes},
+                # held: price changes the sanity check holds back (live_prices.hold_suspect), applied after hold_seconds
+                "prices": {**(await gateway.store.get_setting("prices_status") or {}), "refresh_minutes": cfg.prices_refresh_minutes,
+                           "hold_seconds": HOLD_SECONDS},
                 "quality": quality}
 
     @router.get("/compressor")

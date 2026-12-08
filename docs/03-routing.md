@@ -715,6 +715,13 @@ at its cap), and a sample that started finishes, so a month can go over by what 
 The worker alerts at 80% and 100% of the cap. Replays and judging are never recorded for training: the learned router
 doesn't learn from its own requests.
 
+**The request's data policy goes with its prompt.** A sampled request that carried `X-MeritOrder-Allowed-Providers` or
+`X-MeritOrder-Zero-Retention` ([06](06-auth-and-spend.md#data-policy)) has both sent on with its replay and its
+judging, so the prompt reaches no provider the caller ruled out. When no judge the team can use has a route that
+meets the policy, the sample is `skipped` before the replay is paid for; when no stronger model has one, the replay
+is refused and the sample `skipped`. Both say why on the row and count in
+`meritorder_judged_labels_total{outcome="skipped"}`.
+
 **The replay** is the request as the client sent it, in its own API format, not streamed, with the response cache off, in
 a session of its own. For `auto` it goes with `X-Route-Floor: <task>:<stronger_level>`, so the cheapest model at that
 level the team may use takes it; a named stronger model gets it on its cheapest route. No output limit is added.
@@ -1549,7 +1556,7 @@ or confidence scores). A request asking for an option the model it names can't h
 route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
 models that can (`/v1/capabilities` lists each OCR model's features under `ocr_route.features`). Nothing asked for is
 dropped. A provider's own options beyond these go in `provider_options` (an object, passed as it is: Mistral's request
-fields; Document Intelligence's `locale`, `features` such as `ocrHighResolution`, `queryFields`; a chat model's
+fields; Document Intelligence's `locale`, `features` such as `barcodes`, `queryFields`; a chat model's
 `temperature`), and the request is tagged `provider_options`. They add to the request and can't replace part of it: one
 that names a standard option (`document`, `pages`, an annotation format), Document Intelligence's own name for the
 document (`base64Source`, `urlSource`), or what the gateway writes for a chat model (`model`, `messages`, `system`,
@@ -1576,11 +1583,32 @@ only from the request, so a document given by URL skips them.
 **Prices** are per page (`per_page`, and `per_annotated_page` for a request asking for annotations), from LiteLLM's list
 like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (`pages`, an image, an
 inline PDF's page objects, a TIFF's pages), and the per-request cost limit applies to that. What the file is comes from
-its own bytes, not from what the request calls it: a PDF sent as an `image_url` is counted as a PDF. A document whose
+its own bytes, not from what the request calls it: a PDF sent as an `image_url` is counted as a PDF, and sent to each
+provider as one (Mistral refuses a PDF in an `image_url`, so it goes there as a `document_url`; Document Intelligence
+gets its bytes; a chat model gets it as a PDF file). A document whose
 pages can't be counted (at a URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request
 names its `pages`. What's charged is what the provider says it read. The ledger records the pages (`pages`; Reports show them once there are any),
 `client_format` `ocr`, and `ocr_annotated` as a tag. The data-policy headers, budgets, rate limits and the opt-in
 response cache (the same file and options, for a team that turns it on) apply as for chat.
+
+**Document Intelligence's add-ons.** Some of the add-ons `features` turns on cost extra a page, on top of the model's
+price. Microsoft lists `barcodes`, `languages` and `keyValuePairs` as free; `ocrHighResolution`, `formulas`,
+`styleFont` and `queryFields` (also turned on by giving `queryFields` a list of fields) are charged. The gateway ships
+no price for them: the published price depends on the region and the agreement. A route says what each costs a page:
+
+```yaml
+models:
+  azure-layout:
+    routes:
+      - backend: azure-docintel
+        model: prebuilt-layout
+        price: {per_page_addons: {ocrHighResolution: 0.006, queryFields: 0.01}}   # your prices, dollars a page
+```
+
+A `price` that sets only `per_page_addons` keeps the live list's page price. A request asking for a charged add-on
+goes only to a route that declares its price, and that price is in both the most the request can cost (the
+per-request limit) and what's charged. With no such route the request is refused with a 400 naming the add-on. A name
+the gateway doesn't know to be free is treated as charged.
 
 Text read from a document is someone else's words, so screening counts a shell command running `meritorder ocr` as
 untrusted content, like a web fetch ([06](06-auth-and-spend.md#request-screening)).

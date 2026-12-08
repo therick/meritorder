@@ -2762,3 +2762,25 @@ would end the keys they got from `meritorder login`, for no gain: those were nev
 
 **Revisit if:** leads need service keys that belong to no person (a team-owned key with its own id space would do it,
 rather than free-form user ids).
+
+## 97. A provider add-on that costs extra needs a price on the route
+
+**Why:** `provider_options` passes a provider's own options through as they are (decision 88), and some of them are
+billed. Azure Document Intelligence's `features` turns on add-ons, and four of them (`ocrHighResolution`, `formulas`,
+`styleFont`, `queryFields`) are charged per page on top of the model's price. The gateway priced the request at
+`per_page` alone, so the per-request cost limit, the budgets and the ledger were all low by what the add-on cost.
+
+**How:** a route declares what each add-on costs a page (`price.per_page_addons: {name: usd}`). A request asking for a
+charged add-on goes only to routes that declare it, the price is in the worst-case bound and in what's charged, and
+with no such route the request is refused with a 400 naming the add-on. The three add-ons Microsoft lists as free
+(`barcodes`, `languages`, `keyValuePairs`) pass. Any other name is treated as charged: a new add-on is refused until
+someone says what it costs. A `price` that sets only `per_page_addons` keeps the live list's page price, so declaring
+an add-on doesn't freeze the rest.
+
+**Not chosen:** shipping Microsoft's add-on prices (the public page shows them by region and agreement, the price lists
+the gateway reads have none, and a wrong built-in price is worse than a refusal that says what to set); refusing
+`features` outright (the free add-ons are useful and cost nothing); letting them through and correcting the cost
+afterwards (the provider's reply doesn't say what the add-ons cost, and a limit checked after the money is spent isn't one).
+
+**Revisit if:** LiteLLM's list starts carrying add-on prices (then they come from the list like the page price), or
+another provider's passthrough option turns out to be billed: it should get the same rule, not a second mechanism.

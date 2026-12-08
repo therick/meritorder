@@ -261,3 +261,97 @@ def test_vertex_takes_a_pdf_as_an_image_url():
     assert out["messages"][0]["content"][1] == {"type": "text", "text": "read it"}
     plain = {"messages": [{"role": "user", "content": "hi"}]}
     assert files_as_image_urls(plain) is plain
+
+
+# --------------------------------------------------------------- a PDF sent as an image_url
+
+def pdf_as_image(mime: str = "application/pdf", model: str = "reader") -> dict:
+    return {"model": model, "document": {"type": "image_url", "image_url": data_uri(pdf(2), mime)}}
+
+
+async def test_mistral_gets_a_pdf_sent_as_an_image_url_as_a_document(client, gateway, monkeypatch):
+    """Mistral refuses a PDF in an image_url (422: "Image content must be a URL ... or base64 encoded image"), so it's
+    sent as the document_url it is; an image stays an image_url."""
+    sent = []
+    real = gateway.backends["mock-openai"].ocr
+
+    async def ocr(body):
+        sent.append(body["document"])
+        return await real(body)
+
+    monkeypatch.setattr(gateway.backends["mock-openai"], "ocr", ocr)
+    r = await client.post("/v1/ocr", headers=auth(), json=pdf_as_image())
+    assert r.status_code == 200 and r.headers["x-meritorder-pages"] == "2", r.text
+    assert sent[-1] == {"type": "document_url", "document_url": data_uri(pdf(2))}
+    # Called an image, in an image_url, and still a PDF by its bytes: sent as a PDF.
+    assert (await client.post("/v1/ocr", headers=auth(), json=pdf_as_image("image/png"))).status_code == 200
+    assert sent[-1] == {"type": "document_url", "document_url": data_uri(pdf(2))}
+    image = {"type": "image_url", "image_url": data_uri(b"\x89PNG\r\n", "image/png")}
+    assert (await client.post("/v1/ocr", headers=auth(), json={"model": "reader", "document": image})).status_code == 200
+    assert sent[-1] == image
+    assert op.mistral_document(doc()) == doc()["document"]  # a PDF sent as a document is left as it came
+    at_url = {"type": "image_url", "image_url": "https://example.com/a.png"}
+    assert op.mistral_document({"document": at_url}) == at_url
+
+
+def test_other_providers_take_a_pdf_sent_as_an_image_url():
+    path, req = op.di_request(pdf_as_image(), "prebuilt-read", layout=False)
+    assert base64.b64decode(req["base64Source"]) == pdf(2)  # Document Intelligence gets the bytes, whatever they're called
+    for mime in ("application/pdf", "image/png"):
+        claude = op.vision_request(pdf_as_image(mime), "anthropic", "p", "m", 100)["messages"][0]["content"][0]
+        assert claude["type"] == "document" and claude["source"]["media_type"] == "application/pdf"
+        gpt = op.vision_request(pdf_as_image(mime), "openai", "p", "m")["messages"][1]["content"][0]
+        assert gpt["type"] == "file" and gpt["file"]["file_data"] == data_uri(pdf(2))
+
+
+# --------------------------------------------------------------- Document Intelligence's add-ons that cost extra
+
+def test_which_add_ons_are_priced():
+    assert op.di_priced_addons({}) == [] and op.di_priced_addons({"provider_options": {"locale": "en-US"}}) == []
+    assert op.di_priced_addons({"provider_options": {"features": ["barcodes", "languages", "keyValuePairs"]}}) == []
+    assert op.di_priced_addons({"provider_options": {"features": "ocrHighResolution, barcodes,formulas"}}) == ["formulas", "ocrHighResolution"]
+    assert op.di_priced_addons({"provider_options": {"queryFields": ["Total"]}}) == ["queryFields"]
+    assert op.di_priced_addons({"provider_options": {"features": ["somethingNew"]}}) == ["somethingNew"]  # not known to be free
+
+
+async def test_a_priced_add_on_needs_a_price_on_the_route(monkeypatch):
+    monkeypatch.setattr(op, "DI_POLL_SECONDS", 0)
+    seen: list = []
+    gw = di_gateway(monkeypatch, seen)
+    headers = {"authorization": f"Bearer {TEST_KEY}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(gateway=gw)), base_url="http://test") as client:
+        # No price declared: refused by name, nothing sent.
+        r = await client.post("/v1/ocr", headers=headers, json=doc("read", provider_options={"features": ["ocrHighResolution", "barcodes"]}))
+        assert r.status_code == 400 and "ocrHighResolution" in r.text and "per_page_addons" in r.text and "barcodes" not in r.text
+        r = await client.post("/v1/ocr", headers=headers, json=doc("read", provider_options={"queryFields": "Total"}))
+        assert r.status_code == 400 and "queryFields" in r.text
+        assert not seen
+        # A free add-on costs the page's price and goes through.
+        r = await client.post("/v1/ocr", headers=headers, json=doc("read", provider_options={"features": ["barcodes"]}))
+        assert r.status_code == 200 and float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(0.0015), r.text
+        assert dict(seen[0].url.params)["features"] == "barcodes"
+        # Declared: its price is in what's charged, and in the bound the per-request limit checks.
+        route = gw.cfg.model("read").routes[0]
+        route.price = route.price.model_copy(update={"per_page_addons": {"ocrHighResolution": 0.006, "queryFields": 0.01}})
+        opts = {"features": ["ocrHighResolution", "queryFields"], "queryFields": "Total"}
+        r = await client.post("/v1/ocr", headers=headers, json=doc("read", provider_options=opts))
+        assert r.status_code == 200 and float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(0.0015 + 0.006 + 0.01), r.text
+        gw.cfg.safeguards.max_request_usd = 0.02
+        r = await client.post("/v1/ocr", headers=headers, json=doc("read", provider_options=opts))
+        assert r.status_code == 400 and "$0.0350" in r.text  # 2 pages at $0.0175, where the page price alone would pass
+        gw.cfg.safeguards.max_request_usd = None
+        r = await client.post("/v1/ocr", headers=headers, json=doc("read", provider_options={"features": "formulas"}))
+        assert r.status_code == 400 and "formulas" in r.text  # each add-on needs its own price
+
+
+def test_add_on_prices_alone_keep_the_listed_page_price():
+    raw = copy.deepcopy(TEST_CONFIG)
+    raw["models"]["read"] = {"kind": "ocr", "routes": [{"backend": "mock-openai", "model": "prebuilt-read",
+                                                        "price": {"per_page_addons": {"formulas": 0.006}}}]}
+    listed = {"prices": {"mock-openai:prebuilt-read": {"input": 0, "output": 0, "per_page": 0.0015, "source": "litellm"}}}
+    price = build_config(raw, prices_data=listed, quiet=True).model("read").routes[0].price
+    assert price.per_page == 0.0015 and price.per_page_addons == {"formulas": 0.006} and price.source == "litellm"
+    assert build_config(raw, prices_data={}, quiet=True).model("read").routes[0].price is None  # no page price known yet
+    raw["models"]["read"]["routes"][0]["price"] = {"per_page": 0.001, "per_page_addons": {"formulas": -1}}
+    with pytest.raises(ValueError):
+        build_config(raw, quiet=True)

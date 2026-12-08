@@ -228,14 +228,17 @@ def is_stronger(cfg: Config, s: JudgedLabelsConfig, served: ModelConfig | None, 
     return None
 
 
-def choose_judge(cfg: Config, backends: dict, team: TeamConfig, judges: list[str], cheaper: str, stronger: str | None) -> str | None:
+def choose_judge(cfg: Config, backends: dict, team: TeamConfig, judges: list[str], cheaper: str, stronger: str | None,
+                 policy=None) -> str | None:
     """The judge for a pair, as the evals choose (runner.judges_for): the first judge the team can use whose family is
-    neither answer's, else not the cheaper answer's, else the first; a judge that wrote one of the answers comes last."""
+    neither answer's, else not the cheaper answer's, else the first; a judge that wrote one of the answers comes last.
+    ``policy``: the sampled request's data policy (datapolicy.Policy); a judge needs a route that meets it."""
     names = []
     for j in judges:
         m = cfg.model(j)
         if m is not None and team.allows_model(m.name) and any(
                 (b := backends.get(r.backend)) is not None and getattr(b, "available", True) and team.allows_backend(r.backend)
+                and (policy is None or policy.refuses(b.cfg) is None)
                 for r in m.routes):
             names.append(m.name)
     if not names:
@@ -499,6 +502,8 @@ class JudgedLabels:
         if status == 429 and headers.get("x-meritorder-limit") == "budget":
             limit = "the organization's budget" if "organization" in error else "the team's budget" if error.startswith("team ") else "a spending limit"
             return dropped(f"{what} was refused: {limit} is spent (HTTP 429)", status=status)
+        if status == 403 and error.startswith("data_policy"):
+            return {"outcome": "skipped", "why": f"{what} had no route that meets the request's data policy", "status": status}
         return dropped(f"{what} failed (HTTP {status})", status=status)
 
     async def _judge(self, sample: Sample) -> dict:
@@ -512,7 +517,16 @@ class JudgedLabels:
             return {"outcome": "capped", "why": f"the ${s.max_usd_month:,.2f} monthly cap is spent"}
         assert sample.body is not None and sample.answer is not None
         rid = sample.request_id
+        # The caller's data policy goes with its prompt: the replay and the judge read it, so both are held to it.
+        from . import datapolicy
+        from .proxy import policy_headers
+
+        carried = policy_headers(sample.headers)
+        policy = datapolicy.from_headers(carried)
+        if policy is not None and choose_judge(cfg, gw.backends, team, s.judges, sample.served or "", None, policy) is None:
+            return {"outcome": "skipped", "why": "no judge the team can use meets the request's data policy"}  # before a replay is paid for
         keep = {k: v for k, v in sample.headers.items() if k in ("anthropic-version", "anthropic-beta")}
+        keep.update(carried)
         auto = s.stronger in ("auto", cfg.routing.auto_model)
         replay = {k: v for k, v in sample.body.items() if k not in ("stream", "stream_options")}
         replay["model"] = cfg.routing.auto_model if auto else s.stronger
@@ -529,7 +543,7 @@ class JudgedLabels:
             return dropped(f"the replay went to {stronger}, the answer's own model", cost=round(cost, 6))
         if not strong_answer:
             return dropped("the replay had no text or tool calls to judge", cost=round(cost, 6))
-        judge = choose_judge(cfg, gw.backends, team, s.judges, sample.served or "", stronger)
+        judge = choose_judge(cfg, gw.backends, team, s.judges, sample.served or "", stronger, policy)
         if judge is None:
             return dropped("no judge the team can use can run now", cost=round(cost, 6))
         first = "stronger" if self.rng.random() < 0.5 else "cheaper"  # random order: no position bias towards either
@@ -538,7 +552,7 @@ class JudgedLabels:
                 "messages": [{"role": "system", "content": JUDGE_INSTRUCTIONS},
                              {"role": "user", "content": judge_prompt(transcript(sample.body, sample.fmt), a, b)}]}
         status, data, jh, error = await self._send(sample.team, "judge", body,
-                                                   {"x-session-id": f"judged-{rid}-judge", "x-meritorder-cache": "off"}, "openai")
+                                                   {**carried, "x-session-id": f"judged-{rid}-judge", "x-meritorder-cache": "off"}, "openai")
         cost += float(jh.get("x-meritorder-cost-usd") or 0)
         if data is None:
             return {**self._failed("the judge", status, jh, error), "cost": round(cost, 6), "stronger": stronger, "judge": judge}

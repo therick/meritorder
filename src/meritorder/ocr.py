@@ -214,6 +214,12 @@ def _decoded(url: str) -> tuple[str, bytes] | None:
         raise OcrError(400, "the document's data URI isn't valid base64")
 
 
+def is_pdf(mime: str, data: bytes) -> bool:
+    """Whether a document sent inline is a PDF: its bytes say so (readers accept the header anywhere in the first 1,024),
+    or its data URI does."""
+    return b"%PDF" in data[:1024] or mime == "application/pdf"
+
+
 _PAGE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
 _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")  # a PDF name may write any character as #xx: /P#61ge is /Page
 _OBJSTM = re.compile(rb"/Type\s*/ObjStm\b")
@@ -286,7 +292,7 @@ def pages_to_read(body: dict) -> int | None:
     decoded = _decoded(document_url(body))
     if decoded is not None:
         mime, data = decoded
-        if b"%PDF" in data[:1024] or mime == "application/pdf":  # readers accept the header anywhere in the first 1,024 bytes
+        if is_pdf(mime, data):
             total = pdf_pages(data)
         elif data.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")) or mime == "image/tiff":
             total = tiff_pages(data)
@@ -375,6 +381,7 @@ async def build(gw, request, headers: dict, team):
     annotate = annotated(body)
     estimate = pages_to_read(body)
     want = ocr_providers.asked(body) | (set() if inline(body) else {"urls"})
+    addons = ocr_providers.di_priced_addons(body)
     held: dict = {}
 
     def on_model(model) -> None:
@@ -390,14 +397,30 @@ async def build(gw, request, headers: dict, team):
             return "it can read a document only from the request itself: send the file (a base64 data URI, or a multipart upload)"
         if missing:
             return f"no {', '.join(OPTION_OF[f] for f in missing)} on {ocr_providers.dialect(backend, route)}"
+        if ocr_providers.dialect(backend, route).startswith("azure-di"):
+            # An add-on Document Intelligence charges for goes only to a route that says what it costs a page.
+            unpriced = [a for a in addons if a not in route.cost_price().per_page_addons]
+            if unpriced:
+                many = len(unpriced) > 1
+                return (f"no price for Document Intelligence's add-on{'s' if many else ''} {', '.join(unpriced)}: the provider "
+                        f"charges extra for {'them' if many else 'it'}, and this route declares none (price.per_page_addons)")
         return None
     asks = want - {"urls"}  # for naming the models that can, in a refusal
+
+    def addon_price(route) -> float:
+        """What the request's priced add-ons add to a page on this route (Document Intelligence only: elsewhere
+        ``features`` is another provider's option)."""
+        b = gw.backends.get(route.backend)
+        if not addons or b is None or not ocr_providers.dialect(b, route).startswith("azure-di"):
+            return 0.0
+        declared = route.cost_price().per_page_addons
+        return sum(declared.get(a, 0.0) for a in addons)
 
     def worst(route) -> float:
         p = route.cost_price()
         pages = estimate if estimate is not None else MAX_PAGES
         if p.per_page is not None:
-            return pages * p.page(annotate)
+            return pages * (p.page(annotate) + addon_price(route))
         return pages * (VISION_TOKENS_IN * p.input + VISION_TOKENS_OUT * p.output) / 1e6
 
     def reply(data: dict) -> Response:
@@ -415,7 +438,8 @@ async def build(gw, request, headers: dict, team):
         pages = pages_processed(data, estimate)
         p = route.cost_price()
         tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
-        cost = (tin * p.input + tout * p.output) / 1e6 if (tin or tout) and p.per_page is None else pages * p.page(annotate)
+        cost = ((tin * p.input + tout * p.output) / 1e6 if (tin or tout) and p.per_page is None
+                else pages * (p.page(annotate) + addon_price(route)))
         if usage.get("cut_off"):
             # A chat model that stopped at its output limit: the text ends mid-document, and returned as it is it would
             # read as the whole of it. Refused, saying how far it got; what the provider charged is on the ledger.

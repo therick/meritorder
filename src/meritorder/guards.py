@@ -1,4 +1,5 @@
-"""HTTP guards: request body size limits, and security headers for the console.
+"""HTTP guards: request body size limits, who's asking before an admin request's body is read, and security headers
+for the console.
 
 Body limits are enforced before a handler reads the body. A body nested too deeply to walk (hundreds of arrays inside
 each other) is answered with 400 rather than a 500.
@@ -97,6 +98,37 @@ class BodyLimit:
             if started or not seen:
                 raise  # nothing to say any more, or not about a body: the server's own 500
             await _answer(send, 400, "invalid_request_error", "the request body is nested too deeply")
+
+
+AUTH_FIRST = ("/v1/admin",)  # every route under these needs a signed-in person or a key
+
+
+class AuthFirst:
+    """ASGI middleware: a request to the admin API is authenticated before its body is read. FastAPI reads and
+    validates a route's body before the handler runs, so without this a caller with no key could have the gateway parse
+    32 MB of JSON (some 700 MB of memory when it's deeply nested) and be told what's wrong with it (422). With it, such a
+    request is answered 401 from its headers alone. The handler still checks who it is and what their role allows.
+    ``authenticate``: (starlette Request) -> a principal, raising auth.AuthError."""
+
+    def __init__(self, app, authenticate):
+        self.app, self.authenticate = app, authenticate
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if not any(path == p or path.startswith(p + "/") for p in AUTH_FIRST):
+            return await self.app(scope, receive, send)
+        from starlette.requests import Request
+
+        from .auth import AuthError
+
+        try:
+            await self.authenticate(Request(scope))
+        except AuthError as e:
+            body = json.dumps({"detail": e.message}).encode()  # as the handlers' own refusals (HTTPException) read
+            await send({"type": "http.response.start", "status": e.status,
+                        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            return await send({"type": "http.response.body", "body": body})
+        await self.app(scope, receive, send)
 
 
 # The console is a static single-page app that only talks to its own origin. Mantine injects <style>

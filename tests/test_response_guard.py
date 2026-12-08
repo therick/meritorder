@@ -89,6 +89,38 @@ def openai_stream(*calls, content=None) -> list:
     return evs
 
 
+def test_openai_stream_with_parallel_calls_on_one_index():
+    """Some providers send every parallel call on index 0, each with its own id. Read as one call, their names and
+    arguments ran together into something no rule matched, and the risky one went through."""
+    head = {"id": "c", "object": "chat.completion.chunk", "model": "m"}
+    evs = []
+    for n, args in enumerate((SAFE, RISKY), start=1):
+        raw = json.dumps(args)
+        evs.append(event({**head, "choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": f"call_{n}", "type": "function", "function": {"name": "Bash", "arguments": raw[:9]}}]}, "finish_reason": None}]}))
+        evs.append(event({**head, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": raw[9:]}}]},
+                                               "finish_reason": None}]}))
+    evs.append(event({**head, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}))
+    g = Guard("openai", "always", False)
+    out = run(g, evs)
+    calls = [tc for d in out for tc in (d["choices"][0]["delta"].get("tool_calls") or [])]
+    assert [(tc["id"], json.loads(tc["function"]["arguments"])) for tc in calls] == [("call_1", SAFE)]
+    assert "held back a call to the tool `Bash` (pipe_to_shell)" in "".join(d["choices"][0]["delta"].get("content") or "" for d in out)
+    assert g.tags() == {"screen_blocked": "pipe_to_shell"} and out[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    # A call whose id is repeated on its later chunks is still one call.
+    raw = json.dumps(RISKY)
+    same = [event({**head, "choices": [{"index": 0, "delta": {"tool_calls": [
+        {"index": 0, "id": "call_1", "type": "function", "function": {"name": "Bash" if not n else "", "arguments": part}}]}, "finish_reason": None}]})
+        for n, part in enumerate((raw[:9], raw[9:]))]
+    same.append(evs[-1])
+    g = Guard("openai", "always", False)
+    out = run(g, same)
+    assert g.tags() == {"screen_blocked": "pipe_to_shell"} and out[-1]["choices"][0]["finish_reason"] == "stop"
+    # Read only (the policy is off): each call's arguments are still read as its own.
+    g = Guard("openai", "off", False)
+    assert run(g, evs) == [e.json() for e in evs] and not g.calls and not g.at
+
+
 def test_openai_stream():
     g = Guard("openai", "always", False)
     out = run(g, openai_stream(SAFE, RISKY))

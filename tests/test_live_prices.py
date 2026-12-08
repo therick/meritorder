@@ -168,3 +168,17 @@ def test_changes_are_described():
     old = {"a": {"input": 1, "output": 2}, "b": {"input": 1, "output": 2, "tiers": []}}
     new = {"a": {"input": 1, "output": 2}, "b": {"input": 1, "output": 2, "tiers": [{"above": 1}]}, "c": {"input": 3, "output": 4}}
     assert live_prices.changes(old, new) == ["b: $1/$2 -> $1/$2 (long-prompt prices changed)", "c: none -> $3/$4"]
+
+
+async def test_the_console_is_told_which_price_changes_are_held(client, gateway):
+    """The Models page shows a held price next to the one in use, and when it applies: the status carries what the list
+    said, since when, and how long a change is held."""
+    from conftest import ADMIN_KEY, auth
+
+    held = {"mock-openai:small-1": {"listed": {"input": 0.001, "output": 0.004}, "since": 1_800_000_000.0}}
+    await gateway.store.set_setting("prices_status", {"checked_at": "2026-12-07T10:00:00+00:00", "held": held})
+    prices = (await client.get("/v1/admin/config", headers=auth(ADMIN_KEY))).json()["prices"]
+    assert prices["held"] == held and prices["hold_seconds"] == live_prices.HOLD_SECONDS == 86400
+    route = next(r for m in (await client.get("/v1/admin/config", headers=auth(ADMIN_KEY))).json()["models"] if m["name"] == "small"
+                 for r in m["routes"])
+    assert f"{route['backend']}:{route['model']}" in held and route["price"]["input"] == 0.2  # the price in use, by the same key

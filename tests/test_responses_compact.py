@@ -136,3 +136,22 @@ async def test_input_tokens(gateway, http):
     assert r.status_code == 400
     r = await http.post("/v1/responses/input_tokens", headers=auth(), json={"model": "small", "input": [{"type": "item_reference", "id": "x"}]})
     assert r.status_code == 400
+
+
+BAD_INPUT = [([[]], "input[0] must be an object (an input item), not an array"),
+             ([1], "input[0] must be an object (an input item), not a number"),
+             ([{"role": "user", "content": "hi"}, "x"], "input[1] must be an object (an input item), not a string"),
+             (7, "input must be a string or an array of input items, not a number"),
+             ([{"type": []}], "input[0].type must be a string, not an array"),
+             ([{"role": "user", "content": [1]}], "input[0].content[0] must be an object (a content part), not a number"),
+             ([{"role": "user", "content": 5}], "input[0].content must be a string or an array of content parts, not a number")]
+
+
+@pytest.mark.parametrize("value,message", BAD_INPUT)
+async def test_input_items_that_arent_objects_are_refused_by_name(gateway, http, value, message):
+    """`input: [[]]` was a 500 (AttributeError in responses_to_chat): a 400 naming the item, on every Responses endpoint."""
+    headers = {"authorization": f"Bearer {TEST_KEY}"}
+    for path in ("/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens"):
+        r = await http.post(path, headers=headers, json={"model": "small", "input": value})
+        assert r.status_code == 400, (path, r.text)
+        assert r.json()["error"]["type"] == "invalid_request_error" and r.json()["error"]["message"] == message, (path, r.text)

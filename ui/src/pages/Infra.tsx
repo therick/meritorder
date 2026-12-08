@@ -1,7 +1,7 @@
 import { Alert, Anchor, Badge, Button, Group, MultiSelect, NumberInput, SegmentedControl, Select, SimpleGrid, Stack, Switch, Table, Tabs, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useEffect, useState } from "react";
-import type { AdminConfig, Api, BackendStatus, Breakeven, BreakevenGpu, BreakevenModel, BreakevenWeights, Me, Price, PriceStatus, QualityStatus, TokenCalibration, WhatIf } from "../api";
+import type { AdminConfig, Api, BackendStatus, Breakeven, BreakevenGpu, BreakevenModel, BreakevenWeights, HeldPrice, Me, Price, PriceStatus, QualityStatus, TokenCalibration, WhatIf } from "../api";
 import { ms, num, pct, usd } from "../api";
 import { BreakevenChart, compact, replicaLabel } from "../components/charts";
 import { AnsweredBy, Kpi, Loading, PageTitle, Panel, Status, StatusBadge } from "../components/common";
@@ -147,11 +147,31 @@ function TokenRatio({ t }: { t?: TokenCalibration }) {
   );
 }
 
+/** A token price as the table shows it, or a page's for an OCR model. */
+const inOut = (p: { input?: number | null; output?: number | null }) => `$${(p.input ?? 0).toFixed(3)} in, $${(p.output ?? 0).toFixed(3)} out`;
+/** When a held price is applied, if the list still says the same: a day after the list first said it. */
+const appliesAt = (h: HeldPrice, s: PriceStatus) => new Date((h.since + (s.hold_seconds ?? 86400)) * 1000);
+
+/** A route whose listed price changed so much that the change is held back: says so on its row. */
+function HeldBadge({ h, s }: { h: HeldPrice; s: PriceStatus }) {
+  return (
+    <Tooltip multiline w={300} label={`The price list now says ${inOut(h.listed)}. That's below a tenth or above ten times the price shown, `
+      + `so routing keeps the price shown. The new price applies ${appliesAt(h, s).toLocaleString()} if the list still says the same.`}>
+      <Badge size="xs" color="yellow" variant="outline">new price held</Badge>
+    </Tooltip>
+  );
+}
+
 /** When prices were last checked, and anything wrong with the live lists. */
-function PriceFreshness({ s }: { s: PriceStatus }) {
+function PriceFreshness({ s, models }: { s: PriceStatus; models: AdminConfig["models"] }) {
   const failed = Object.entries(s.sources ?? {}).filter(([, v]) => !v.ok);
   const stale = !s.checked_at || Date.now() - new Date(s.checked_at).getTime() > 3 * s.refresh_minutes * 60000;
-  const problems = failed.length > 0 || stale || (s.disagreements?.length ?? 0) > 0;
+  const held = Object.entries(s.held ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const routeOf = (key: string) => {
+    for (const m of models) for (const r of m.routes) if (`${r.backend}:${r.model}` === key) return { model: m.name, route: r };
+    return null;
+  };
+  const problems = failed.length > 0 || stale || (s.disagreements?.length ?? 0) > 0 || held.length > 0;
   return (
     <Alert color={problems ? "yellow" : "gray"} icon={<Icon name={problems ? "warn" : "info"} size={16} />} mb="md" title={problems ? "Prices need attention" : undefined}>
       Prices are live: checked {ago(s.checked_at)} against OpenRouter's catalog and the providers' list prices, every {s.refresh_minutes} minutes by the worker
@@ -161,6 +181,30 @@ function PriceFreshness({ s }: { s: PriceStatus }) {
       {(s.disagreements ?? []).map((d) => (
         <Text key={`${d.model}-${d.backend}-${d.field}`} size="sm">{d.model} on {d.backend}: list price ${d.listed} for {d.field}, OpenRouter ${d.openrouter}.</Text>
       ))}
+      {held.length > 0 && <>
+        <Text size="sm" fw={600} mt="xs">Price changes held back ({held.length})</Text>
+        <Text size="sm">A price that drops below a tenth or rises above ten times its last value is usually a mistake in the price list, so routing
+          keeps the previous price. If the list still says the same a day later, the new price is applied. To apply or refuse one now, set the
+          route's price in the config.</Text>
+        <Table verticalSpacing={3} fz="sm" mt={4} withRowBorders={false}>
+          <Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Route</Table.Th><Table.Th>Price in use</Table.Th><Table.Th>The list says</Table.Th>
+            <Table.Th>Applies</Table.Th></Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {held.map(([key, h]) => {
+              const at = routeOf(key);
+              return (
+                <Table.Tr key={key}>
+                  <Table.Td>{at?.model ?? ""}</Table.Td>
+                  <Table.Td>{at ? <>{at.route.backend} <Text span size="xs" c="dimmed">{at.route.model}</Text></> : key}</Table.Td>
+                  <Table.Td className="num" ta="left">{at?.route.price ? inOut(at.route.price) : "–"}</Table.Td>
+                  <Table.Td className="num" ta="left">{inOut(h.listed)}</Table.Td>
+                  <Table.Td title="If the price list still says the same then">{appliesAt(h, s).toLocaleString()}</Table.Td>
+                </Table.Tr>
+              );
+            })}
+          </Table.Tbody>
+        </Table>
+      </>}
     </Alert>
   );
 }
@@ -487,7 +531,7 @@ export function Models({ api, me }: { api: Api; me: Me }) {
         </Tabs.List>
       </Tabs>
       {tab === "breakeven" ? <BreakevenPanel api={api} admin={me.role === "admin"} /> : tab === "evals" ? <EvalsPanel api={api} me={me} cfg={cfg} /> : <>
-      {cfg?.prices && <PriceFreshness s={cfg.prices} />}
+      {cfg?.prices && <PriceFreshness s={cfg.prices} models={cfg.models} />}
       {cfg?.quality && <QualityFreshness q={cfg.quality} />}
       {cfg && <Alert variant="light" color="gray" mb="md">Baseline for savings: <b>{cfg.baseline_model ?? "none"}</b>. Prices are dollars per million tokens (OCR models: per page; media models: per second, character, image or search, with tokens where they're billed). Routes without a known price are never chosen by <code>auto</code>.
         {" "}Under each context window: how the model's prompt tokens compare with the gateway's estimate (×1.00: the estimate was right), learned from its replies.
@@ -537,14 +581,17 @@ export function Models({ api, me }: { api: Api; me: Me }) {
                       {mediaPrice(m.kind, r.price as unknown as Record<string, number | null>)}</Table.Td>
                   </> : r.price?.per_page != null ? <>
                     <Table.Td className="num" title="Dollars a page">{r.price.per_page.toFixed(4)}/page</Table.Td>
-                    <Table.Td className="num">–</Table.Td>
+                    <Table.Td className="num" title="Add-ons the provider charges extra for, dollars a page each, on top of the page's price">
+                      {Object.keys(r.price.per_page_addons ?? {}).length
+                        ? Object.entries(r.price.per_page_addons ?? {}).map(([name, v]) => `${name} +${v.toFixed(4)}`).join(", ") : "–"}</Table.Td>
                     <Table.Td className="num" title="Dollars a page with annotations (structured output)">{r.price.per_annotated_page != null ? `${r.price.per_annotated_page.toFixed(4)} annotated` : ""}</Table.Td>
                   </> : <>
                     <Table.Td className="num">{r.price ? r.price.input.toFixed(3) : <StatusBadge size="sm" kind="warn">unpriced</StatusBadge>}</Table.Td>
                     <Table.Td className="num">{r.price?.cache_read != null ? r.price.cache_read.toFixed(3) : "–"}</Table.Td>
                     <Table.Td className="num">{r.price ? r.price.output.toFixed(3) : ""}</Table.Td>
                   </>}
-                  <Table.Td>{r.price && <PriceSource p={r.price} />}</Table.Td>
+                  <Table.Td>{r.price && <Group gap={4} wrap="nowrap"><PriceSource p={r.price} />
+                    {cfg?.prices?.held?.[`${r.backend}:${r.model}`] && <HeldBadge h={cfg.prices.held[`${r.backend}:${r.model}`]} s={cfg.prices} />}</Group>}</Table.Td>
                 </Table.Tr>
               )))}
             </Table.Tbody>
