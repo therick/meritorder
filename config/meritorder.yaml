@@ -69,8 +69,9 @@ routing:
   # The learned router (docs/03-routing.md#the-learned-router): off, shadow (record each request's hashed features and
   # what followed, predict a level next to the rules' and change nothing; Reports → Learned router compares them) or
   # route (use its level when at least min_confidence sure). Train it with `meritorder router train`.
+  # No user's requests are more than max_user_share of a training run, and no team's more than max_team_share (1: no limit).
   # learned: {mode: shadow, min_confidence: 0.8, max_age_days: 30, retrain_hours: 24, train_days: 30, train_requests: 20000,
-  #           keep_days: 90}
+  #           max_user_share: 0.05, max_team_share: 0.5, keep_days: 90, keep_models: 20}
 
 backends:
   # Keys come from the environment (value_env). In Kubernetes you can also add

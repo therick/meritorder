@@ -39,9 +39,10 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from collections.abc import Callable
 from typing import Any
 
-from .learned import TASKS, sigmoid
+from .learned import TASKS, rules_hash, sigmoid
 from .outcomes import path_kind
 
 SETTING = "success_model"  # the fitted layer's document (large; read when its version changes)
@@ -164,10 +165,13 @@ class Chance:
     parts: list[tuple[str, float]] = field(default_factory=list)
     fitted: float | None = None  # the fitted layer's chance when it predicted (used, or recorded in shadow mode)
     estimated: bool = True  # False: no chance estimate, taken as a model exactly at the level
+    note: str = ""  # why the fitted layer wasn't consulted (it's stale), for the routing reason
 
     def why(self) -> str:
         moved = ", ".join(f"{n} {v:+.1f}" for n, v in self.parts if abs(v) >= 0.05)
-        return f"{self.p:.0%}" + (f" (benchmark {self.prior:.0%}; {moved})" if moved else " (benchmark)" if self.estimated else " (no estimate)")
+        note = f"; {self.note}" if self.note else ""
+        return f"{self.p:.0%}" + (f" (benchmark {self.prior:.0%}; {moved}{note})" if moved else f" (benchmark{note})" if self.estimated
+                                  else " (no estimate)")
 
 
 # ------------------------------------------------------------------ the fitted layer
@@ -198,6 +202,7 @@ class Example:
     project: str = ""
     text: list[int] = field(default_factory=list)
     ts: float = 0.0
+    user: str = ""  # whose task it was: only to keep one caller's share of the held-out check within the cap
 
     def groups(self) -> list[str]:
         g = [f"model:{self.model}"]
@@ -220,11 +225,30 @@ class SuccessModel:
         self.doc, self.version = doc, version
         self.fv: str = doc.get("feature_version", "")
         self.trained_at = datetime.fromisoformat(doc["trained_at"])
+        self.rules_hash: str = doc.get("rules_hash") or ""  # none on a layer fitted before this was recorded
+        self._levels: Any = None  # the level rules last checked against, and their hash
+        self._levels_hash = ""
         self.examples = int(doc.get("examples") or 0)
         self.better = bool(doc.get("better"))
         self.cal = {t: (float(v[0]), float(v[1])) for t, v in doc["calibration"].items()}
         self.groups = {t: {k: float(w) for k, w in g.items()} for t, g in doc["groups"].items()}
         self.text = {t: _unfloats(w, TRIAGE_BUCKETS) for t, w in doc["text"].items()}
+
+    def stale(self, levels: Any, fv: str, now: datetime, max_age_days: float | None) -> str | None:
+        """Why this layer shouldn't be used now, or None: learned.Model.stale's rules. Its triage buckets and repository
+        hashes were made with one feature key, its calibration is of the prior at the levels one set of rules gave, and
+        outcomes drift. A layer fitted before the rules were recorded with it isn't checked against them."""
+        if fv != self.fv:
+            return "its features were hashed differently (another feature version or key)"
+        if self.rules_hash:
+            if levels is not self._levels:  # hashed once per configuration, not per request
+                self._levels, self._levels_hash = levels, rules_hash(levels)
+            if self.rules_hash != self._levels_hash:
+                return "the level rules changed since it was fitted"
+        age = (now - self.trained_at).total_seconds() / 86400
+        if max_age_days and age > max_age_days:
+            return f"fitted {age:.0f} days ago, more than the {max_age_days:g} allowed"
+        return None
 
     def logit(self, ex: Example) -> tuple[float, list[tuple[str, float]]]:
         a, b = self.cal.get(ex.task, (0.0, 1.0))
@@ -311,9 +335,15 @@ def brier(examples: list[Example], probs: list[float]) -> float:
     return sum((p - e.y) ** 2 for e, p in zip(examples, probs)) / max(len(examples), 1)
 
 
-def train(examples: list[Example], fv: str, now: datetime | None = None, min_examples: int = MIN_EXAMPLES) -> dict:
+def train(examples: list[Example], fv: str, now: datetime | None = None, min_examples: int = MIN_EXAMPLES,
+          levels: Any = None, shares: Any = None) -> dict:
     """Fit on the oldest four fifths, compare with the benchmark prior alone on the newest fifth (Brier score, paired), and
-    fit again on everything. Used (``better``) only if it beat the prior by more than twice the standard error."""
+    fit again on everything. Used (``better``) only if it beat the prior by more than twice the standard error.
+    ``levels``: the level rules the examples' priors were read at (routing.levels), recorded so other rules make the layer
+    stale. ``shares``: routing.learned, whose max_user_share and max_team_share also bound each caller's share of the
+    newest fifth (``examples`` already keeps them for the whole set)."""
+    from .learned_jobs import fair_share
+
     now = now or datetime.now(UTC)
     examples = sorted(examples, key=lambda e: e.ts)
     base = {"examples": len(examples), "mean_success": round(sum(e.y for e in examples) / len(examples), 4) if examples else None}
@@ -322,6 +352,8 @@ def train(examples: list[Example], fv: str, now: datetime | None = None, min_exa
                 "why": f"{len(examples)} task starts with an outcome to learn from; the success model needs at least {min_examples}"}
     cut = int(len(examples) * (1 - HOLDOUT))
     head, tail = examples[:cut], examples[cut:]
+    if shares is not None:
+        tail, _ = fair_share(tail, shares, lambda e: e.user, lambda e: e.team, lambda e: e.y < 1)
     probe = SuccessModel({"format": FORMAT, "trained_at": now.isoformat(), **_fit(head)})
     fitted = [sigmoid(probe.logit(e)[0]) for e in tail]
     prior = [sigmoid(e.prior) for e in tail]
@@ -332,7 +364,7 @@ def train(examples: list[Example], fv: str, now: datetime | None = None, min_exa
     metrics = {**base, "holdout": {"examples": len(tail), "brier": round(brier(tail, fitted), 5), "prior_brier": round(brier(tail, prior), 5),
                                    "difference": round(mean, 5), "se": round(se, 5)}, "better": better}
     doc = {"format": FORMAT, "feature_version": fv, "trained_at": now.isoformat(), "examples": len(examples), "better": better,
-           "metrics": metrics, **_fit(examples)}
+           "rules_hash": rules_hash(levels) if levels is not None else "", "metrics": metrics, **_fit(examples)}
     why = None if better else (f"it predicted the newest {len(tail):,} task starts no better than the benchmark prior, beyond chance "
                                f"(Brier {metrics['holdout']['brier']:.4f} against {metrics['holdout']['prior_brier']:.4f}), so it isn't used")
     return {"doc": doc, "better": better, "metrics": metrics, "why": why}
@@ -358,9 +390,20 @@ class Predictor:
     """P(success | model, task): the benchmark prior at the task's difficulty, widened by how unsure the difficulty is, and
     the fitted layer where it's on. Lives across configuration reloads, like the learned router."""
 
-    def __init__(self, model: SuccessModel | None = None, error: str | None = None):
+    def __init__(self, model: SuccessModel | None = None, error: str | None = None,
+                 current: Callable[[], tuple[str, Any, float | None]] | None = None):
         self.model = model
         self.error = error
+        # What the fitted layer has to match to be used: the feature key's version (learned.LearnedRouter.fv), the level
+        # rules, and the oldest a model may be (routing.learned.max_age_days), as they are now. None: not checked.
+        self.current = current
+
+    def stale(self, now: datetime | None = None) -> str | None:
+        """Why the fitted layer isn't used now, or None (SuccessModel.stale)."""
+        if self.model is None or self.current is None:
+            return None
+        fv, levels, max_age_days = self.current()
+        return self.model.stale(levels, fv, now or datetime.now(UTC), max_age_days)
 
     def chance(self, m: Any, task: str, d: Difficulty, ctx: TaskContext | None, mode: str, just: float | None) -> Chance:
         """``just``: the chance of a model exactly at the level (cfg.threshold_chance), for a model without estimates."""
@@ -380,7 +423,10 @@ class Predictor:
         prior = sigmoid(z0)
         out = Chance(m.name, sigmoid(z), prior, parts)
         fm = self.model
-        if fm is not None and mode != "off" and ctx is not None:
+        stale = self.stale() if fm is not None and mode != "off" else None
+        if stale:
+            out.note = f"the fitted layer v{fm.version} is stale ({stale}), so the benchmark decides"
+        elif fm is not None and mode != "off" and ctx is not None:
             fz, fparts = fm.logit(Example(task, m.name, z, 1.0, ctx.team, ctx.repo or "", ctx.project or "", ctx.triage))
             out.fitted = sigmoid(fz)
             if mode == "route" and fm.better:
@@ -590,14 +636,17 @@ def _rows_examples(rows: list[dict], cfg: Any, gave_up: set[str]) -> list[tuple[
         ctx = r.get("context") or {}
         out.append((r, Example(r["task"], r["served_model"], z, 1.0 - failed(signals(r, gave_up)), r.get("team") or "",
                                ctx.get("repo") or "", ctx.get("project") or "", list(r.get("triage_features") or []),
-                               r["ts"].timestamp())))
+                               r["ts"].timestamp(), r.get("user_id") or "")))
     return out
 
 
 def examples(rows: list[dict], cfg: Any) -> list[Example]:
-    from .learned_jobs import abandoned
+    """What the fitted layer trains on: the rows' task starts with an outcome, each user's and team's share of them within
+    routing.learned's limits (learned_jobs.fair_share), so one caller's outcomes can't set a model's ability for everyone."""
+    from .learned_jobs import abandoned, fair_share, labelled
 
-    return [e for _, e in _rows_examples(rows, cfg, abandoned(rows))]
+    gave_up = abandoned(rows)  # on every row: whether a session went on doesn't depend on which rows train
+    return [e for _, e in _rows_examples(fair_share(rows, cfg.routing.learned, signal=labelled(gave_up))[0], cfg, gave_up)]
 
 
 def reliability(pairs: list[tuple[float, float]], bins: int = 10) -> list[dict]:

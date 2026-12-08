@@ -79,6 +79,23 @@ def unpack_buckets(raw: bytes | None) -> array.array:
     return a
 
 
+def share_floor(share: float | None, groups: int) -> float | None:
+    """The share of a learned-router training run one of ``groups`` callers may have, given the configured one
+    (routing.learned.max_user_share, max_team_share), or None when nothing limits them. Never under twice an equal share:
+    with few callers nobody could meet a small one (two users can't each be under 5%), and all that cutting would do is
+    stop a small organization from training."""
+    if not share or share >= 1 or groups < 1:
+        return None
+    eff = max(share, 2.0 / groups)
+    return eff if eff < 1 else None
+
+
+def share_rows(share: float | None, groups: int, limit: int) -> int | None:
+    """That share of a read of ``limit`` rows, in rows (None: no limit)."""
+    eff = share_floor(share, groups)
+    return None if eff is None else max(1, int(eff * limit))
+
+
 def _route_filter(r: dict, since: datetime, until: datetime | None, fv: str | None, team: str | None) -> bool:
     return r["ts"] >= since and (until is None or r["ts"] < until) and (fv is None or r["fv"] == fv) and (team is None or r["team"] == team)
 
@@ -1144,11 +1161,25 @@ class MemoryStore(MemoryBatches, MemoryStored):
         return out
 
     async def route_features(self, since: datetime, until: datetime | None = None, fv: str | None = None, team: str | None = None,
-                             text: bool = True, limit: int | None = None) -> list[dict]:
-        """Rows oldest first; ``limit``: only the newest that many. ``text=False`` leaves out the hashed words."""
+                             text: bool = True, limit: int | None = None, user_share: float | None = None,
+                             team_share: float | None = None) -> list[dict]:
+        """Rows oldest first; ``limit``: only the newest that many. ``text=False`` leaves out the hashed words.
+        ``user_share``, ``team_share`` (with ``limit``): before that cut, each user's rows are their newest
+        share x limit at most, and then each team's likewise (share_rows), so no caller's rows can be all that's read."""
         note_answer("memory")
         rows = sorted((dict(r) for r in self.__dict__.setdefault("_route_features", {}).values() if _route_filter(r, since, until, fv, team)),
                       key=lambda r: r["ts"])
+        if limit:
+            for col, share in (("user_id", user_share), ("team", team_share)):
+                most = share_rows(share, len({r[col] or "" for r in rows}), limit)
+                if most is not None:
+                    seen: dict[str, int] = {}
+                    kept = []
+                    for r in reversed(rows):
+                        seen[r[col] or ""] = seen.get(r[col] or "", 0) + 1
+                        if seen[r[col] or ""] <= most:
+                            kept.append(r)
+                    rows = kept[::-1]
         rows = rows[-limit:] if limit else rows
         if not text:
             for r in rows:
@@ -1165,7 +1196,7 @@ class MemoryStore(MemoryBatches, MemoryStored):
 
     async def save_router_model(self, doc: dict, metrics: dict, author: str, active: bool) -> int:
         models = self.__dict__.setdefault("_router_models", [])
-        version = len(models) + 1
+        version = self.__dict__["_router_model_seq"] = self.__dict__.get("_router_model_seq", 0) + 1  # never reused
         if active:
             for m in models:
                 m["active"] = False
@@ -1183,6 +1214,15 @@ class MemoryStore(MemoryBatches, MemoryStored):
     async def router_models(self, limit: int = 20) -> list[dict]:
         rows = sorted(self.__dict__.get("_router_models", []), key=lambda m: m["version"], reverse=True)[:limit]
         return [{k: m[k] for k in ROUTER_MODEL_FIELDS} for m in rows]
+
+    async def prune_router_models(self, keep: int) -> int:
+        """Delete trained models other than the one in use and the newest ``keep`` (each is megabytes). How many went."""
+        models = self.__dict__.setdefault("_router_models", [])
+        newest = {m["version"] for m in sorted(models, key=lambda m: m["version"], reverse=True)[:keep]}
+        left = [m for m in models if m["active"] or m["version"] in newest]
+        gone = len(models) - len(left)
+        models[:] = left
+        return gone
 
     async def activate_router_model(self, version: int | None) -> bool:
         """Make this version the one gateways use (None: none). False when there's no such version."""
@@ -2605,9 +2645,11 @@ class PostgresStore(PostgresBatches, PostgresStored):
                  "output_tokens": int(r["output_tokens"] or 0)} for r in rows]
 
     async def route_features(self, since: datetime, until: datetime | None = None, fv: str | None = None, team: str | None = None,
-                             text: bool = True, limit: int | None = None) -> list[dict]:
+                             text: bool = True, limit: int | None = None, user_share: float | None = None,
+                             team_share: float | None = None) -> list[dict]:
         """Rows oldest first, read with a cursor so the hashed words go straight into compact arrays. Always from Postgres:
-        they're routing data, not ledger rows, and ClickHouse never has a copy (decision 47)."""
+        they're routing data, not ledger rows, and ClickHouse never has a copy (decision 47). ``user_share`` and
+        ``team_share``: see MemoryStore.route_features."""
         note_answer("postgres")
         where, args = ["ts >= $1"], [since]
         for col, value, op in (("ts", until, "<"), ("fv", fv, "="), ("team", team, "=")):
@@ -2616,7 +2658,21 @@ class PostgresStore(PostgresBatches, PostgresStored):
                 where.append(f"{col} {op} ${len(args)}")
         cols = [f for f in ROUTE_FEATURE_FIELDS if text or f not in ("text_features", "triage_features")]
         sql = f"SELECT {', '.join(cols)} FROM route_features WHERE {' AND '.join(where)} ORDER BY ts DESC"
-        if limit:
+        shares = [(col, share) for col, share in (("user_id", user_share), ("team", team_share)) if share and share < 1]
+        if limit and shares:
+            # Each user's newest rows up to their share of the limit, then each team's among those, then the newest
+            # `limit`: ranked on the key columns alone, and only the rows picked are read whole.
+            src = f"SELECT request_id, ts, user_id, team FROM route_features WHERE {' AND '.join(where)}"
+            async with self.pool.acquire() as c:
+                for col, share in shares:
+                    groups = await c.fetchval(f"SELECT count(DISTINCT coalesce({col}, '')) FROM ({src}) g", *args)
+                    most = share_rows(share, int(groups or 0), limit)
+                    if most is not None:
+                        src = (f"SELECT request_id, ts, user_id, team FROM (SELECT x.*, row_number() OVER (PARTITION BY coalesce({col}, '') "
+                               f"ORDER BY ts DESC) AS rn FROM ({src}) x) y WHERE rn <= {int(most)}")
+            sql = (f"SELECT {', '.join('f.' + c for c in cols)} FROM route_features f JOIN ({src} ORDER BY ts DESC LIMIT {int(limit)}) p "
+                   "USING (request_id) ORDER BY f.ts DESC")
+        elif limit:
             args.append(limit)
             sql += f" LIMIT ${len(args)}"
         out = []
@@ -2657,6 +2713,12 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             rows = await c.fetch(f"SELECT {', '.join(ROUTER_MODEL_FIELDS)} FROM router_models ORDER BY version DESC LIMIT $1", limit)
         return [dict(r) for r in rows]
+
+    async def prune_router_models(self, keep: int) -> int:
+        async with self.pool.acquire() as c:
+            res = await c.execute("DELETE FROM router_models WHERE NOT active AND version NOT IN "
+                                  "(SELECT version FROM router_models ORDER BY version DESC LIMIT $1)", keep)
+        return int(res.split()[-1]) if res else 0
 
     async def activate_router_model(self, version: int | None) -> bool:
         async with self.pool.acquire() as c:

@@ -54,6 +54,7 @@ SIGNALS = {"floor_raised": 1.0, "retried": 0.6, "interrupted": 0.4, "abandoned":
            "corrected": 0.7, "tests_failing": 0.5, "build_broken": 0.4, "fix_loop": 0.3}
 REFUSAL = 0.2  # a refusing model's own observation: it failed, a little
 ABANDON_MINUTES = 15
+FINGERPRINT = "fp-"  # a session id the gateway made from the request itself (sessions.session_id): no header named one
 ABANDON_OVERLAP = 0.5  # share of hashed words the new session's first request has in common with the last one
 PRIOR = 4.0  # precision of each weight's prior: a feature nobody has seen moves nothing, with a spread of 0.5 levels
 MEMBERS = 6  # models in the ensemble, each trained on a resampled copy of the requests
@@ -84,6 +85,8 @@ class Obs:
     w: float = 1.0
     ts: float = 0.0
     kind: str = "outcome"  # outcome (what followed the answer, or a refusal), or judged (judged.py)
+    user: str = ""  # whose request it was, and their team: only to keep one caller's share of a check within the cap
+    team: str = ""
 
     def __post_init__(self) -> None:
         self.norm = 1.0 / math.sqrt(len(self.text)) if self.text else 0.0
@@ -101,9 +104,12 @@ def _jaccard(a: list[int], b: list[int]) -> float:
 def abandoned(rows: list[dict]) -> set[str]:
     """Requests after which the person seems to have given up: the last one of its conversation, followed within
     ABANDON_MINUTES by the same person's first request in a new session with mostly the same (hashed) words. Subagents
-    and Claude Code's side requests are left out: their conversations end by design."""
+    and Claude Code's side requests are left out: their conversations end by design. So are sessions the client didn't
+    name (FINGERPRINT): the gateway made their id from the first prompt, so every stateless call of a service that fills
+    one template is a "new session" with mostly the same words, and nobody gave up on anything."""
     def ignored(r: dict) -> bool:
-        return "subagent" in r["tags"] or "class:auxiliary" in r["tags"] or "class:compaction" in r["tags"]
+        return ("subagent" in r["tags"] or "class:auxiliary" in r["tags"] or "class:compaction" in r["tags"]
+                or str(r.get("session_id") or "").startswith(FINGERPRINT))
 
     last: dict[str, dict] = {}
     for r in rows:
@@ -157,14 +163,15 @@ def observations(rows: list[dict], gave_up: set[str] | None = None) -> list[Obs]
         if r["task"] not in TASKS:
             continue
         ts = r["ts"].timestamp()
+        who = {"user": r.get("user_id") or "", "team": r.get("team") or ""}
         for score in r.get("refused_scores") or []:
             if score and score > 0:
-                out.append(Obs(r["text_features"], r["tags"], r["task"], r["rules_level"], float(score), 1.0, REFUSAL, ts))
+                out.append(Obs(r["text_features"], r["tags"], r["task"], r["rules_level"], float(score), 1.0, REFUSAL, ts, **who))
         status = r.get("status") or 0
         if not r.get("served_score") or (status >= 400 and status != 499):
             continue
         out.append(Obs(r["text_features"], r["tags"], r["task"], r["rules_level"], float(r["served_score"]),
-                       failed(signals(r, gave_up)), 1.0, ts))
+                       failed(signals(r, gave_up)), 1.0, ts, **who))
     return out
 
 
@@ -189,7 +196,7 @@ def judged_observations(rows: list[dict], weight: float) -> list[Obs]:
             continue
         tags = [t for t in r["tags"] if not detection(t)] + [JUDGED_TAG]
         out.append(Obs(r["text_features"], tags, r["task"], r["rules_level"], float(r["served_score"]), 0.0 if j["good_enough"] else 1.0,
-                       weight, r["ts"].timestamp(), "judged"))
+                       weight, r["ts"].timestamp(), "judged", r.get("user_id") or "", r.get("team") or ""))
     return out
 
 
@@ -222,6 +229,77 @@ def judged_agreement(rows: list[dict], gave_up: set[str]) -> dict:
     return {"labels": n, "not_good_enough": failed_j, "with_signal": round(sig, 3), "caught": None if recall is None else round(recall, 4),
             "false_alarm": None if alarm is None else round(alarm, 4), "agreement": None if agree is None else round(agree, 4),
             "weight": round(weight, 4) if n else None}
+
+
+def share_cap(counts: list[int], share: float | None) -> int | None:
+    """How many requests each caller may keep so that none has more than ``share`` of those kept, given how many each has
+    (None: no limit binds). The largest c with c <= share x sum(min(n, c)): what one caller loses isn't counted for the
+    others either. With few callers the share can't be met by anyone, so it's never under twice an equal share (store.
+    share_floor): one or two callers aren't limited at all, and a small organization still trains."""
+    from .store import share_floor
+
+    ns = sorted(n for n in counts if n > 0)
+    k = len(ns)
+    eff = share_floor(share, k)
+    if eff is None:
+        return None
+    below = 0  # requests of the callers already known to be under the cap
+    for j, n in enumerate(ns):
+        rest = eff * (k - j)  # the callers at the cap, as a share of it
+        if rest < 1:
+            c = eff * below / (1 - rest)
+            if c < n:
+                return max(1, int(c))
+        below += n
+    return None
+
+
+def _spread(idx: list[int], keep: int) -> list[int]:
+    """``keep`` of these, evenly spaced."""
+    n = len(idx)
+    return idx if keep >= n else [idx[(k * n) // keep] for k in range(keep)]
+
+
+def _within(items: list, key, share: float | None, signal) -> tuple[list, dict]:
+    """``items`` (in time order) with each group (``key``) within ``share`` of them, and within ``share`` of those with a
+    failure label (``signal``). A group over either limit keeps the smaller number the two allow: of its labelled items
+    and of the rest in the proportion it had them, so how often its requests fail stays what it was, and each spread
+    evenly over time, so the limit never decides which period is kept."""
+    groups: dict[Any, tuple[list[int], list[int]]] = defaultdict(lambda: ([], []))  # each group's labelled items, and the rest
+    for i, x in enumerate(items):
+        groups[key(x)][0 if signal is not None and signal(x) else 1].append(i)
+    cap = share_cap([len(bad) + len(rest) for bad, rest in groups.values()], share)
+    label_cap = share_cap([len(bad) for bad, _ in groups.values()], share)
+    drop: set[int] = set()
+    for bad, rest in groups.values():
+        n = keep = len(bad) + len(rest)
+        if cap is not None:
+            keep = min(keep, cap)
+        if label_cap is not None and len(bad) > label_cap:
+            keep = min(keep, max(1, n * label_cap // len(bad)))
+        if keep < n:
+            keep_bad = min(len(bad), round(keep * len(bad) / n))
+            kept = set(_spread(bad, keep_bad)) | set(_spread(rest, min(len(rest), keep - keep_bad)))
+            drop.update(i for i in bad + rest if i not in kept)
+    out = [x for i, x in enumerate(items) if i not in drop] if drop else items
+    return out, {"most": cap, "most_labelled": label_cap, "dropped": len(drop)}
+
+
+def fair_share(items: list, settings: Any, user=lambda r: r.get("user_id") or "", team=lambda r: r.get("team") or "",
+               signal=None) -> tuple[list, dict]:
+    """``items`` with no user holding more than ``max_user_share`` of them and no team more than ``max_team_share``
+    (routing.learned), and what that took out. One caller's traffic would otherwise decide what every team's requests of
+    the same wording are taken to need: the labels are things a client does (send it again, raise the floor), so whoever
+    sends the most requests writes the most labels. ``signal`` says which items carry a failure label: the same shares
+    hold among those, because a caller well within its share of the requests can still be most of the failures."""
+    kept, users = _within(items, user, getattr(settings, "max_user_share", None), signal)
+    kept, teams = _within(kept, team, getattr(settings, "max_team_share", None), signal)
+    return kept, {"read": len(items), "dropped": len(items) - len(kept), "user": users, "team": teams}
+
+
+def labelled(gave_up: set[str]):
+    """Whether a row carries a failure label: an outcome signal on its answer, or a model that refused it."""
+    return lambda r: bool(r.get("refused_scores")) or any(signals(r, gave_up).values())
 
 
 def epoch_slope(cfg: Any, task: str) -> float:
@@ -455,11 +533,14 @@ def train(rows: list[dict], cfg: Any, fv: str, now: datetime | None = None, min_
     ``doc`` (None when there isn't enough to train on), ``better`` (it predicts the held-out outcomes better than the
     rules: only then is it used) and ``metrics``. CPU-bound: callers run it in a thread."""
     now = now or datetime.now(UTC)
-    gave_up = abandoned(rows)
+    s = cfg.routing.learned
+    gave_up = abandoned(rows)  # on every row read: whether a session went on doesn't depend on which rows train
+    rows, shares = fair_share(rows, s, signal=labelled(gave_up))
+    rows = rows[-s.train_requests:]
     obs = sorted(observations(rows, gave_up), key=lambda o: o.ts)
     with_signal = sum(1 for o in obs if o.y > 0)
     agree = judged_agreement(rows, gave_up)
-    base = {"requests": len(rows), "observations": len(obs), "with_signal": with_signal,
+    base = {"requests": len(rows), "shares": shares, "observations": len(obs), "with_signal": with_signal,
             "signals": dict(Counter(k for r in rows for k, v in signals(r, gave_up).items() if v)),
             "refusals": sum(len(r.get("refused_scores") or []) for r in rows), "judged": agree}
     if len(obs) < min_examples:
@@ -471,6 +552,9 @@ def train(rows: list[dict], cfg: Any, fv: str, now: datetime | None = None, min_
     slope0 = {t: epoch_slope(cfg, t) for t in TASKS}
     cut = int(len(obs) * (1 - HOLDOUT))
     head, tail = obs[:cut], obs[cut:]
+    # The same limits on the check: a caller within its share of the whole run could still be most of the newest fifth,
+    # and a model that only predicts that caller's labels would pass.
+    tail, held_shares = fair_share(tail, s, lambda o: o.user, lambda o: o.team, lambda o: o.y > 0)
     # Judged labels train the learned model, at a weight from the older requests only; the rules alone have no use for them
     # (they'd only need an intercept of their own), and both are compared on the newest requests' outcome labels.
     cut_ts = tail[0].ts if tail else math.inf
@@ -491,7 +575,7 @@ def train(rows: list[dict], cfg: Any, fv: str, now: datetime | None = None, min_
     n = len(final)
     metrics = {**base, "members": n, "slope_prior": {t: round(v, 4) for t, v in slope0.items()},
                "slope": {t: round(sum(f.slope[t] for f in final) / n, 4) for t in TASKS}, "epochs": max(f.epochs for f in final),
-               "holdout": {"requests": len(tail), "with_signal": sum(1 for o in tail if o.y > 0), **held,
+               "holdout": {"requests": len(tail), "dropped": held_shares["dropped"], "with_signal": sum(1 for o in tail if o.y > 0), **held,
                            "would_raise": moved["up"], "would_lower": moved["down"]}}
     better = held["better"]
     metrics["better"] = better
@@ -519,7 +603,11 @@ async def train_and_save(cfg: Any, store, state, author: str, days: int | None =
         out["why"] = "no request has been recorded yet: set routing.learned.mode to shadow and let traffic come in"
     else:
         fv = LearnedRouter(key=key).fv
-        rows = await store.route_features(now - timedelta(days=days), fv=fv, limit=cfg.routing.learned.train_requests)
+        s = cfg.routing.learned
+        # Each user's and team's share is bounded in the read itself, before the cut to the newest train_requests: a caller
+        # sending that many requests would otherwise be the whole training set. train() applies the exact limits.
+        rows = await store.route_features(now - timedelta(days=days), fv=fv, limit=s.train_requests, user_share=s.max_user_share,
+                                          team_share=s.max_team_share)
         result = await asyncio.to_thread(train, rows, cfg, fv, now, min_examples)
         out.update(metrics=result["metrics"], why=result["why"])
         if cfg.routing.success.mode != "off":
@@ -531,6 +619,10 @@ async def train_and_save(cfg: Any, store, state, author: str, days: int | None =
                 await state.set_config_token(await current_token(store, await store.get_setting("prices")))
             log.info("learned router: trained v%s on %s requests (%s)", version, result["metrics"]["requests"],
                      "in use" if result["better"] else result["why"])
+            # Each version is megabytes of weights: the one in use and the newest keep_models stay, older ones go.
+            gone = await store.prune_router_models(cfg.routing.learned.keep_models)
+            if gone:
+                log.info("learned router: deleted %d older model version%s", gone, "" if gone == 1 else "s")
     if not dry_run:
         await store.set_setting(LAST_TRAINING, out)  # the console shows it, whichever process trained
     return out
@@ -544,7 +636,7 @@ async def train_success(cfg: Any, store, state, rows: list[dict], fv: str, now: 
     from .configstore import current_token
 
     exs = success.examples(rows, cfg)
-    result = await asyncio.to_thread(success.train, exs, fv, now, min_examples)
+    result = await asyncio.to_thread(success.train, exs, fv, now, min_examples, cfg.routing.levels, cfg.routing.learned)
     out = {"version": None, "better": result["better"], "metrics": result["metrics"], "why": result["why"]}
     if result["doc"] is not None and not dry_run:
         version = int(((await store.get_setting(success.VERSION_SETTING)) or {}).get("version") or 0) + 1
@@ -627,6 +719,7 @@ async def status(cfg: Any, store, runtime: LearnedRouter | None, state=None, now
     fitted = await store.get_setting(VERSION_SETTING)
     return {"mode": s.mode, "min_confidence": s.min_confidence, "max_age_days": s.max_age_days, "retrain_hours": s.retrain_hours,
             "train_days": s.train_days, "train_requests": s.train_requests, "keep_days": s.keep_days, "feature_version": FEATURE_VERSION,
+            "max_user_share": s.max_user_share, "max_team_share": s.max_team_share, "keep_models": s.keep_models,
             "active": active["version"] if active else None,
             "loaded": model.version if model else None, "load_error": runtime.error if runtime else None,
             "trained_at": model.trained_at.isoformat() if model else None,

@@ -161,7 +161,10 @@ def features(rules: Floor, body: dict, headers: dict[str, str], tokens: int, cli
         tags.append("rule:agent")
     if headers.get("x-claude-code-agent-id"):
         tags.append("subagent")
-    effort = (body.get("output_config") or {}).get("effort") or body.get("reasoning_effort") or (body.get("reasoning") or {}).get("effort")
+    config, reasoning = body.get("output_config"), body.get("reasoning")  # objects, or the request was refused at the door
+    effort = ((config.get("effort") if isinstance(config, dict) else None) or body.get("reasoning_effort")
+              or (reasoning.get("effort") if isinstance(reasoning, dict) else None))
+    effort = effort if isinstance(effort, str) else None
     if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
         tags.append(f"effort:{effort}")
     if body.get("thinking"):
@@ -377,8 +380,14 @@ class LearnedRouter:
         """The learned router's level for a request the rules gave ``rules``, and whether it's used. Never raises: a
         model that fails leaves the rules in charge, and says so."""
         mode = settings.mode
-        call = LearnedCall(mode, rules, features(rules, body, headers, tokens, client_format, self.seed, getattr(levels, "agent_tools", 5)),
-                           self.fv)
+        try:
+            f = features(rules, body, headers, tokens, client_format, self.seed, getattr(levels, "agent_tools", 5))
+        except Exception as e:  # noqa: BLE001 (a body the features can't be read from: the rules decide)
+            log.warning("learned router: couldn't read a request's features: %s", e)
+            call = LearnedCall(mode, rules, Features(rules.task, rules.level), self.fv, outcome="failed")
+            call.note = f"learned router: couldn't read the request's features ({type(e).__name__}), so the rules decide"
+            return call
+        call = LearnedCall(mode, rules, f, self.fv)
         shadow = " (shadow)" if mode == "shadow" else ""
         m = self.model
         if not self.key_loaded:

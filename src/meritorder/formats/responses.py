@@ -193,8 +193,11 @@ def responses_to_chat(body: dict) -> dict:
     for k in ("temperature", "top_p", "parallel_tool_calls", "user", "prompt_cache_key"):
         if body.get(k) is not None:
             out[k] = body[k]
-    effort = (body.get("reasoning") or {}).get("effort")
-    if effort in EFFORTS:
+    reasoning = body.get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, dict):
+        raise ResponsesError(f"'reasoning' must be an object, not {json_kind(reasoning)}")
+    effort = (reasoning or {}).get("effort")
+    if isinstance(effort, str) and effort in EFFORTS:
         out["reasoning_effort"] = effort
     tools = toolset.tools()
     if tools:
