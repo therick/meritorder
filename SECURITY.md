@@ -58,7 +58,8 @@ the same license, along with new images.
 - **Team policy** (allowed models and backends, e.g. for data residency) applies to every
   call that sends a prompt upstream, including token counting.
 - **Limits:** request bodies are capped (32 MB by default, `MERITORDER_MAX_BODY_MB`; much
-  less for sign-in), and text compression runs in linear time on any input.
+  less for sign-in), the admin API authenticates before it reads a body, and text compression runs in
+  linear time on any input.
 - **Console:** served with a strict Content-Security-Policy and no framing.
 - **Exposure:** Docker Compose publishes the gateway on 127.0.0.1 unless
   `MERITORDER_BIND` says otherwise; with a public ingress, set `MERITORDER_METRICS_TOKEN`.

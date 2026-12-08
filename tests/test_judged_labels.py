@@ -409,6 +409,48 @@ async def test_failed_replays_and_unusable_verdicts_are_dropped_with_what_they_c
         assert rep["samples"] == 2 and rep["outcomes"] == {"dropped": 2} and len(rep["why"]) == 2
 
 
+async def test_the_replay_and_the_judge_keep_the_requests_data_policy(tmp_path, verdict, monkeypatch):
+    """A sampled prompt goes to two more models: both calls carry the caller's data-policy headers, and a sample with no
+    judge or no stronger model that meets them is skipped, not sent."""
+    raw = judged_raw()
+    raw["backends"]["mock-anthropic"]["provider"] = "anthropic"
+    raw["backends"]["mock-openai"]["provider"] = "openai"
+    raw["backends"]["mock-other"] = {"kind": "mock", "format": "openai", "mock_latency_ms": 0, "provider": "other"}
+    raw["models"]["judge"]["routes"] = [{"backend": "mock-other", "model": "judge-1", "price": {"input": 1.0, "output": 4.0}}]
+    gw = await make_gw(tmp_path, raw)
+    seen = []
+    handle = gw._handle
+
+    async def spy(p, body, headers, *a, **kw):
+        if p.internal:
+            seen.append((p.internal, dict(headers)))
+        return await handle(p, body, headers, *a, **kw)
+
+    monkeypatch.setattr(gw, "_handle", spy)
+    async with await client_for(gw) as client:
+        # Every provider allowed: the replay and the judge carry the policy.
+        policy = {"x-meritorder-allowed-providers": "openai, anthropic, other", "x-meritorder-zero-retention": "required"}
+        assert (await chat(client, CODING, {"x-session-id": "p1", **policy})).status_code == 200
+        assert (await feature_rows(gw))[0]["judged"]["outcome"] == "judged"
+        assert [kind for kind, _ in seen] == ["replay", "judge"]
+        assert all(h["x-meritorder-allowed-providers"] == policy["x-meritorder-allowed-providers"] and
+                   h["x-meritorder-zero-retention"] == "required" for _, h in seen)
+        # The judge's only provider isn't allowed: skipped before the replay is paid for.
+        seen.clear()
+        policy = {"x-meritorder-allowed-providers": "openai, anthropic"}
+        assert (await chat(client, CODING + " now", {"x-session-id": "p2", **policy})).status_code == 200
+        j = (await feature_rows(gw))[1]["judged"]
+        assert j == {"outcome": "skipped", "why": "no judge the team can use meets the request's data policy"} and not seen
+        # The stronger model's provider isn't allowed: the replay is refused by the policy, and the sample skipped.
+        policy = {"x-meritorder-allowed-providers": "openai, other"}
+        assert (await chat(client, CODING + " again", {"x-session-id": "p3", **policy})).status_code == 200
+        j = (await feature_rows(gw))[2]["judged"]
+        assert j["outcome"] == "skipped" and j["why"] == "the replay had no route that meets the request's data policy"
+        assert [kind for kind, _ in seen] == ["replay"]
+        assert 'meritorder_judged_labels_total{outcome="skipped"} 2\n' in (await client.get("/metrics")).text
+    assert choose_judge(gw.cfg, gw.backends, gw.cfg.team("default"), ["judge"], "small", "big") == "judge"
+
+
 async def test_settling_a_sample(tmp_path):
     gw = await make_gw(tmp_path, judged_raw())
     small, big = gw.cfg.model("small"), gw.cfg.model("big")

@@ -325,7 +325,8 @@ runs it; with no call left, the answer ends as a normal turn (`end_turn`, `stop`
 
 It works on both kinds of backend and every client format (the answer is read before it's translated): Claude Code's
 `Bash`, Codex's `shell` and `exec_command`, pi's tools. In a stream, only a tool call is held, until its arguments are
-complete; text streams as it comes. Held calls are tagged `screen_blocked` (their kinds) and counted in
+complete; text streams as it comes. Parallel calls that a provider sends on one index, each with its own id, are read
+as the separate calls they are. Held calls are tagged `screen_blocked` (their kinds) and counted in
 `meritorder_tool_calls_blocked_total`. Secrets in the model's own text and tool calls are counted too (tag
 `screen_response`, e.g. `secret_github`), and not changed. Codex's `apply_patch` is read for the files it writes (its
 `*** Add File:`, `*** Update File:` and `*** Move to:` lines), as a tool and as a shell command, so a patch to
@@ -1170,7 +1171,8 @@ GPUs can also be stopped, pinned, or stopped all at once from the console; see
 **A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
-admin API's price status records it (`prices.held`). If the list still says the same 24 hours later the new price is taken
+admin API's price status records it (`prices.held`), and the console's Models page lists it: the price in use, what the
+list says, and when that would apply. If the list still says the same 24 hours later the new price is taken
 as real and applied. To settle it sooner either way, set the route's `price:`.
 
 **An unknown price is never served as free.** A route with no price (none in the live list yet, no `price:` override)

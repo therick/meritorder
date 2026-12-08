@@ -573,13 +573,19 @@ export type PriceTier = { above: number; input: number; output: number; cache_re
 /** Dollars per million tokens (an OCR model's: per page). `source`: openrouter or litellm (live lists the worker refreshes) or config (an override). */
 export type Price = { input: number; output: number; cache_read: number | null; cache_write: number | null; cache_write_1h?: number | null; tiers?: PriceTier[]; source?: string | null;
   per_page?: number | null; per_annotated_page?: number | null;
+  /** Azure Document Intelligence's add-ons that cost extra: dollars a page each, on top of `per_page`. */
+  per_page_addons?: Record<string, number>;
   /** Media models' (media.ts): their own unit's price, and tokens of an image or of audio, $/M. */
   per_second?: number | null; per_character?: number | null; per_image?: number | null; per_query?: number | null;
   image_input?: number | null; image_output?: number | null; audio_input?: number | null; audio_output?: number | null };
 /** When prices were last checked against the live lists, and what that found. */
 export type PriceStatus = { checked_at?: string; refresh_minutes: number; priced_routes?: number; missing?: string[]; changed?: string[];
   sources?: Record<string, { ok: boolean; fetched_at?: string; error?: string }>;
-  disagreements?: { model: string; backend: string; field: string; listed: number; openrouter: number }[] };
+  disagreements?: { model: string; backend: string; field: string; listed: number; openrouter: number }[];
+  /** Price changes held back by the sanity check (a drop below a tenth, a rise above ten times), by "backend:model": what the
+   *  list says now and since when (epoch seconds). Routing keeps the route's previous price until `hold_seconds` have passed. */
+  held?: Record<string, HeldPrice>; hold_seconds?: number };
+export type HeldPrice = { listed: { input: number; output: number }; since: number };
 /** How a model's quality score for a task type was worked out (Epoch: its chance on the reference task). */
 export type QualityDetail = { chance: number; ability?: number; eci?: number | null; basis: string;
   evidence: Record<string, { score: number; variant: string; ability?: number }> };

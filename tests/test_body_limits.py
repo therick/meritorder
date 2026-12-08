@@ -112,3 +112,35 @@ def test_batch_uploads_get_the_providers_own_limits():
 
     assert _limit("/v1/files", 32) == 512 * 1024 * 1024 and _limit("/v1/messages/batches", 32) == 256 * 1024 * 1024
     assert _limit("/v1/messages", 32) == 32
+
+
+async def test_admin_requests_are_authenticated_before_their_body_is_read(client, gateway, monkeypatch):
+    """A route with a typed body had its body parsed and validated before the handler asked who was calling: without a
+    key, 422 (after parsing up to 32 MB) instead of 401."""
+    from conftest import ADMIN_KEY, TEST_KEY
+
+    bodies = [("post", "/v1/admin/keys", {"nonsense": True}), ("put", "/v1/admin/config", {"yaml": 5}),
+              ("patch", "/v1/admin/evals/runs/1", {"status": []}), ("post", "/v1/admin/gpu/stop-all", {"confirm": {}}),
+              ("post", "/v1/admin/invites", {"email": 3})]
+    for method, path, body in bodies:
+        r = await client.request(method, path, json=body)
+        assert r.status_code == 401 and "sign in" in r.json()["detail"], (path, r.text)
+        r = await client.request(method, path, json=body, headers=auth("mo-not-a-key"))
+        assert r.status_code == 401, (path, r.text)
+    # Not read at all: a body that can't be received is never asked for.
+    read = []
+
+    async def body_that_counts():
+        read.append(1)
+        yield b"[" * 100_000
+
+    r = await client.post("/v1/admin/keys", content=body_that_counts(), headers={"content-type": "application/json"})
+    assert r.status_code == 401 and not read
+    # With a key, the body is read and checked as before; a role that may not is told so by the handler.
+    assert (await client.post("/v1/admin/keys", json={"nonsense": True}, headers=auth(ADMIN_KEY))).status_code == 422
+    assert (await client.put("/v1/admin/config", json={"yaml": "x: 1"}, headers=auth(TEST_KEY))).status_code == 403
+    big = {"status": "running", "results": [{"output": "x" * 5_000_000}]}  # an eval run's report: large, and read for an admin
+    r = await client.patch("/v1/admin/evals/runs/00000000-0000-0000-0000-000000000000", json=big, headers=auth(ADMIN_KEY))
+    assert r.status_code == 404 and r.json()["detail"] == "no such eval run"
+    assert (await client.get("/v1/admin/keys", headers=auth(ADMIN_KEY))).status_code == 200
+    assert (await client.get("/v1/admin/keys")).status_code == 401

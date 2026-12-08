@@ -15,7 +15,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -85,6 +85,10 @@ class Price(BaseModel):
     batch: BatchPrice | None = None
     per_page: float | None = Field(default=None, ge=0)  # OCR models: dollars a page
     per_annotated_page: float | None = Field(default=None, ge=0)  # OCR with annotations (structured output): dollars a page
+    # Azure Document Intelligence's add-ons that cost extra (``features`` in provider_options: ocrHighResolution, formulas,
+    # styleFont, queryFields): dollars a page each, added to ``per_page``. An add-on with no price here isn't sent to
+    # the route (ocr.py). A price that sets only this keeps the listed price for the rest.
+    per_page_addons: dict[str, Annotated[float, Field(ge=0)]] = {}
     # Media models (media.py, docs/03-routing.md#media-endpoints), by what their provider charges for:
     per_second: float | None = Field(default=None, ge=0)  # dollars a second of audio: heard (transcription) or spoken (speech)
     per_character: float | None = Field(default=None, ge=0)  # speech: dollars a character of the text spoken
@@ -141,6 +145,7 @@ class Price(BaseModel):
                      caches=self.caches,
                      per_page=per_page(b.per_page if b else None, self.per_page),
                      per_annotated_page=per_page(b.per_annotated_page if b else None, self.per_annotated_page),
+                     per_page_addons={k: v * (1 - discount) for k, v in self.per_page_addons.items()},
                      **{f: v * (1 - discount) for f, v in self.media().items()},
                      source=f"{self.source or 'config'} batch" + ("" if b else f" ({discount:.0%} off)"))
 
@@ -2364,6 +2369,10 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
         if m.tools is None and m.kind == "chat" and isinstance((catalog.get("tools") or {}).get(m.name), bool):
             m.tools = catalog["tools"][m.name]
         for r in m.routes:
+            if r.price is not None and r.price.model_fields_set == {"per_page_addons"}:
+                # Only the add-ons' prices are written: the page's own price stays the live list's.
+                listed = prices.get(f"{r.backend}:{r.model}")
+                r.price = listed.model_copy(update={"per_page_addons": r.price.per_page_addons}) if listed is not None else None
             if r.price is None:
                 r.price = prices.get(f"{r.backend}:{r.model}")
                 if r.price is None:

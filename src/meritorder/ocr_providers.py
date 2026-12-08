@@ -113,9 +113,27 @@ def _from_polygon(polygon: list, w: float, h: float, dpi: float) -> dict:
 
 # ------------------------------------------------------------------------------------------------ Mistral
 
+def mistral_document(body: dict) -> dict:
+    """The request's document as Mistral takes it. Mistral reads an ``image_url`` only as an image (422 otherwise), so a
+    PDF sent inline as one, or with an image's media type, goes as a ``document_url`` that says it's a PDF."""
+    from .ocr import _decoded, document_url, is_pdf
+
+    doc = body.get("document") or {}
+    url = document_url(body)
+    decoded = _decoded(url)
+    if decoded is None or not is_pdf(*decoded):
+        return doc
+    if doc.get("type") == "document_url" and decoded[0] == "application/pdf":
+        return doc
+    if decoded[0] != "application/pdf":
+        url = f"data:application/pdf;base64,{base64.b64encode(decoded[1]).decode()}"
+    return {"type": "document_url", "document_url": url}
+
+
 async def mistral(backend, route, body: dict) -> tuple[dict, dict]:
     """(the reply, usage for pricing: pages)."""
     req = {k: v for k, v in body.items() if k not in ("include_words", "provider_options")}
+    req["document"] = mistral_document(body)
     resp = await backend.ocr(with_options(body.get("provider_options") or {}, {**req, "model": route.model}))
     data = add_bboxes(dict(resp.body or {}))
     return data, {}
@@ -125,6 +143,25 @@ async def mistral(backend, route, body: dict) -> tuple[dict, dict]:
 
 _ROLES = {"title": "title", "sectionHeading": "title", "pageHeader": "header", "pageFooter": "footer", "pageNumber": "footer",
           "footnote": "text"}
+
+
+# Document Intelligence's add-ons (``features``), by what Microsoft's add-on capabilities page says of each (read
+# 7 December 2026): these three are free; high resolution, formulas, font styles and query fields are charged per page
+# on top of the model's price. A name that isn't known to be free is taken as charged.
+DI_FREE_ADDONS = {"barcodes", "languages", "keyValuePairs"}
+
+
+def di_priced_addons(body: dict) -> list[str]:
+    """The add-ons a request's provider_options turn on that Document Intelligence charges for, by name: ``features``
+    (a list, or names separated by commas) less the free ones, and ``queryFields`` when fields to query are given."""
+    opts = body.get("provider_options")
+    if not isinstance(opts, dict):
+        return []
+    raw = opts.get("features")
+    names = [str(x) for x in raw] if isinstance(raw, list) else str(raw).split(",") if raw not in (None, "") else []
+    if opts.get("queryFields") not in (None, "", []):
+        names.append("queryFields")
+    return sorted({n.strip() for n in names if n.strip()} - DI_FREE_ADDONS)
 
 
 def _di_pages(body: dict) -> str | None:
@@ -263,15 +300,16 @@ def vision_request(body: dict, fmt: str, prompt: str, model: str, max_tokens: in
     own maximum, never a smaller number of the gateway's); None on OpenAI's format leaves it out, which is the
     provider's own maximum."""
     from .ocr import _decoded, document_url
+    from .ocr import is_pdf as pdf_bytes
 
     url = document_url(body)
     decoded = _decoded(url)
     if decoded is None:
         raise MediaError(400, "this model reads a document only from the request itself: send the file (a data URI, or an upload)")
     mime, data = decoded
-    mime = mime or ("application/pdf" if data.startswith(b"%PDF") else "image/png")
+    is_pdf = pdf_bytes(mime, data)  # by its bytes: a PDF sent as an image_url, or called an image, is still sent as a PDF
+    mime = "application/pdf" if is_pdf else mime or "image/png"
     b64 = base64.b64encode(data).decode()
-    is_pdf = mime == "application/pdf"
     if not is_pdf and not mime.startswith("image/"):
         raise MediaError(400, f"this model reads PDFs and images, not {mime}")
     if fmt == "anthropic":

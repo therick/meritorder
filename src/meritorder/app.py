@@ -37,7 +37,7 @@ from .controls import build_router as build_controls_router
 from .mcp import build_mcp_router
 from .oauth import build_oauth_router
 from .google_groups import follow as follow_google_groups
-from .guards import BodyLimit, SecurityHeaders, max_body_bytes
+from .guards import AuthFirst, BodyLimit, SecurityHeaders, max_body_bytes
 from .telemetry import setup_tracing
 from .reports import AnsweredBy, build_router as build_reports_router
 from .router import Router
@@ -164,6 +164,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
     app = FastAPI(title="Merit Order", version=__version__, lifespan=lifespan)
     app.state.gateway = gw
+    app.add_middleware(AuthFirst, authenticate=lambda request: gw.authn.authenticate_console(request))  # innermost: after the limits
     app.add_middleware(BodyLimit)
     app.add_middleware(SecurityHeaders)
     app.add_middleware(AnsweredBy)  # reports say which store answered them

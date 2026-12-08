@@ -75,11 +75,21 @@ def _compaction_message(item: dict) -> dict:
     return {"role": "user", "content": SUMMARY_HEADER + summary}
 
 
-def _content_to_chat(content: Any) -> Any:
+def json_kind(value: Any) -> str:
+    """A JSON value's kind, for saying what was sent where an object was expected."""
+    return {type(None): "null", bool: "a boolean", int: "a number", float: "a number", str: "a string", list: "an array",
+            dict: "an object"}.get(type(value), type(value).__name__)
+
+
+def _content_to_chat(content: Any, where: str = "content") -> Any:
     if isinstance(content, str):
         return content
+    if content is not None and not isinstance(content, list):
+        raise ResponsesError(f"{where} must be a string or an array of content parts, not {json_kind(content)}")
     parts = []
-    for p in content or []:
+    for n, p in enumerate(content or []):
+        if not isinstance(p, dict):
+            raise ResponsesError(f"{where}[{n}] must be an object (a content part), not {json_kind(p)}")
         t = p.get("type")
         if t in ("input_text", "output_text", "text"):
             parts.append({"type": "text", "text": p.get("text", "")})
@@ -123,8 +133,14 @@ def responses_to_chat(body: dict) -> dict:
             messages.append({"role": "assistant", "content": None, "tool_calls": list(pending_calls)})
             pending_calls.clear()
 
-    for item in items or []:
+    if items is not None and not isinstance(items, list):
+        raise ResponsesError(f"input must be a string or an array of input items, not {json_kind(items)}")
+    for n, item in enumerate(items or []):
+        if not isinstance(item, dict):
+            raise ResponsesError(f"input[{n}] must be an object (an input item), not {json_kind(item)}")
         t = item.get("type", "message")
+        if not isinstance(t, str):
+            raise ResponsesError(f"input[{n}].type must be a string, not {json_kind(t)}")
         if t == "item_reference":
             # Dropping it would lose part of the conversation without a word (the Vercel AI SDK sends earlier items this way
             # unless store is false).
@@ -145,7 +161,7 @@ def responses_to_chat(body: dict) -> dict:
             flush_calls()
             role = item.get("role", "user")
             role = "system" if role == "developer" else role
-            messages.append({"role": role, "content": _content_to_chat(item.get("content"))})
+            messages.append({"role": role, "content": _content_to_chat(item.get("content"), f"input[{n}].content")})
         elif t in CALL_ITEMS:
             flush_images()  # a new turn's calls: the images of the last turn's results go before them
             pending_calls.append(history_call(item))

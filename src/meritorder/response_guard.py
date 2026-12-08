@@ -52,7 +52,8 @@ class Guard:
         self.held: dict[int, dict] = {}
         # Chat Completions: the chunks from the first tool call on, and each call as it's assembled
         self.chunks: list[dict] = []
-        self.calls: dict[int, dict] = {}
+        self.calls: dict[tuple[int, int], dict] = {}  # by (index, which call on that index)
+        self.at: dict[int, tuple[int, int]] = {}  # index -> the call its chunks are adding to
         self.holding = False
 
     # -------------------------------------------------------------- what's found
@@ -146,7 +147,14 @@ class Guard:
             if self.block:
                 self.chunks.append(d)
             for tc in delta.get("tool_calls") or []:
-                c = self.calls.setdefault(int(tc.get("index") or 0), {"id": None, "name": "", "args": ""})
+                i = int(tc.get("index") or 0)
+                key = self.at.get(i, (i, 0))
+                if tc.get("id") and (self.calls.get(key) or {}).get("id") not in (None, tc["id"]):
+                    # Some providers send parallel calls all on index 0, each with its own id: another id is another call
+                    # (as formats/assemble.py reads them), judged on its own name and arguments.
+                    key = (i, key[1] + 1)
+                self.at[i] = key
+                c = self.calls.setdefault(key, {"id": None, "name": "", "args": ""})
                 c["id"] = tc.get("id") or c["id"]
                 fn = tc.get("function") or {}
                 c["name"] += str(fn.get("name") or "")
@@ -155,7 +163,7 @@ class Guard:
                 if not self.block:
                     for c in self.calls.values():
                         self._verdict(c["name"], c["args"])  # read for secrets only
-                    self.calls = {}
+                    self.calls, self.at = {}, {}
                     return [ev]
                 return self._release_openai()
             return [] if self.block else [ev]
@@ -165,7 +173,7 @@ class Guard:
 
     def _release_openai(self) -> list[SSEEvent]:
         chunks, calls = self.chunks, self.calls
-        self.chunks, self.calls, self.holding = [], {}, False
+        self.chunks, self.calls, self.at, self.holding = [], {}, {}, False
         verdicts = {i: self._verdict(c["name"], c["args"]) for i, c in calls.items()}
         if not any(verdicts.values()):
             self.released += len(calls)

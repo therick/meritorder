@@ -23,7 +23,9 @@ backends:
 
   # Azure Document Intelligence, on the same Foundry resource (its FormRecognizer endpoint takes the Foundry key), or a
   # Document Intelligence resource of your own (point AZURE_FOUNDRY_ENDPOINT/KEY at it, or copy this backend). Off until
-  # MERITORDER_AZURE_DOCINTEL=true: it's billed per page ($1.50 per 1,000 for read, $10 for layout).
+  # MERITORDER_AZURE_DOCINTEL=true: it's billed per page ($1.50 per 1,000 for read, $10 for layout). Its add-ons that cost
+  # extra (provider_options features: ocrHighResolution, formulas, styleFont, queryFields) are refused until a route
+  # says what they cost you a page: price: {per_page_addons: {ocrHighResolution: <usd>}} (docs/03-routing.md#ocr).
   azure-docintel:
     enabled: ${MERITORDER_AZURE_DOCINTEL:-false}
     format: openai

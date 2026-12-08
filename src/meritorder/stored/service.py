@@ -29,7 +29,7 @@ from typing import Any
 
 from ..auth import Principal
 from ..config import TeamConfig
-from ..formats.responses import ResponsesError, request_echo, responses_to_chat
+from ..formats.responses import json_kind, request_echo, responses_to_chat
 from ..sealing import Keyring, SealError
 from .store import RUNNING
 
@@ -57,11 +57,15 @@ ITEM_PREFIX = {"message": "msg", "function_call": "fc", "function_call_output": 
 def normalize_input(value: Any) -> list[dict]:
     """A request's ``input`` as the items OpenAI stores: a string becomes a user message, every item gets a type and an
     id, and message text becomes content parts, so input items read back the way OpenAI returns them."""
+    if value is not None and not isinstance(value, (str, list)):
+        raise StoredError(400, f"input must be a string or an array of input items, not {json_kind(value)}", param="input")
     items = [{"role": "user", "content": value}] if isinstance(value, str) else list(value or [])
     out = []
-    for raw in items:
+    for n, raw in enumerate(items):
         if not isinstance(raw, dict):
-            raise StoredError(400, "each input item must be an object", param="input")
+            raise StoredError(400, f"input[{n}] must be an object (an input item), not {json_kind(raw)}", param="input")
+        if not isinstance(raw.get("type", "message"), str):
+            raise StoredError(400, f"input[{n}].type must be a string, not {json_kind(raw.get('type'))}", param="input")
         item = copy.deepcopy(raw)
         kind = item.setdefault("type", "message")
         if kind == "message":
