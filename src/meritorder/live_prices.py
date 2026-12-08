@@ -19,7 +19,7 @@ from .configstore import current_token
 log = logging.getLogger("meritorder.prices")
 
 FIELDS = ("input", "output", "cache_read", "cache_write", "per_page", "per_annotated_page")
-PRICE_SECTIONS = ("prices", "context", "max_output", "reasoning", "inputs", "tools", "tier_pins", "held")
+PRICE_SECTIONS = ("prices", "context", "max_output", "reasoning", "inputs", "tools", "structured_output", "tier_pins", "held")
 HOLD_SECONDS = 24 * 3600  # a suspect price is applied once the list has said the same for this long
 
 
@@ -106,7 +106,7 @@ def keep_unfetched(cfg: Config, old: dict, data: dict) -> set[str]:
         if source in failed and key not in data["prices"]:
             data["prices"][key] = price
             kept.add(key)
-    for section in ("context", "max_output", "inputs", "tools"):
+    for section in ("context", "max_output", "inputs", "tools", "structured_output"):
         for k, v in (old.get(section) or {}).items():
             data.setdefault(section, {}).setdefault(k, v)
     data["reasoning"] = sorted(set(data.get("reasoning") or []) | set(old.get("reasoning") or [])) if "openrouter" in failed else data.get("reasoning", [])

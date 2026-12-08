@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .capabilities import STRUCTURED
 from .config import BackendConfig, Config
 
 OPENROUTER_MODELS = "https://openrouter.ai/api/v1/models"
@@ -190,6 +191,13 @@ def litellm_inputs(entry: dict) -> set[str]:
     return {kind for flag, kind in _LITELLM_INPUTS if entry.get(flag) is True}
 
 
+def openrouter_structured(params: list) -> str:
+    """What structured output OpenRouter's supported_parameters say a model gives: ``structured_outputs`` is a JSON
+    schema, ``response_format`` alone JSON mode. Some of its providers for a model may not: a request asking for it is
+    sent with ``provider.require_parameters`` (proxy.py), so OpenRouter picks one that does."""
+    return "schema" if "structured_outputs" in params else "json" if "response_format" in params else "none"
+
+
 def openrouter_inputs(entry: dict) -> set[str]:
     mods = (entry.get("architecture") or {}).get("input_modalities") or []
     return {_OPENROUTER_INPUTS[m] for m in mods if m in _OPENROUTER_INPUTS}
@@ -254,6 +262,7 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
     reasoning: set[str] = set()
     inputs: dict[str, set[str]] = {}  # a chat model's inputs beyond text, from any of its routes' lists
     tools: dict[str, set[bool]] = {}  # whether a chat model calls tools, as each of its routes' lists says
+    structured: dict[str, set[str]] = {}  # what structured output a chat model gives, as each of its routes' lists says
     missing: list[str] = []
     for m in cfg.models:
         for r in m.routes:
@@ -271,6 +280,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                 prices[f"{r.backend}:{r.model}"] = {**price, "source": "litellm"}
                 if m.kind == "chat" and entry.get("supports_function_calling") is True:  # absent there doesn't mean no
                     tools.setdefault(m.name, set()).add(True)
+                if m.kind == "chat" and entry.get("supports_response_schema") is True:  # absent there doesn't mean no
+                    structured.setdefault(m.name, set()).add("schema")
                 if m.kind == "chat":  # "text" marks the model as known, so one that reads only text is known to
                     inputs.setdefault(m.name, {"text"}).update(litellm_inputs(entry))
                 if entry.get("max_output_tokens") and m.name not in outputs:
@@ -323,6 +334,7 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                 reasoning.add(m.name)
             if m.kind == "chat" and entry.get("supported_parameters"):  # listed: whether tools are among them is known
                 tools.setdefault(m.name, set()).add("tools" in entry["supported_parameters"])
+                structured.setdefault(m.name, set()).add(openrouter_structured(entry["supported_parameters"]))
             if m.kind == "chat":
                 inputs.setdefault(m.name, {"text"}).update(openrouter_inputs(entry))
 
@@ -338,6 +350,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
         "inputs": {name: sorted(kinds) for name, kinds in sorted(inputs.items())},  # what each chat model reads besides text
         # Chat models known to call tools (true) or not to (false: no list says they do, and one says they don't).
         "tools": {name: any(said) for name, said in sorted(tools.items())},
+        # What structured output each chat model gives (capabilities.STRUCTURED): the most any of its routes' lists says.
+        "structured_output": {name: max(said, key=STRUCTURED.index) for name, said in sorted(structured.items())},
     }
     path = Path(cfg.config_dir) / cfg.prices_file
     if write:

@@ -417,7 +417,9 @@ Built, and tested against mocks (decision 59, [03](03-routing.md#your-own-traffi
   name, never served without it. A provider's own extras pass through in `provider_options`.
 - **Translation.** When a tool and the chosen model speak the same format, the request passes through untouched, so
   Claude's cache markers and thinking signatures survive. When they differ, Merit Order converts requests, replies and
-  streams both ways: messages, tool calls, images, usage and stop reasons.
+  streams both ways: messages, tool calls, images, usage and stop reasons, and a JSON schema for the reply.
+- **Structured output.** A request with a JSON schema (`response_format`, `text.format`, `output_config.format`) goes
+  only to models that hold the reply to one; a model named that can't is refused by name, never answered without it.
 - **Providers.** Anthropic, Claude in Amazon Bedrock, Microsoft Foundry, Vertex AI (Claude and Gemini), the Gemini API,
   Azure OpenAI, OpenAI, xAI, OpenRouter, DeepSeek, Mistral, Moonshot, Z.ai, MiniMax, any OpenAI-compatible server (vLLM,
   SGLang, ...), and vLLM on your own GPUs. Failover moves a request to the next route on errors, rate limits and

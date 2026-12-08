@@ -195,3 +195,59 @@ def models_that_can(kind: str, cfg, backends: dict, want: set[str]) -> list[str]
 def describe() -> dict[str, Any]:
     """Every kind's standard options, for the docs and /v1/capabilities: feature -> the request option behind it."""
     return {kind: dict(sorted(opts.items())) for kind, opts in OPTIONS.items()}
+
+
+# --- chat: structured output (a reply held to a JSON schema, or JSON mode)
+
+# What a chat model does with a request for structured output, weakest first: each level honors what the ones before it
+# do. ``schema``: holds its reply to a JSON schema the request gives (OpenAI's response_format json_schema, the Responses
+# API's text.format, Anthropic's output_config.format, Gemini's responseJsonSchema), and answers in JSON when asked for
+# JSON with no schema. ``json``: JSON mode only. ``none``: neither. A model's value comes from its config
+# (``structured_output``), else from the price lists when prices refresh (OpenRouter's supported_parameters, LiteLLM's
+# supports_response_schema); with neither it's unknown, and an unknown model isn't ruled out.
+STRUCTURED = ("none", "json", "schema")
+STRUCTURED_WORDS = {
+    "schema": "a JSON schema for the reply (response_format json_schema, text.format json_schema, output_config.format)",
+    "json": "JSON mode (response_format json_object, text.format json_object)",
+}
+
+
+def output_schema(body: dict) -> dict | None:
+    """The JSON schema a chat request holds its reply to, or None: Chat Completions' ``response_format`` (a Responses
+    request's ``text.format`` has become that by now), Anthropic's ``output_config.format``, or its deprecated top-level
+    ``output_format``."""
+    rf = body.get("response_format") if isinstance(body.get("response_format"), dict) else {}
+    js = rf.get("json_schema") if isinstance(rf.get("json_schema"), dict) else {}
+    if rf.get("type") == "json_schema" and isinstance(js.get("schema"), dict):
+        return js["schema"]
+    config = body.get("output_config") if isinstance(body.get("output_config"), dict) else {}
+    for f in (config.get("format"), body.get("output_format")):
+        if isinstance(f, dict) and f.get("type") == "json_schema" and isinstance(f.get("schema"), dict):
+            return f["schema"]
+    return None
+
+
+def structured_asked(body: dict) -> str | None:
+    """What structured output a chat request asks for: ``schema``, ``json`` (JSON with no schema: json_object, or a
+    json_schema that gives none), or None."""
+    if output_schema(body) is not None:
+        return "schema"
+    rf = body.get("response_format") if isinstance(body.get("response_format"), dict) else {}
+    return "json" if rf.get("type") in ("json_object", "json_schema") else None
+
+
+def structured_honors(model, want: str | None) -> bool:
+    """Whether a chat model may be sent a request asking for ``want``. Unknown counts as able: it's never ruled out."""
+    have = getattr(model, "structured_output", None)
+    return not want or have not in STRUCTURED or STRUCTURED.index(have) >= STRUCTURED.index(want)
+
+
+def structured_refusal(want: str, names: list[str], able: list[str]) -> str:
+    """The 400 for a request whose structured output none of ``names`` gives, naming the option and the models that do."""
+    who = names[0] if len(names) == 1 else ", ".join(names[:4]) + (" and others" if len(names) > 4 else "")
+    verb = "doesn't" if len(names) == 1 else "don't"
+    what = STRUCTURED_WORDS[want]
+    if able:
+        others = ", ".join(able[:6]) + (" and others" if len(able) > 6 else "")
+        return f"{who} {verb} take {what}; models that do: {others}"
+    return f"{who} {verb} take {what}, and no model this team may use is known to"

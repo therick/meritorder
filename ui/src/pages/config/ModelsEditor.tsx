@@ -8,6 +8,7 @@ import { MODEL as H, SECTION } from "./help";
 import { MEDIA, MEDIA_KINDS, type MediaKind, isMedia } from "../../media";
 
 const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+const STRUCTURED = [{ value: "schema", label: "JSON schema (and JSON mode)" }, { value: "json", label: "JSON mode only" }, { value: "none", label: "Neither" }];
 const PRICE_FIELDS: [keyof typeof H, string][] = [["input", "Input"], ["cache_read", "Cached read"], ["cache_write", "Cache write"],
   ["cache_write_1h", "1-hour cache write"], ["output", "Output"]];
 const PAGE_FIELDS: [keyof typeof H, string][] = [["per_page", "Per page"], ["per_annotated_page", "Per annotated page"]];
@@ -92,6 +93,8 @@ function ModelForm({ model, backends, onChange }: { model: Doc; backends: string
             data={EFFORT_LEVELS} value={model.effort_levels ?? []} onChange={(v) => set(["effort_levels"], v.length ? v : undefined)} clearable />
           <MultiSelect {...lbl("What it reads", H.inputs)} description="Blank: from the catalog. A request with images, PDFs, audio or video goes only to models that read them."
             data={["text", "image", "pdf", "audio", "video"]} value={model.inputs ?? []} onChange={(v) => set(["inputs"], v.length ? v : undefined)} clearable />
+          <Select {...lbl("Structured output", H.structured_output)} description="Blank: from the catalog. A request with a JSON schema goes only to models that hold the reply to one."
+            data={STRUCTURED} value={model.structured_output ?? null} onChange={(v) => set(["structured_output"], v ?? undefined)} clearable />
         </>
       )}
       {(isOcr || media) && <TagsInput {...lbl("What it can do (standard options it honors)", H.features)}

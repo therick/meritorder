@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from .affinity import Replica, Warmth, share_on
 from .backends import Backend, describe
 from .cache_shaping import HOUR, needs_cache_marker
-from . import datapolicy, modalities
+from . import capabilities, datapolicy, modalities
 from .classifier import Floor, classify, parse_floor
 from .config import PRIORITIES, UNPRICED, Config, ModelConfig, Price, Route, TeamConfig, current_version, needs_price
 from .learned import LearnedCall, LearnedRouter, features
@@ -287,6 +287,31 @@ class Router:
         for m in models:
             groups.setdefault((n(m), self.tokens.describe(m.name)), []).append(m)
         return "; ".join(f"{_windows(ms)}: {what} {_needs(count, body)} ({how})" for (count, how), ms in groups.items())
+
+    def _structured(self, models: list[ModelConfig], want: str, auto: bool, team: TeamConfig, need: set[str],
+                    floor: Floor | None, reason: str) -> tuple[list[ModelConfig], str]:
+        """The models a request asking for structured output (``want``: schema or json) may go to, and the reason. Under
+        ``auto`` the ones known not to give it are ruled out; with none left (a session kept on one), the models at the
+        level that give it, else the best the team may use that does. A named model known not to give it, or none the
+        team may use, is refused with a 400 naming the option and the models that give it: never sent without it."""
+        short = [m for m in models if not capabilities.structured_honors(m, want)]
+        if not short:
+            return models, reason
+        word = "no JSON schema" if want == "schema" else "no JSON mode"
+        if auto and len(short) < len(models):
+            names = ", ".join(m.name for m in short[:4]) + (" and others" if len(short) > 4 else "")
+            return [m for m in models if m not in short], f"{reason}; ruled out {names} ({word})"
+        able = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name) and capabilities.structured_honors(m, want)
+                and modalities.reads(m, need) and any(r.backend in self.backends for r in m.routes)]
+        if auto and able:
+            task = floor.task if floor else "general"
+            at = [m for m in able if floor is not None and m.q(task) >= floor.level]
+            if not at:
+                best = max(m.q(task) for m in able)
+                at = [m for m in able if m.q(task) == best]
+            return at, f"{reason}; {', '.join(m.name for m in short[:3])} {'gives' if len(short) == 1 else 'give'} {word}: using {', '.join(m.name for m in at[:3])}"
+        raise RoutingError(400, capabilities.structured_refusal(want, [m.name for m in short], sorted(m.name for m in able)),
+                           "invalid_request_error")
 
     def resolve(self, requested: str) -> ModelConfig | None:
         return self.cfg.model(requested)
@@ -982,6 +1007,11 @@ class Router:
             reason += f"; ruled out {', '.join(m.name for m in toolless[:4])}{' and others' if len(toolless) > 4 else ''} (no tool calling)"
         elif toolless:
             reason += f"; no model at {floor} is known to call tools: sent anyway, the provider decides"
+        # A request for structured output (a JSON schema for the reply, or JSON mode) goes to models that give it: one
+        # known not to is ruled out, and when none can, the request is refused by name rather than answered without it.
+        # A model no list knows isn't ruled out (capabilities.structured_honors).
+        if want := capabilities.structured_asked(body):
+            models, reason = self._structured(models, want, auto, team, need, floor, reason)
         # A long context never raises the level; it rules out the models whose window can't hold it, counted in each
         # model's own tokens (the estimate, calibrated by what its replies report).
         too_small = [m for m in models if not fits(m, n(m), reply_room(m, body))]

@@ -15,6 +15,7 @@ import time
 import uuid
 from typing import Any
 
+from ..capabilities import output_schema, structured_asked
 from ..pricing import Usage
 from .sse import SSEEvent, event
 
@@ -540,9 +541,10 @@ def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str 
     if isinstance(asked, int) and not isinstance(asked, bool) and asked > 1:
         raise TranslationError(f"'n': {asked} asks for {asked} replies, and Claude writes one per request: send {asked} "
                                "requests, or leave 'n' out")
-    rf = body.get("response_format") if isinstance(body.get("response_format"), dict) else {}
-    if rf.get("type") == "json_object":
-        # Claude has no JSON mode without a schema: asked for in words, at the end of the system prompt.
+    schema = output_schema(body)
+    if schema is None and structured_asked(body) == "json":
+        # Claude has no JSON mode without a schema: asked for in words, at the end of the system prompt. A json_schema
+        # that gives no schema is JSON mode too.
         system.append({"type": "text", "text": JSON_OBJECT_INSTRUCTION})
     out: dict[str, Any] = {
         "model": body.get("model"),
@@ -601,8 +603,8 @@ def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str 
     effort = body.get("reasoning_effort")
     if effort in EFFORTS:
         output_config["effort"] = EFFORTS[effort]
-    if rf.get("type") == "json_schema" and (rf.get("json_schema") or {}).get("schema"):
-        output_config["format"] = {"type": "json_schema", "schema": rf["json_schema"]["schema"]}
+    if schema is not None:
+        output_config["format"] = {"type": "json_schema", "schema": schema}
     if output_config:
         out["output_config"] = output_config
     if body.get("user"):
@@ -863,10 +865,43 @@ def anthropic_to_openai_request(body: dict, max_tokens_field: str = "max_tokens"
         if tc.get("disable_parallel_tool_use"):
             out["parallel_tool_calls"] = False
 
-    fmt = (body.get("output_config") or {}).get("format") or {}
-    if fmt.get("type") == "json_schema" and fmt.get("schema"):
-        out["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "schema": fmt["schema"]}}
+    schema = output_schema(body)  # output_config.format, or the deprecated output_format
+    if schema is not None:
+        # Claude holds its reply to the schema; OpenAI does only with strict, which takes only a schema that lists every
+        # property as required and closes every object. Such a schema is sent strict; another is still sent, and followed.
+        out["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "schema": schema, "strict": strict_schema(schema)}}
     return out
+
+
+def strict_schema(schema: Any) -> bool:
+    """Whether OpenAI's strict mode takes this JSON schema: every object closed (``additionalProperties: false``) with
+    every property required, all the way down. Anthropic asks the first of a schema too, not the second."""
+    if isinstance(schema, list):
+        return all(strict_schema(s) for s in schema)
+    if not isinstance(schema, dict):
+        return True
+    props = schema.get("properties")
+    if schema.get("type") == "object" or isinstance(props, dict):
+        if schema.get("additionalProperties") is not False:
+            return False
+        if isinstance(props, dict) and set(schema.get("required") or []) != set(props):
+            return False
+    for key in ("properties", "$defs", "definitions"):
+        if isinstance(schema.get(key), dict) and not all(strict_schema(v) for v in schema[key].values()):
+            return False
+    return all(strict_schema(schema[k]) for k in ("items", "anyOf", "allOf") if k in schema)
+
+
+def modern_output_format(up: dict) -> dict:
+    """An Anthropic request with the deprecated top-level ``output_format`` (which needs a beta header, and not every
+    Claude platform takes it) as ``output_config.format``, its place since structured outputs left beta."""
+    old = up.get("output_format")
+    if not isinstance(old, dict):
+        return up
+    up = {k: v for k, v in up.items() if k != "output_format"}
+    config = up.get("output_config") if isinstance(up.get("output_config"), dict) else {}
+    up["output_config"] = {**config, "format": config.get("format") or old}
+    return up
 
 
 def openai_to_anthropic_response(resp: dict, model: str) -> dict:

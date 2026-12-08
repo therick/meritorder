@@ -132,7 +132,8 @@ adapter to that contract ([decision 88](09-decisions.md#88-every-endpoint-is-pro
   names or shapes them differently is translated at the backend, in both directions.
 - **Each model declares which standard options it honors** (`capabilities.py`: its provider API's, or the model's own
   `features`). `/v1/capabilities` lists every kind's standard options and each model's features; `/v1/routes` and the
-  Models page show them too.
+  Models page show them too. A chat model declares what it reads (`inputs`), whether it calls tools (`tools`) and what
+  structured output it gives (`structured_output`: a JSON schema, JSON mode only, or neither).
 - **An option is never dropped silently.** A request asking for one a model can't honor skips that model's routes; if
   no route can, it's refused with a 400 naming the option as the request spells it, each route's backend and in
   plain words whose API lacks it, and the models that can (or that no other model configured can).
@@ -203,7 +204,7 @@ provider API.
 | `tools`, `tool_choice` | `functionDeclarations` (the JSON Schema as `parametersJsonSchema`), `toolConfig.functionCallingConfig` (`AUTO`, `NONE`, `ANY`, allowed names) |
 | assistant `tool_calls`, `tool` messages | `functionCall` and `functionResponse` parts, matched by id and named after the call they answer |
 | `max_tokens`, `temperature`, `top_p`, `stop`, `seed`, penalties | `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `stopSequences`, …) |
-| `response_format` (JSON schema or object) | `responseMimeType: application/json` and `responseJsonSchema` |
+| `response_format` (JSON schema or object) | `responseMimeType: application/json` and `responseJsonSchema` (the schema; JSON mode has none) |
 | `reasoning_effort` | `thinkingConfig.thinkingLevel`, fitted to the levels each model takes (Gemini 4 Hydrogen alone takes `xhigh`; Gemini 4 and 3.8 Flash have no `minimal`; Gemini 3 and 4 can't stop thinking). Gemini 2.5 gets a `thinkingBudget`. Thought summaries are always asked for (`includeThoughts`): they cost nothing extra. A model that only thinks when asked (Gemma, Gemini 2.0) gets a level only for an effort other than `none` |
 
 Replies and streams come back as Chat Completions: text, function calls, thought summaries as

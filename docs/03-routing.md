@@ -1453,6 +1453,37 @@ comes from OpenRouter's list (`supported_parameters`, which says so either way) 
 sets it by hand. A model no list knows isn't ruled out, and when every model at the level is known not to call tools
 the request is sent anyway. A model the client names always gets the request.
 
+## Requests for structured output
+
+A request can ask for its reply to follow a JSON schema: `response_format: {type: json_schema}` (Chat Completions),
+`text.format` (the Responses API), `output_config.format` (Anthropic's Messages API, or its deprecated top-level
+`output_format`). Or it can ask for JSON with no schema: `json_object`. Each chat model says what it gives
+(`structured_output`):
+
+| Value | What the model does |
+|---|---|
+| `schema` | Holds its reply to the schema, and answers in JSON when asked for JSON with no schema |
+| `json` | JSON mode only: it takes no schema |
+| `none` | Neither |
+| unset | Not known: never ruled out |
+
+When `auto` or a tier chooses, the models known not to give what the request asks for are ruled out ("ruled out x (no
+JSON schema)"). When none at the level gives it (a session kept on one, say), the models at the level that do are
+taken, else the best the team may use that does ("x gives no JSON schema: using y"). When no model the team may use is
+known to give it, the request is refused with a 400 that names the option. A model the client names that's known not to
+give it is refused the same way, naming the models that do. The request is never sent without the schema.
+
+The value comes from OpenRouter's list (`supported_parameters`: `structured_outputs` is `schema`, `response_format`
+alone is `json`, neither is `none`) and LiteLLM's (`supports_response_schema`, counted only when true) when prices are
+refreshed, the most any route's list says; `structured_output:` on a model sets it by hand. All the shipped chat models
+are `schema` (Claude, GPT, Gemini and Grok on their own APIs too; vLLM takes `response_format` for a self-hosted
+route). `/v1/models`, `/v1/routes`, `/v1/capabilities`, the Models page and `meritorder check` show it.
+
+OpenRouter's list says some provider of a model gives structured output, not that each one does. A request that asks
+for it is sent to OpenRouter with `provider.require_parameters: true`, so only a provider that takes every parameter
+answers it; a client's own `provider.require_parameters` stands. How the schema reaches each API is in
+[02](02-request-flow.md) (the translation table) and [01](01-architecture.md#geminis-native-api).
+
 ## Context windows
 
 Each model's context window comes from the live price data (`context_window`, overridable per model).
