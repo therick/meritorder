@@ -1,13 +1,22 @@
 """SCIM 2.0 provisioning (RFC 7643/7644), the subset Microsoft Entra uses.
 
 Entra (or Okta, etc.) pushes people and groups here as they change:
-* People are keyed by their directory object ID (``externalId``), the same ID
-  ``meritorder login`` uses, so provisioning and sign-in meet on one record.
+* People are keyed by ``externalId``. It must be their directory object ID, the
+  same ID ``meritorder login`` uses, so provisioning and sign-in meet on one
+  record. Entra's default mapping sends mailNickname instead: the setup maps
+  objectId to externalId (docs/06), and an ``externalId`` that isn't an object
+  ID raises an alert.
 * Group membership recomputes a person's team and role with the same mapping as
-  sign-in (Config → Access); an admin's pin on the People page still wins.
+  sign-in (Config → Access); an admin's pin on the People page still wins. A
+  group counts by its ``externalId`` (the directory's object ID) only: its
+  display name is whatever its owner typed.
 * Deactivating or deleting someone in Entra disables them at once: every key
   stops working within a minute. Their spend history is kept; what they stored
   in the Responses API's stored mode is deleted.
+* When the ids didn't meet (the mapping wasn't set), the person has a second
+  record, made at sign-in, with the same email address. Deactivating them
+  disables that record too and revokes its keys, and a group change that
+  lowers their role lowers it there too.
 
 Enabled by setting MERITORDER_SCIM_TOKEN; Entra sends it as a bearer token.
 """
@@ -15,6 +24,7 @@ Enabled by setting MERITORDER_SCIM_TOKEN; Entra sends it as a bearer token.
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import re
 import uuid
@@ -23,7 +33,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from .auth import assign
+from . import alerts
+from .auth import ROLE_RANK, assign
+from .state import claim
+
+log = logging.getLogger("meritorder.scim")
+_GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
@@ -72,13 +87,79 @@ def build_router(gateway) -> APIRouter:
             return
         oidc = gateway.cfg.auth.oidc
         groups = [g for g in await gateway.store.scim_groups() if user_id in (g.get("members") or [])]
-        names = {x for g in groups for x in (g["id"], g.get("external_id"), g["display_name"]) if x}
+        # Only the directory's own id for the group (externalId: Entra's object ID, what the mappings are keyed by and
+        # what a token's groups claim carries). Never the display name, which a group's owner chooses, nor the id this
+        # gateway gave the group.
+        names = {g["external_id"] for g in groups if g.get("external_id")}
         team, role = "default", "user"
         if oidc:  # the sign-in mapping (auth.assign); Entra's addresses aren't verified, so only groups count
             found = assign(oidc, None, names)
             team, role = found.team, found.role
         await gateway.store.upsert_user(user_id, team, role, source="idp")
         gateway.authn.forget_user(user_id)
+        # The record sign-in made for the same person, when the ids didn't meet: a role these groups no longer give is
+        # taken away there too. Only ever lowered: the match is by email address, and an address must never raise
+        # anyone (their next sign-in sets team and role from their own token's groups). An admin's pin still wins.
+        for other in await same_email(user):
+            if other.get("managed", "idp") == "idp" and ROLE_RANK.get(other["role"], 0) > ROLE_RANK.get(role, 0):
+                await gateway.store.update_user(other["id"], role=role, managed="idp")
+                gateway.authn.forget_user(other["id"])
+                log.warning("SCIM: %s's groups now give the role %s; lowered %s (same email address, another id) to match",
+                            user_id, role, other["id"])
+
+    async def same_email(user: dict | None) -> list[dict]:
+        """Other records with this record's email address: the same person under the id sign-in gave them, when
+        provisioning and sign-in don't share an id. The address is the directory's (SCIM's), so it's trusted on this
+        side; whoever else carries it can only lose by the match (disabled, or a lower role), never gain."""
+        email = str((user or {}).get("email") or "").strip().lower()
+        if "@" not in email:
+            return []
+        return [u for u in await gateway.store.list_users()
+                if u["id"] != user["id"] and str(u.get("email") or "").strip().lower() == email]
+
+    async def end_access(user_id: str) -> None:
+        await gateway.store.revoke_user_sessions(user_id)  # console sessions and agents' sign-ins
+        gateway.authn.forget_user(user_id)
+        await gateway.stored.forget_user(user_id)  # what they stored in the Responses API's stored mode goes too
+
+    async def disable(user_id: str) -> bool:
+        """Deactivated or deleted in the directory: the record is disabled, and so is any other record with the same
+        email address (the one sign-in made, when the ids didn't meet), whose keys are revoked: SCIM's ``active`` can
+        bring back only the record it knows, so those stay off until an admin enables them or the person signs in to
+        a fixed mapping."""
+        user = await gateway.store.update_user(user_id, disabled=True)
+        if not user:
+            return False
+        await end_access(user_id)
+        for other in await same_email(user):
+            await gateway.store.update_user(other["id"], disabled=True)
+            for k in await gateway.store.list_keys(user_id=other["id"]):
+                if not k.get("revoked_at"):
+                    await gateway.store.revoke_key(k["id"])
+            await end_access(other["id"])
+            log.warning("SCIM: %s was deactivated; also disabled %s (same email address, another id) and revoked its keys",
+                        user_id, other["id"])
+        return True
+
+    async def check_external_id(body: dict, user_id: str) -> None:
+        """With Entra, sign-in's id is the object ID (the token's ``oid``, a GUID). Anything else here (Entra's default
+        mapping sends mailNickname) means provisioning and sign-in make two records for one person."""
+        oidc = gateway.cfg.auth.oidc
+        if not oidc or oidc.provider != "entra" or _GUID.match(str(body.get("externalId") or "")):
+            return
+        log.warning("SCIM: %s was provisioned with externalId %r, which isn't an Entra object ID; sign-in will make a second "
+                    "record for them. Map objectId to externalId in the provisioning attribute mappings", user_id, body.get("externalId"))
+        try:
+            if await claim(gateway.state, "alert:scim-external-id", 86400):
+                await alerts.notify(
+                    f"Entra provisioning (SCIM) sent a person ({user_id}) whose externalId isn't their object ID. Sign-in uses the "
+                    "object ID, so each person gets two records: one from provisioning and one from sign-in. Deactivating "
+                    "someone still disables both when they share an email address, but group changes reach the sign-in "
+                    "record only to lower a role. In Entra: Provisioning → Attribute mapping → Provision Microsoft Entra ID "
+                    "Users → map objectId to externalId (docs/06-auth-and-spend.md, SCIM provisioning).",
+                    state=gateway.state, title="SCIM: externalId isn't the Entra object ID", page="people")
+        except Exception as e:  # noqa: BLE001 (the alert is extra: provisioning goes on)
+            log.warning("couldn't raise the SCIM externalId alert: %s", e)
 
     async def user_resource(u: dict, request: Request) -> dict:
         email = u.get("email")
@@ -116,10 +197,11 @@ def build_router(gateway) -> APIRouter:
         await gateway.store.upsert_user(user_id, user["team"] if user else "default", user["role"] if user else "user",
                                         email=email, display_name=attrs.get("displayName"), source="ensure")
         if "active" in attrs:
-            await gateway.store.update_user(user_id, disabled=not truthy(attrs["active"]))
-            gateway.authn.forget_user(user_id)
-            if not truthy(attrs["active"]):
-                await gateway.stored.forget_user(user_id)  # what they stored in the Responses API's stored mode goes too
+            if truthy(attrs["active"]):
+                await gateway.store.update_user(user_id, disabled=False)
+                gateway.authn.forget_user(user_id)
+            else:
+                await disable(user_id)
 
     # ------------------------------------------------------------------ discovery
 
@@ -172,6 +254,11 @@ def build_router(gateway) -> APIRouter:
             return scim_error(400, "externalId or userName is required", "invalidValue")
         if await gateway.store.get_user(user_id):
             return scim_error(409, f"user {user_id} already exists", "uniqueness")
+        if gateway.authn.static_identities(user_id):
+            # The record would become the static key's as well: the key would act as this person's role (auth.py).
+            return scim_error(409, f"{user_id} is the name of one of this gateway's static keys; send the directory's object "
+                                   "ID as externalId, or rename the key's user in the config file", "uniqueness")
+        await check_external_id(body, user_id)
         await apply_user_attrs(user_id, body)
         await recompute(user_id)
         return ok(await user_resource(await gateway.store.get_user(user_id), request), 201)
@@ -218,10 +305,8 @@ def build_router(gateway) -> APIRouter:
     async def delete_user(request: Request, user_id: str):
         if (err := authorized(request)) is not None:
             return err
-        if not await gateway.store.update_user(user_id, disabled=True):
+        if not await disable(user_id):
             return scim_error(404, "no such user")
-        gateway.authn.forget_user(user_id)
-        await gateway.stored.forget_user(user_id)
         return Response(status_code=204)
 
     # ------------------------------------------------------------------ groups
@@ -265,11 +350,14 @@ def build_router(gateway) -> APIRouter:
         g = await gateway.store.scim_group(gid)
         return ok(group_resource(g, request)) if g else scim_error(404, "no such group")
 
-    async def _set_members(g: dict, members: list[str], request: Request) -> JSONResponse:
+    async def _set_members(g: dict, members: list[str], request: Request, external_id: str | None) -> JSONResponse:
+        """``external_id``: what the group's was before this request. If it changed, the group maps to another team or
+        role now, so everyone in it is recomputed, not only who joined or left."""
         before = set(g.get("members") or [])
         g["members"] = list(dict.fromkeys(members))
         await gateway.store.save_scim_group(g)
-        for uid in before ^ set(g["members"]):
+        changed = before ^ set(g["members"]) if g.get("external_id") == external_id else before | set(g["members"])
+        for uid in sorted(changed):
             await recompute(uid)
         return ok(group_resource(g, request))
 
@@ -281,6 +369,7 @@ def build_router(gateway) -> APIRouter:
         if not g:
             return scim_error(404, "no such group")
         members = list(g.get("members") or [])
+        external_id = g.get("external_id")
         for op in (await request.json()).get("Operations") or []:
             kind, path, value = str(op.get("op", "")).lower(), op.get("path") or "", op.get("value")
             values = [v.get("value") for v in value] if isinstance(value, list) else []
@@ -300,7 +389,7 @@ def build_router(gateway) -> APIRouter:
             elif kind == "replace" and not path and isinstance(value, dict):
                 g["display_name"] = value.get("displayName", g["display_name"])
                 g["external_id"] = value.get("externalId", g.get("external_id"))
-        return await _set_members(g, members, request)
+        return await _set_members(g, members, request, external_id)
 
     @router.put("/Groups/{gid}")
     async def replace_group(request: Request, gid: str):
@@ -310,9 +399,10 @@ def build_router(gateway) -> APIRouter:
         if not g:
             return scim_error(404, "no such group")
         body = await request.json()
+        external_id = g.get("external_id")
         g["display_name"] = body.get("displayName", g["display_name"])
         g["external_id"] = body.get("externalId", g.get("external_id"))
-        return await _set_members(g, [m["value"] for m in body.get("members") or [] if m.get("value")], request)
+        return await _set_members(g, [m["value"] for m in body.get("members") or [] if m.get("value")], request, external_id)
 
     @router.delete("/Groups/{gid}")
     async def delete_group(request: Request, gid: str):

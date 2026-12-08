@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from .config import Config, build_config, effort_format
+from .config import Config, _interpolate, build_config, confine_secret_file, effort_format
 
 log = logging.getLogger("meritorder.configstore")
 
@@ -30,10 +30,15 @@ class ConfigError(Exception):
 def secret_problems(raw: dict) -> list[str]:
     """Literal secrets in the document (they must be ${ENV} references instead)."""
     problems = []
-    for name, b in (raw.get("backends") or {}).items() if isinstance(raw.get("backends"), dict) else []:
-        value = ((b or {}).get("auth") or {}).get("value")
+    for where, b in _entries(raw.get("backends"), "backends"):
+        value = b["auth"].get("value") if isinstance(b.get("auth"), dict) else None
         if value and not _ENV_REF.match(str(value)):
-            problems.append(f"backends.{name}.auth.value holds a literal secret; use value_env or ${{NAME}}")
+            problems.append(f"{where}.auth.value holds a literal secret; use value_env or ${{NAME}}")
+    billing = raw.get("billing") if isinstance(raw.get("billing"), dict) else {}
+    for where, src in _entries(billing.get("sources"), "billing.sources"):
+        value = src["auth"].get("value") if isinstance(src.get("auth"), dict) else None
+        if value and not _ENV_REF.match(str(value)):
+            problems.append(f"{where}.auth.value holds a literal secret; use value_env or value_file")
     for i, k in enumerate(((raw.get("auth") or {}).get("static_keys")) or []):
         if (k or {}).get("key") and not _ENV_REF.match(str(k["key"])):
             problems.append(f"auth.static_keys[{i}].key holds a literal key; use key_env")
@@ -54,6 +59,15 @@ def secret_problems(raw: dict) -> list[str]:
             problems.append(f"mcp.servers.{name}.auth.value holds a literal secret; use value_env (MERITORDER_MCP_<NAME>)")
     problems.extend(_secret_refs(raw, ""))
     return problems
+
+
+def _entries(section: Any, path: str) -> list[tuple[str, dict]]:
+    """A section given as name -> settings or as a list (config._named takes both): each entry with its path."""
+    if isinstance(section, dict):
+        return [(f"{path}.{k}", v) for k, v in section.items() if isinstance(v, dict)]
+    if isinstance(section, list):
+        return [(f"{path}[{i}]", v) for i, v in enumerate(section) if isinstance(v, dict)]
+    return []
 
 
 # Where a console-saved configuration may read values from the gateway's environment and disk. An admin chooses both a
@@ -84,7 +98,7 @@ _OWN_SECRETS: list[tuple[re.Pattern, frozenset[str], tuple[str, ...]]] = [
     # A static key's value is only compared with callers' keys, never sent or shown, so any variable may hold it.
     (re.compile(r"^auth\.static_keys\[\d+\]\.key(_env)?$"), frozenset(), ("",)),
 ]
-_PROVIDER_PLACES = re.compile(r"^backends\.[^.]+\.auth\.value(_env|_file)?$|^billing\.sources(\[\d+\]|\.[^.]+)\.auth\.value(_env|_file)?$")
+_PROVIDER_PLACES = re.compile(r"^backends(\[\d+\]|\.[^.]+)\.auth\.value(_env|_file)?$|^billing\.sources(\[\d+\]|\.[^.]+)\.auth\.value(_env|_file)?$")
 # Variables a saved configuration may reference as ${NAME} outside a secret field: the ones the shipped configs use.
 PLAIN_ENVS = frozenset({
     "AWS_PROFILE", "AWS_REGION", "AZURE_FOUNDRY_ENDPOINT", "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
@@ -102,7 +116,7 @@ PLAIN_ENVS_VAR = "MERITORDER_CONFIG_ENVS"  # more variables ${NAME} may name out
 SECRETS_DIR_VAR = "MERITORDER_SECRETS_DIR"  # where *_file fields may read from (default: the Helm chart's mount)
 DEFAULT_SECRETS_DIR = "/run/secrets/meritorder"
 _ENV_ANY = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
-_LITERAL_PLACES = re.compile(r"^backends\.[^.]+\.auth\.value$|^auth\.static_keys\[\d+\]\.key$|^auth\.oidc\.public_client_secret$"
+_LITERAL_PLACES = re.compile(r"^backends(\[\d+\]|\.[^.]+)\.auth\.value$|^auth\.static_keys\[\d+\]\.key$|^auth\.oidc\.public_client_secret$"
                              r"|^reporting\.clickhouse\.auth\.value$|^billing\.sources(\[\d+\]|\.[^.]+)\.auth\.value$"
                              r"|^mcp\.servers(\[\d+\]|\.[^.]+)\.auth\.value$")
 _NOT_SECRET_FILES = frozenset({"prices_file"})
@@ -152,6 +166,29 @@ def _allowed_hint(path: str) -> str:
     return f"it may read {', '.join(own) or 'nothing by default'}, or a variable the operator lists in {SECRET_ENVS_VAR}"
 
 
+def _secret_files(value: Any, path: str = "") -> list[tuple[str, str]]:
+    """Every secret file a document names, as (field path, file path)."""
+    if isinstance(value, dict):
+        return [f for k, v in value.items() for f in _secret_files(v, f"{path}.{k}" if path else str(k))]
+    if isinstance(value, list):
+        return [f for i, v in enumerate(value) for f in _secret_files(v, f"{path}[{i}]")]
+    field = path.rpartition(".")[2]
+    return [(path, value)] if isinstance(value, str) and value and field.endswith("_file") and field not in _NOT_SECRET_FILES else []
+
+
+def confine(raw: dict) -> list[str]:
+    """For a configuration that came from the console (being saved, or a stored version being applied): every secret
+    file it names, as the path reads once ${NAME} is expanded, is checked again here and from now on each time it's
+    read (config.read_secret_file). Saving refuses ${...} in these fields, so the expanded path is the one that was
+    checked; this is the second lock, and what covers versions stored before that rule. Returns what's wrong now."""
+    problems = []
+    for field, file in _secret_files(_interpolate(raw)):
+        confine_secret_file(file, lambda field=field, file=file: _secret_file_problem(field, file))
+        if problem := _secret_file_problem(field, file):
+            problems.append(problem)
+    return problems
+
+
 def _secret_refs(value: Any, path: str) -> list[str]:
     if isinstance(value, dict):
         return [p for k, v in value.items() for p in _secret_refs(v, f"{path}.{k}" if path else str(k))]
@@ -160,6 +197,10 @@ def _secret_refs(value: Any, path: str) -> list[str]:
     if not isinstance(value, str) or not value:
         return []
     field = path.rpartition(".")[2]
+    if "${" in value and (field.endswith("_env") or (field.endswith("_file") and field not in _NOT_SECRET_FILES)):
+        # ${NAME} is expanded after this check (config._interpolate), so the variable or file read wouldn't be the one
+        # checked here: a path could gain ".." parts, or point at another variable's value.
+        return [f"{path} holds ${{...}}; write the variable's name or the file's path out in full (a secret reference isn't expanded)"]
     if field.endswith("_env"):
         return [] if secret_env_allowed(path, value) else [f"{path} reads {value}, which this field may not read; " + _allowed_hint(path)]
     if field.endswith("_file") and field not in _NOT_SECRET_FILES:
@@ -203,7 +244,7 @@ def parse_and_validate(text: str | None, config_dir: str, prices: dict | None, d
         raise ConfigError("the configuration must be a YAML mapping")
     if "include" in raw:
         raise ConfigError("`include:` isn't supported in stored configurations; paste the included sections in")
-    problems = secret_problems(raw)
+    problems = secret_problems(raw) or confine(raw)
     if problems:
         raise ConfigError("; ".join(problems))
     try:
@@ -268,6 +309,8 @@ async def load_active(gw, publish: bool = False) -> bool:
     raw = row["body"] if row else gw.file_raw
     if raw is None:
         return False
+    if row:
+        _confine_stored(raw, row["id"])
     cfg = build_config(raw, gw.file_cfg.config_dir, prices_data=prices)
     await gw.apply_config(cfg, row["id"] if row else None)
     await gw.load_learned(router)
@@ -276,6 +319,13 @@ async def load_active(gw, publish: bool = False) -> bool:
     if publish:
         await gw.state.set_config_token(tok)
     return True
+
+
+def _confine_stored(raw: dict, version) -> None:
+    """A stored version being applied: its secret files are confined before anything reads them. One that names a file
+    outside the secrets directory still loads, without that secret (the backend reads as having no key)."""
+    for problem in confine(raw):
+        log.error("configuration version %s: %s; the file isn't read", version, problem)
 
 
 class ConfigFollower:
@@ -306,6 +356,8 @@ class ConfigFollower:
         raw = row["body"] if row else self.file_raw
         if raw is not None and (row is not None or prices is not None):
             try:
+                if row is not None:
+                    _confine_stored(raw, row["id"])
                 self.cfg = build_config(raw, self.file_cfg.config_dir, prices_data=prices, quiet=True)
                 log.info("using configuration version %s", row["id"] if row else "file (stored prices)")
             except Exception:

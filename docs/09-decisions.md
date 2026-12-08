@@ -2954,3 +2954,28 @@ detecting a broken feed by its size (a threshold to tune, and a single renamed c
 
 **Revisit if:** sources retire models often enough that held scores pile up: then show the hold's age on the Models
 page and let it be cleared there.
+
+## 103. SCIM and sign-in meet on the object ID; where they don't, an email match can only take access away
+
+**Why:** SCIM keys a person by `externalId` and sign-in by the token's `oid`. Entra's default provisioning mapping
+sends `mailNickname` as `externalId`, so someone provisioned before their first sign-in got two records, and
+deactivating them in Entra disabled the one no key belonged to. SCIM groups also matched the role mappings by display
+name, which a group's owner chooses: a directory user could name a group after the admins group's object ID and
+become an admin.
+
+**How:** the setup maps `objectId` to `externalId` (docs/06), and with an Entra issuer an `externalId` that isn't a
+GUID raises an alert. A SCIM group counts by its `externalId` only. For tenants where the mapping wasn't set, the two
+records are joined by the email address they share, in one direction: deactivating or deleting the SCIM record
+disables the others, revokes their keys and ends their sessions; a group change that lowers the role lowers it on the
+others. Nothing is ever enabled, raised or moved to a team by the match.
+
+**Not chosen:** refusing a non-GUID `externalId` (SCIM was never run against a real tenant, and a refusal would stop
+provisioning for a tenant whose ids differ for a reason we haven't seen; the alert says the same thing without that
+risk); keying SCIM by email instead (an address changes on marriage or rebranding, and Entra's sign-in tokens don't
+mark it verified); letting the match raise a role too (the address on a sign-in record comes from a token claim, and
+with a lax identity provider a person chooses it: they could take another person's groups); re-enabling the matched
+records when Entra sends the person as active again (the same: a disabled account carrying someone else's address
+would come back with them).
+
+**Revisit if:** a sync from a real Entra tenant shows another id in `externalId` by default, or tenants need the
+matched record re-enabled automatically: then a stored link made at sign-in, from a verified claim, is the way.

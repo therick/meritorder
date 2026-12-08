@@ -314,12 +314,14 @@ def build_oauth_router(gateway) -> APIRouter:
         if grant == "refresh_token":
             refresh = f.get("refresh_token") or ""
             access, new_refresh = ACCESS_PREFIX + secrets.token_urlsafe(32), REFRESH_PREFIX + secrets.token_urlsafe(32)
+            # The client is checked in the same statement that rotates: a call naming another client is refused without
+            # spending the refresh token (the agent it belongs to can still use it).
             row = await gateway.store.refresh_grant(hash_key(refresh), hash_key(access), hash_key(new_refresh),
-                                                    datetime.now(UTC) + timedelta(seconds=ACCESS_SECONDS)) if refresh else None
+                                                    datetime.now(UTC) + timedelta(seconds=ACCESS_SECONDS),
+                                                    client_id=f.get("client_id") or None) if refresh else None
             if not row:
-                return _oauth_error("invalid_grant", "this sign-in has ended; sign in again")
-            if f.get("client_id") and f["client_id"] != row["client_id"]:
-                return _oauth_error("invalid_grant", "the refresh token was issued to another client")
+                return _oauth_error("invalid_grant", "this sign-in has ended, or the refresh token was issued to another client; "
+                                                     "sign in again")
             gateway.authn.forget(f"oauth:{row['id']}")
             return tokens(access, new_refresh)
         return _oauth_error("unsupported_grant_type", "grant_type must be authorization_code or refresh_token")

@@ -132,6 +132,17 @@ async def test_sign_in_approve_and_use(client, durable):
     assert r.json()["error"] == "invalid_grant"
 
 
+async def test_a_refresh_naming_another_client_doesnt_spend_the_token(client, durable):
+    await sign_in(client)
+    cid, other = await register(client), await register(client, ["http://127.0.0.1:1455/callback"])
+    t = (await exchange(client, cid, (await approve(client, cid))["code"])).json()
+    r = await client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"], "client_id": other})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    assert (await initialize(client, t["access_token"])).status_code == 200  # the agent's tokens are as they were
+    r = await client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"], "client_id": cid})
+    assert r.status_code == 200 and r.json()["refresh_token"] != t["refresh_token"]
+
+
 async def test_refresh_replaces_both_tokens(client, durable):
     await sign_in(client)
     cid = await register(client)

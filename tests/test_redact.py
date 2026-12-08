@@ -188,3 +188,36 @@ def test_encoded_secrets_are_redacted_whole():
     assert blob not in out and "[REDACTED:encoded_secret:" in out and found == {"encoded_secret": 1}
     plain = b64.b64encode(b"just some configuration text here").decode()
     assert redact.redact_text(plain) == plain
+
+
+def test_text_documents_and_tool_call_inputs_are_redacted():
+    """A document sent as text is text, and inside a tool call's input a key called `url` or `data` is the model's own
+    argument, not the API's field: both are redacted. A document sent as base64, a file id or a URL is left alone."""
+    secret = "sk-ant-api03-" + "a1B2c3D4e5F6g7H8" * 5
+    opaque = [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK"}},
+              {"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}},
+              {"type": "document", "source": {"type": "file", "file_id": "file_1"}}]
+    body = {"messages": [
+        {"role": "user", "content": [
+            {"type": "text", "text": "see file"},
+            {"type": "document", "title": "env", "source": {"type": "text", "media_type": "text/plain", "data": f"ANTHROPIC_API_KEY={secret}"}},
+            {"type": "document", "source": {"type": "content", "content": [{"type": "text", "text": f"key {secret}"}]}},
+            *opaque]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "fetch", "input": {"url": f"postgres://app:{secret}@db.internal/x", "name": f"k {GH}",
+                                                                         "nested": [{"data": f"token {GH}", "type": "document"}]}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]},
+        {"role": "model", "parts": [{"functionCall": {"name": "fetch", "args": {"url": f"postgres://app:{secret}@db.internal/x"}}}]}]}
+    out, found, new = redact.redact_body(body)
+    assert secret not in str(out) and GH not in str(out)
+    user, call = out["messages"][0]["content"], out["messages"][1]["content"][0]
+    assert user[1]["source"]["data"].startswith("ANTHROPIC_API_KEY=[REDACTED:") and user[1]["source"]["media_type"] == "text/plain"
+    assert user[3:] == opaque and all(a is b for a, b in zip(user[3:], opaque))
+    assert call["input"]["url"].startswith("postgres://app:[REDACTED:") and call["input"]["url"].endswith("@db.internal/x")
+    assert (call["id"], call["name"], call["input"]["nested"][0]["type"]) == ("t1", "fetch", "document")
+    assert out["messages"][3]["parts"][0]["functionCall"]["name"] == "fetch"
+    assert found["anthropic"] >= 2 and found["github"] == 2
+    # A request with none of that comes back as the same object.
+    clean = {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}, *opaque]},
+                          {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "f", "input": {"url": "https://example.com"}}]}]}
+    assert redact.redact_body(clean)[0] is clean

@@ -661,11 +661,14 @@ class MemoryStore(MemoryBatches, MemoryStored):
                 return dict(g)
         return None
 
-    async def refresh_grant(self, refresh_hash: str, access_hash: str, new_refresh_hash: str, access_expires_at: datetime) -> dict | None:
-        """Replaces a live sign-in's tokens if ``refresh_hash`` is its current refresh token; the row as it is now."""
+    async def refresh_grant(self, refresh_hash: str, access_hash: str, new_refresh_hash: str, access_expires_at: datetime,
+                            client_id: str | None = None) -> dict | None:
+        """Replaces a live sign-in's tokens if ``refresh_hash`` is its current refresh token (and, when ``client_id`` is
+        given, it was issued to that client: a refused call must not spend the token); the row as it is now."""
         now = datetime.now(UTC)
         for g in self.__dict__.setdefault("grants", {}).values():
-            if g["refresh_hash"] == refresh_hash and g["revoked_at"] is None and g["expires_at"] > now:
+            if g["refresh_hash"] == refresh_hash and g["revoked_at"] is None and g["expires_at"] > now \
+                    and client_id in (None, g["client_id"]):
                 g.update(access_hash=access_hash, refresh_hash=new_refresh_hash, access_expires_at=min(access_expires_at, g["expires_at"]),
                          last_used_at=now)
                 return dict(g)
@@ -2065,12 +2068,13 @@ class PostgresStore(PostgresBatches, PostgresStored):
                                    WHERE id=$1 AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')""", row["id"])
         return dict(row) if row else None
 
-    async def refresh_grant(self, refresh_hash, access_hash, new_refresh_hash, access_expires_at) -> dict | None:
+    async def refresh_grant(self, refresh_hash, access_hash, new_refresh_hash, access_expires_at, client_id=None) -> dict | None:
         async with self.pool.acquire() as c:
             row = await c.fetchrow("""UPDATE oauth_grants SET access_hash=$2, refresh_hash=$3, access_expires_at=least($4, expires_at),
                                                              last_used_at=now()
-                                      WHERE refresh_hash=$1 AND revoked_at IS NULL AND expires_at > now() RETURNING *""",
-                                   refresh_hash, access_hash, new_refresh_hash, access_expires_at)
+                                      WHERE refresh_hash=$1 AND revoked_at IS NULL AND expires_at > now()
+                                        AND ($5::text IS NULL OR client_id=$5) RETURNING *""",
+                                   refresh_hash, access_hash, new_refresh_hash, access_expires_at, client_id)
         return dict(row) if row else None
 
     async def list_grants(self, user_id: str) -> list[dict]:

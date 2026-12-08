@@ -338,18 +338,24 @@ def build_router(gateway) -> APIRouter:
 
     # ------------------------------------------------------------------ two-factor (decision 73)
 
-    async def own_credential(request: Request) -> tuple[Principal, dict]:
+    async def own_credential(request: Request, signed_in: bool = False) -> tuple[Principal, dict]:
+        """The caller and their password record. ``signed_in``: only from a console session opened with a password or
+        SSO, not an API key or a session opened with one (as approving an agent, oauth.py): whoever holds one of a
+        person's keys must not be able to put their own authenticator on the account and lock the person out."""
         require_local()
         p = await principal(request)
         cred = await gateway.store.get_credential(p.user_id)
         if cred is None:
             raise HTTPException(400, "two-factor is for accounts with a password here; SSO accounts use your identity provider's")
+        if signed_in and p.session not in ("password", "sso"):
+            raise HTTPException(403, "sign in to the console with your email address and password to set up two-factor "
+                                     "(an API key, or a console opened with one, can't)")
         return p, cred
 
     @router.post("/auth/two-factor/setup")
     async def two_factor_setup(request: Request):
         same_origin(request)
-        p, cred = await own_credential(request)
+        p, cred = await own_credential(request, signed_in=True)
         if cred.get("totp_enabled_at"):
             raise HTTPException(409, "two-factor is already on; turn it off first to set up another device")
         secret = twofactor.new_secret()
@@ -360,7 +366,7 @@ def build_router(gateway) -> APIRouter:
     @router.post("/auth/two-factor/enable")
     async def two_factor_enable(request: Request, body: TwoFactorCode):
         same_origin(request)
-        p, cred = await own_credential(request)
+        p, cred = await own_credential(request, signed_in=True)
         if cred.get("totp_enabled_at") or not cred.get("totp_secret"):
             raise HTTPException(409, "start with setup" if not cred.get("totp_secret") else "two-factor is already on")
         secret = twofactor.unseal(cred["totp_secret"], p.user_id, gateway.store.kind == "memory")

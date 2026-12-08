@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .config import GOOGLE_ISSUERS, Config, OIDCConfig
+from .config import GOOGLE_ISSUERS, Config, OIDCConfig, local_or_https
 from .store import hash_key
 
 log = logging.getLogger("meritorder.auth")
@@ -103,11 +103,19 @@ def bearer_token(headers: dict[str, str]) -> str | None:
     return headers.get("x-api-key") or None
 
 
+JWKS_REFETCH_SECONDS = 30.0  # the provider's signing keys are fetched at most this often, whatever tokens arrive
+JWKS_MAX_AGE_SECONDS = 3600.0  # and again once they're this old, so a key the provider withdrew stops being accepted
+
+
 class OIDCVerifier:
     def __init__(self, cfg: OIDCConfig):
         self.cfg = cfg
         self._discovery: dict | None = None
         self._jwks = None
+        self._keys: dict = {}  # kid -> signing key, as last fetched
+        self._keys_at: float | None = None  # when they were last fetched, or tried (time.monotonic)
+        self._keys_ok_at: float | None = None  # when a fetch last worked
+        self._keys_lock = asyncio.Lock()
 
     async def discovery(self) -> dict:
         if self._discovery is None:
@@ -125,11 +133,13 @@ class OIDCVerifier:
 
         disc = await self.discovery()
         if self._jwks is None:
+            if not local_or_https(disc["jwks_uri"]):
+                raise AuthError(503, "the identity provider's signing keys aren't served over https; sign-in is refused")
             self._jwks = jwt.PyJWKClient(disc["jwks_uri"], cache_keys=True)
         issuer = disc.get("issuer", self.cfg.issuer)
         google = issuer.rstrip("/") in GOOGLE_ISSUERS  # what the tokens are, however the configured issuer is spelled
         try:
-            key = await asyncio.to_thread(self._jwks.get_signing_key_from_jwt, token)
+            key = await self._signing_key(token)
             claims = jwt.decode(
                 token,
                 key.key,
@@ -142,6 +152,38 @@ class OIDCVerifier:
             raise AuthError(401, f"invalid identity token: {e}")
         self._check_account(claims, google)
         return claims
+
+    async def _signing_key(self, token: str):
+        """The provider's key this token says it's signed with. The keys are fetched when a token names one that isn't
+        known, but at most every JWKS_REFETCH_SECONDS: anyone can send a token with a made-up key id before signing in,
+        and each must not become a call to the identity provider. Between fetches such a token is refused from memory."""
+        import jwt
+
+        kid = jwt.get_unverified_header(token).get("kid")
+
+        def due() -> bool:
+            now = time.monotonic()
+            if self._keys_at is not None and now - self._keys_at < JWKS_REFETCH_SECONDS:
+                return False
+            return kid not in self._keys or self._keys_ok_at is None or now - self._keys_ok_at >= JWKS_MAX_AGE_SECONDS
+
+        if due():
+            async with self._keys_lock:
+                if due():  # nobody fetched while this one waited
+                    self._keys_at = time.monotonic()
+                    try:
+                        keys = await asyncio.to_thread(self._jwks.get_signing_keys, True)
+                    except jwt.PyJWTError:
+                        if kid not in self._keys:
+                            raise
+                        keys = None  # the provider can't be reached: the keys already known stand
+                    if keys is not None:
+                        self._keys = {k.key_id: k for k in keys}
+                        self._keys_ok_at = self._keys_at
+        key = self._keys.get(kid)
+        if key is None:
+            raise jwt.InvalidKeyError("it isn't signed with one of the identity provider's keys")
+        return key
 
     def _check_account(self, claims: dict, google: bool = False) -> None:
         """A genuine token can still be for someone who mustn't get in: an address the provider says isn't verified, or
@@ -378,6 +420,8 @@ class Authenticator:
             # A session opened with a password a team lead's link set acts at most as that password's cap (decision 69).
             role = lower_role(user["role"], row["max_role"]) if row.get("max_role") else user["role"]
             principal = Principal(user_id=user["id"], team=user["team"], role=role, budget_usd_month=user.get("budget_usd_month"))
+            if row["method"] == "sso":
+                await self._seen(user["id"])  # using the console counts as using the gateway: a group removal lands here too
         principal = replace(principal, session=row["method"])  # a copy: the key's own cache entry stays a key's
         self._sessions[h] = (principal, min(time.time() + 60, row["expires_at"].timestamp()))
         return principal
@@ -399,14 +443,19 @@ class Authenticator:
             return p
         if user.get("disabled_at"):
             raise AuthError(401, "this account is disabled; contact your Merit Order admin")
-        if self.groups:
-            try:
-                await self.groups.seen(p.user_id)  # their Google groups are read again at the next round
-            except Exception as e:  # noqa: BLE001 (a state hiccup mustn't refuse the request)
-                log.warning("couldn't note %s as active for the Google groups refresh: %s", p.user_id, e)
+        await self._seen(p.user_id)
         role = user["role"] if key_role is None else lower_role(user["role"], key_role)
         return Principal(user_id=p.user_id, team=user["team"], role=role, key_id=p.key_id, tags=p.tags,
                          budget_usd_month=user.get("budget_usd_month"))
+
+    async def _seen(self, user_id: str) -> None:
+        """With Google Groups: this person is using the gateway (a key, a token, or the console signed in with SSO), so
+        their groups are read again at the next round."""
+        if self.groups:
+            try:
+                await self.groups.seen(user_id)
+            except Exception as e:  # noqa: BLE001 (a state hiccup mustn't refuse the request)
+                log.warning("couldn't note %s as active for the Google groups refresh: %s", user_id, e)
 
     async def _static_with_limit(self, p: Principal) -> Principal:
         """A static key's team, role and limit come from the config file until the person has a record (People page,
@@ -455,6 +504,11 @@ class Authenticator:
         if self.groups and address:  # Google's tokens carry no groups: ask Google (or, if it can't answer, the cache)
             groups = await self.groups.at_sign_in(user_id_of(claims), address)
         principal, email, name = self.oidc.principal(claims, groups)
+        if self.static_identities(principal.user_id):
+            # The record would become the static key's too (_static_with_limit): the key would act as this person's role
+            # and share their spend. Keys and invites refuse the same clash (admin.py, accounts.py).
+            raise AuthError(403, f"your identity provider's id for you ({principal.user_id}) is the name of one of this gateway's "
+                                 "static keys; ask your Merit Order admin to rename the key's user in the config file")
         current = await self.store.get_user(principal.user_id)
         if current and current.get("disabled_at"):  # refuse before a key or session exists, not on its first use
             raise AuthError(403, "this account is disabled; contact your Merit Order admin")
