@@ -298,7 +298,7 @@ async def test_a_job_the_gateway_never_finished_submitting_fails_after_a_while(s
     gw, fake, c = setup()
     r = await c.post("/v1/messages/batches", headers=auth(), json={"requests": lines(("a", "big", "hi"))})
     job = (await gw.store.batch_jobs(r.json()["id"]))[0]
-    gw.store._jobs[job["id"]].update(status="submitting")
+    gw.store._jobs[job["id"]].update(status="submitting", provider_id=None)  # the provider never confirmed it
     await poll(gw)
     assert gw.store._jobs[job["id"]]["status"] == "submitting"  # might still be on its way
     gw.store._jobs[job["id"]]["created_at"] -= timedelta(hours=1)

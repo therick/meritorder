@@ -242,6 +242,30 @@ class MemoryBatches:
             j["lease_owner"] = j["lease_until"] = None
         return copy.deepcopy(j)
 
+    async def renew_batch_job(self, job_id: str, owner: str, lease_seconds: float = 900) -> bool:
+        """Extend ``owner``'s lease on the job. False when another worker holds it now: this one must stop working on it."""
+        j = self._jobs.get(job_id)
+        if j is None or j.get("lease_owner") not in (owner, None):
+            return False
+        j["lease_owner"], j["lease_until"] = owner, datetime.now(UTC) + timedelta(seconds=lease_seconds)
+        return True
+
+    async def hand_on_batch_lines(self, batch_id: str, from_job: str, owner: str, new_job: dict, updates: list[dict]) -> list[int] | None:
+        """Move unsettled lines from ``from_job`` to ``new_job``, made in the same write, while ``owner`` holds the lease on
+        ``from_job``: a second worker that takes ``from_job`` afterwards finds nothing left on it to hand on. Returns the
+        lines moved (no job is made for none), or None when another worker holds the lease."""
+        j = self._jobs.get(from_job)
+        if j is None or j.get("lease_owner") not in (owner, None):
+            return None
+        lines = self._lines.get(batch_id, {})
+        moved = [u for u in updates if u["idx"] in lines and lines[u["idx"]]["job_id"] == from_job and not lines[u["idx"]]["settled"]]
+        if not moved:
+            return []
+        for u in moved:
+            lines[u["idx"]].update({k: v for k, v in u.items() if k in LINE_FIELDS and k not in ("batch_id", "idx")}, job_id=new_job["id"])
+        await self.add_batch_jobs([{**new_job, "request_count": len(moved), "estimated_cost": sum(u.get("estimated_cost") or 0 for u in moved)}])
+        return [u["idx"] for u in moved]
+
     async def claim_batch_jobs(self, owner: str, limit: int = 20, lease_seconds: float = 900) -> list[dict]:
         now = datetime.now(UTC)
         due = sorted((j for j in self._jobs.values() if j["status"] in OPEN_JOBS and j["next_poll_at"] <= now
@@ -449,6 +473,34 @@ class PostgresBatches:
         async with self.pool.acquire() as c:
             row = await c.fetchrow(sql, job_id, owner, *fields.values())
         return dict(row) if row else None
+
+    async def renew_batch_job(self, job_id: str, owner: str, lease_seconds: float = 900) -> bool:
+        sql = ("UPDATE batch_jobs SET lease_owner=$2, lease_until=now() + make_interval(secs => $3) "
+               "WHERE id=$1 AND (lease_owner IS NULL OR lease_owner=$2) RETURNING id")
+        async with self.pool.acquire() as c:
+            return await c.fetchrow(sql, job_id, owner, float(lease_seconds)) is not None
+
+    async def hand_on_batch_lines(self, batch_id: str, from_job: str, owner: str, new_job: dict, updates: list[dict]) -> list[int] | None:
+        cols = ("model", "upstream_model", "backend", "route_reason")
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                held = await c.fetchrow("SELECT lease_owner FROM batch_jobs WHERE id=$1 FOR UPDATE", from_job)
+                if held is None or held["lease_owner"] not in (owner, None):
+                    return None
+                rows = await c.fetch(
+                    "UPDATE batch_lines l SET job_id=$3, model=u.model, upstream_model=u.upstream_model, backend=u.backend, "
+                    "route_reason=u.route_reason, estimated_cost=u.estimated_cost "
+                    "FROM unnest($4::int[], $5::text[], $6::text[], $7::text[], $8::text[], $9::float8[]) "
+                    "AS u(idx, model, upstream_model, backend, route_reason, estimated_cost) "
+                    "WHERE l.batch_id=$1 AND l.idx=u.idx AND l.job_id=$2 AND NOT l.settled RETURNING l.idx, l.estimated_cost",
+                    batch_id, from_job, new_job["id"], [u["idx"] for u in updates], *[[u.get(k) for u in updates] for k in cols],
+                    [float(u.get("estimated_cost") or 0) for u in updates])
+                if not rows:
+                    return []
+                job = _complete({**new_job, "request_count": len(rows), "estimated_cost": sum(float(r["estimated_cost"] or 0) for r in rows)},
+                                JOB_FIELDS)
+                await c.execute(self._insert("batch_jobs", JOB_FIELDS), *[job[f] for f in JOB_FIELDS])
+        return sorted(r["idx"] for r in rows)
 
     async def claim_batch_jobs(self, owner: str, limit: int = 20, lease_seconds: float = 900) -> list[dict]:
         sql = """UPDATE batch_jobs SET lease_owner=$1, lease_until=now() + make_interval(secs => $3) WHERE id IN (

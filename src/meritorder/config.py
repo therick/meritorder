@@ -76,6 +76,16 @@ class Price(BaseModel):
     # Server-side tools billed per call, on top of tokens: Anthropic web search is $10 per 1,000.
     # (Web fetch adds only tokens. Code-execution container time isn't modeled.)
     web_search_per_1k: float = 10.0
+    # OpenAI's hosted tools on a backend that speaks the Responses API (web_search, file_search, code_interpreter,
+    # image_generation, computer_use...): dollars per 1,000 calls, by tool, on top of tokens. A hosted tool with no price
+    # here isn't sent to the route (formats/responses_tools.py). A price that sets only this keeps the listed price for
+    # the rest.
+    hosted_tool_per_1k: dict[str, Annotated[float, Field(ge=0)]] = {}
+    # Request options that raise every token price, as what they multiply it by: {option: {value: factor}}, e.g.
+    # {"inference_geo": {"us": 1.1}, "speed": {"fast": 2}} for Claude's US-only inference and fast mode. A request with
+    # such an option goes only to a route that says what it costs (proxy.price_factor). A price that sets only this keeps
+    # the listed price for the rest.
+    option_multipliers: dict[str, dict[str, Annotated[float, Field(gt=0)]]] = {}
     tiers: list[PriceTier] = []  # long-prompt prices, which replace the ones above when they apply
     # Where the price came from: "openrouter" or "litellm" (live lists, refreshed by the worker), or "config"
     # (written into the configuration: an override such as a negotiated discount, or a price no list has).
@@ -142,12 +152,28 @@ class Price(BaseModel):
 
         return Price(input=b.input if b else self.input * ratio_in, output=b.output if b else self.output * ratio_out,
                      cache_read=read, cache_write=write, cache_write_1h=write_1h, web_search_per_1k=self.web_search_per_1k, tiers=tiers,
+                     hosted_tool_per_1k=dict(self.hosted_tool_per_1k), option_multipliers=dict(self.option_multipliers),
                      caches=self.caches,
                      per_page=per_page(b.per_page if b else None, self.per_page),
                      per_annotated_page=per_page(b.per_annotated_page if b else None, self.per_annotated_page),
                      per_page_addons={k: v * (1 - discount) for k, v in self.per_page_addons.items()},
                      **{f: v * (1 - discount) for f, v in self.media().items()},
                      source=f"{self.source or 'config'} batch" + ("" if b else f" ({discount:.0%} off)"))
+
+    def times(self, factor: float) -> "Price":
+        """Every token price multiplied by ``factor`` (a request option that raises them all: option_multipliers). What's
+        charged per call or per page stays."""
+        if factor == 1:
+            return self
+
+        def x(v: float | None) -> float | None:
+            return None if v is None else v * factor
+
+        fields = ("input", "output", "cache_read", "cache_write", "cache_write_1h")
+        tiers = [t.model_copy(update={f: x(getattr(t, f)) for f in fields}) for t in self.tiers]
+        batch = None if self.batch is None else self.batch.model_copy(update={
+            f: x(getattr(self.batch, f)) for f in ("input", "output", "cache_read", "cache_write") if hasattr(self.batch, f)})
+        return self.model_copy(update={**{f: x(getattr(self, f)) for f in fields}, "tiers": tiers, "batch": batch})
 
     def at(self, prompt_tokens: int) -> "Price":
         """The price for a request with this many prompt tokens (cached ones included), long-context tiers applied."""
@@ -166,6 +192,8 @@ class Price(BaseModel):
                                            None if self.cache_write_1h is None else self.cache_write_1h * tier.input / self.input if self.input else None)})
 
 
+# What a route may price on top of the live list's price for its model (build_config).
+EXTRA_PRICE_FIELDS = {"per_page_addons", "hosted_tool_per_1k", "option_multipliers"}
 MEDIA_PRICE_FIELDS = ("per_second", "per_character", "per_image", "per_query", "image_input", "image_output", "audio_input", "audio_output")
 
 _REQUEST_LOGGING_FLAGS = ("--enable-log-requests", "--enable-log-outputs")
@@ -2434,10 +2462,12 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
         if m.tools is None and m.kind == "chat" and isinstance((catalog.get("tools") or {}).get(m.name), bool):
             m.tools = catalog["tools"][m.name]
         for r in m.routes:
-            if r.price is not None and r.price.model_fields_set == {"per_page_addons"}:
-                # Only the add-ons' prices are written: the page's own price stays the live list's.
+            if r.price is not None and r.price.model_fields_set and r.price.model_fields_set <= EXTRA_PRICE_FIELDS:
+                # Only the prices of extras are written (OCR add-ons, hosted tools, options that multiply the price): the
+                # model's own price stays the live list's.
                 listed = prices.get(f"{r.backend}:{r.model}")
-                r.price = listed.model_copy(update={"per_page_addons": r.price.per_page_addons}) if listed is not None else None
+                extras = {f: getattr(r.price, f) for f in r.price.model_fields_set}
+                r.price = listed.model_copy(update=extras) if listed is not None else None
             if r.price is None:
                 r.price = prices.get(f"{r.backend}:{r.model}")
                 if r.price is None:

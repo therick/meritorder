@@ -2,7 +2,9 @@
 batch work that went to self-hosted GPUs (gpu.py).
 
 Jobs are claimed from Postgres with a lease (``FOR UPDATE SKIP LOCKED``), as eval runs are, so several workers share them
-and a worker that dies mid-job hands it on when its lease runs out. A job is asked again after ``batches.poll_seconds``,
+and a worker that dies mid-job hands it on when its lease runs out. A worker renews the lease on every job it has claimed
+while it works through them (``BatchPoller.hold``), so a job that takes long (a GPU slice, a hand-off's upload) stays its
+own, and it stops working on a job another worker has taken. A job is asked again after ``batches.poll_seconds``,
 the wait doubling while nothing changes (and after errors) up to ``max_poll_seconds``. A GPU job is worked on a slice at a
 time instead, and asked again within seconds while it has requests waiting and the deployment has room.
 
@@ -38,12 +40,14 @@ from datetime import UTC, datetime, timedelta
 from .. import alerts
 from ..backends import BackendError, build_backends
 from ..config import BATCH_DISCOUNT, Config, Price
-from ..formats.translate import usage_from_anthropic, usage_from_openai
+from ..formats.translate import usage_from_anthropic, usage_from_chat
 from ..metrics import Metrics, cost_kind
+from ..judged import reply_text
 from ..pricing import Costs, Usage, attribute
+from ..tokens import text_tokens
 from .content import Content, ContentCache
 from .gpu import GpuBatches, GpuRunner
-from .providers import BatchAPI, Outcome, batch_api_for
+from .providers import BatchAPI, LostLease, Outcome, batch_api_for
 from .service import OUTCOME_STATUS, month_key, spend_keys
 
 log = logging.getLogger("meritorder.batches")
@@ -53,6 +57,10 @@ LEASE_SECONDS = 900
 # A job still "submitting" this long after its submission started: the gateway stopped part way (it gives a provider
 # service.SUBMIT_LIMIT to take a job, and restarts the job's clock as it goes).
 STUCK = timedelta(minutes=30)
+# An ended job whose results can't be read: a provider that no longer has them (404, 410) is asked this often, and one
+# that fails any other way for this long after the job ended. Then its requests fail and the batch can end.
+GONE_TRIES = 5
+RESULTS_WAIT = timedelta(hours=24)
 
 
 def handed_on(job: dict) -> bool:
@@ -74,7 +82,28 @@ def usage_of(fmt: str, kind: str, body: dict) -> Usage:
     u = body.get("usage") or {}
     if kind == "embeddings":
         return Usage(input_tokens=int(u.get("prompt_tokens") or u.get("total_tokens") or 0))
-    return usage_from_anthropic(u) if fmt == "anthropic" else usage_from_openai(u)
+    return usage_from_anthropic(u) if fmt == "anthropic" else usage_from_chat(u)
+
+
+def line_prices(prices: dict, line: dict) -> tuple[Price, Price]:
+    """The standard and batch prices a line's job was submitted at."""
+    p = prices.get(f"{line['model']}|{line['upstream_model']}") or {}
+    standard = Price.model_validate(p.get("standard") or {})
+    return standard, Price.model_validate(p["batch"]) if p.get("batch") else standard.for_batch(BATCH_DISCOUNT)
+
+
+def estimated_line_usage(job: dict, line: dict, fmt: str, body: dict, usage: Usage) -> Usage:
+    """A succeeded request whose result reports no usage (a provider that leaves it out) is billed all the same, so it
+    isn't recorded as free. The reply's text is counted as its output. The request itself isn't kept, so the prompt is
+    taken from what was reserved for the line when the batch was made: the tokens that bring the row to that estimate
+    at the job's batch price, and no fewer than one. The row is tagged ``usage: estimated``."""
+    _, batch = line_prices(job.get("prices") or {}, line)
+    out = usage.output_tokens
+    if not out and line["kind"] != "embeddings":
+        out = round(text_tokens(reply_text(body, fmt)))
+    rest = (line.get("estimated_cost") or 0.0) - out * batch.output / 1e6
+    prompt = max(1, round(rest * 1e6 / batch.input)) if batch.input > 0 and rest > 0 else 1
+    return replace(usage, input_tokens=prompt, output_tokens=out)
 
 
 def line_costs(cfg: Config, b: dict, line: dict, prices: dict, usage: Usage, self_cost: float | None = None) -> Costs:
@@ -83,9 +112,7 @@ def line_costs(cfg: Config, b: dict, line: dict, prices: dict, usage: Usage, sel
     API would have charged, so the batch discount stays its own cause and the rest is self-hosting's."""
     from ..proxy import api_price
 
-    p = prices.get(f"{line['model']}|{line['upstream_model']}") or {}
-    standard = Price.model_validate(p.get("standard") or {})
-    batch = Price.model_validate(p["batch"]) if p.get("batch") else standard.for_batch(BATCH_DISCOUNT)
+    standard, batch = line_prices(prices, line)
     base = cfg.model(cfg.team(b["team"]).baseline_model or cfg.baseline_model)
     # Embeddings and eval traffic would have run on the same model without Merit Order: no routing savings (or losses).
     baseline = api_price(cfg, base) if base and base.routes and line["kind"] != "embeddings" and "eval" not in (b.get("tags") or {}) else None
@@ -96,13 +123,16 @@ def ledger_row(cfg: Config, b: dict, job: dict, line: dict, o: Outcome, ts: date
                self_cost: Callable[[Usage], float] | None = None) -> dict:
     fmt = (job.get("provider") or {}).get("format") or "openai"
     usage = usage_of(fmt, line["kind"], o.body or {}) if o.status == "succeeded" else Usage()
+    estimated = o.status == "succeeded" and not usage.prompt_tokens
+    if estimated:
+        usage = estimated_line_usage(job, line, fmt, o.body or {}, usage)
     gpu = self_cost(usage) if self_cost is not None and usage.total_tokens else None
     costs = line_costs(cfg, b, line, job.get("prices") or {}, usage, gpu) if usage.total_tokens else Costs(0, 0, 0, 0, 0, 0, 0)
     bc = cfg.backend(job["backend"])
     error = None if o.status == "succeeded" else (o.message or {"canceled": "cancelled before it ran", "expired": "the provider didn't run it in time"}
                                                    .get(o.status, "failed"))
     return {"id": uuid.uuid4(), "ts": ts, "user_id": b["user_id"], "team": b["team"], "key_id": b.get("key_id"), "session_id": None,
-            "tags": b.get("tags") or {}, "client_format": "embeddings" if line["kind"] == "embeddings" else b["client_format"],
+            "tags": {**(b.get("tags") or {}), **({"usage": "estimated"} if estimated else {})}, "client_format": "embeddings" if line["kind"] == "embeddings" else b["client_format"],
             "requested_model": line.get("requested_model"), "floor": line.get("floor"), "route_reason": line.get("route_reason"),
             "served_model": line.get("model"), "upstream_model": line.get("upstream_model"), "backend": job["backend"],
             "backend_kind": bc.kind if bc else "api", "status": OUTCOME_STATUS.get(o.status, o.code or 500), "error": (error or "")[:500] or None,
@@ -125,10 +155,36 @@ class BatchPoller:
         self.purged_at = 0.0
         self.contents = ContentCache()
         self.content: Content | None = None
+        self.held: set[str] = set()  # jobs this worker has claimed and not finished with: their leases are renewed
+        self.lost: set[str] = set()  # ... and those another worker took meanwhile
 
     @property
     def settings(self):
         return self.ctx.cfg.batches
+
+    async def renew(self, job_id: str) -> bool:
+        """Extend this worker's lease on a job. False when another worker has it."""
+        if job_id in self.lost:
+            return False
+        if not await self.ctx.store.renew_batch_job(job_id, self.owner, LEASE_SECONDS):
+            self.lost.add(job_id)
+            return False
+        return True
+
+    async def owned(self, job: dict) -> None:
+        """Raise LostLease unless this worker still holds the job (asked before anything another worker must not repeat)."""
+        if not await self.renew(job["id"]):
+            raise LostLease(job["id"])
+
+    async def hold(self, every: float = LEASE_SECONDS / 3) -> None:
+        """Renew the leases of the jobs being worked on, until cancelled."""
+        while True:
+            await asyncio.sleep(every)
+            for job_id in list(self.held):
+                try:
+                    await self.renew(job_id)
+                except Exception:  # noqa: BLE001 (the database for a moment: the next round renews it)
+                    log.warning("couldn't renew the lease on batch job %s", job_id, exc_info=True)
 
     def api(self, backend: str) -> BatchAPI | None:
         b = self.ctx.backends.get(backend)
@@ -153,13 +209,25 @@ class BatchPoller:
         store = self.ctx.store
         self.content = await self.contents.get(self.ctx.cfg, store)
         jobs = await store.claim_batch_jobs(self.owner, limit, LEASE_SECONDS)
-        for job in jobs:
-            try:
-                await self.process(job)
-            except Exception:  # noqa: BLE001 (one bad job must not stop the others; it's tried again later)
-                log.exception("batch job %s failed to process", job["id"])
-                await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + 1,
-                                             next_poll_at=self._later(job["failures"] + 1))
+        self.held, self.lost = {j["id"] for j in jobs}, set()
+        beat = asyncio.create_task(self.hold()) if jobs else None
+        try:
+            for job in jobs:
+                try:
+                    # The jobs before it in this pass may have taken a while: it's worked on only while it's still this worker's.
+                    await self.owned(job)
+                    await self.process(job)
+                except LostLease:
+                    log.warning("batch job %s was taken by another worker while this one had it: left to that one", job["id"])
+                except Exception:  # noqa: BLE001 (one bad job must not stop the others; it's tried again later)
+                    log.exception("batch job %s failed to process", job["id"])
+                    await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + 1,
+                                                 next_poll_at=self._later(job["failures"] + 1))
+                finally:
+                    self.held.discard(job["id"])
+        finally:
+            if beat is not None:
+                beat.cancel()
         if datetime.now(UTC).timestamp() - self.purged_at > 3600:
             self.purged_at = datetime.now(UTC).timestamp()
             await self.purge()
@@ -176,6 +244,14 @@ class BatchPoller:
         if job["status"] == "submitting":
             if datetime.now(UTC) - job["created_at"] < STUCK:
                 await store.update_batch_job(job["id"], self.owner, release=True, next_poll_at=self._later(0))
+                return
+            if job.get("provider_id") and self.api(job["backend"]) is not None:
+                # The provider made the job and its id was recorded (providers.BatchAPI.made) before the gateway or worker
+                # stopped: it's running and will be billed, so it's followed like any other job rather than left untracked.
+                log.warning("batch job %s on %s was left half submitted, but the provider has it (%s): following it",
+                            job["id"], job["backend"], job["provider_id"])
+                await store.update_batch_job(job["id"], self.owner, release=True, status="running",
+                                             next_poll_at=datetime.now(UTC) + timedelta(seconds=self.settings.poll_seconds))
                 return
             # The gateway stopped before it heard back from the provider: whatever the provider made isn't tracked. The job
             # is stored as failed once its requests are settled (settle).
@@ -199,6 +275,21 @@ class BatchPoller:
                                     team=b.get("team"))
             await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + 1,
                                          next_poll_at=self._later(job["failures"] + 1))
+            return
+        if job["status"] == "running" and handed_on(job) and not job["polls"] and not await store.batch_lines(b["id"], job["id"]):
+            # A handed-on job with no requests of its own (made by a version that moved them after the provider took the job,
+            # and another worker handed them on as well): whatever it runs would be billed and in no ledger row. Stop it.
+            try:
+                await api.cancel(job)
+            except BackendError as e:
+                log.warning("couldn't cancel batch job %s, which has no requests: %s", job["id"], e.message)
+            log.warning("batch job %s on %s holds no requests of batch %s: cancelled at the provider", job["id"], job["backend"], b["id"])
+            await alerts.notify(f"Batch job {job['id']} on {job['backend']} (batch {b['id']}) was running requests that another job "
+                                f"also has. It was cancelled; what {job['backend']} ran of it before that is billed and is not in "
+                                "the ledger.", state=self.ctx.state, title="Batch job submitted twice", page="reports", team=b.get("team"))
+            await store.update_batch_job(job["id"], self.owner, release=True, status="failed", ended_at=datetime.now(UTC), cancel_sent=True,
+                                         error="it held no requests (they were handed on twice), so it was cancelled")
+            await self.finish(b["id"])
             return
         if job["status"] == "running":
             late = past_deadline(b, job)
@@ -248,8 +339,39 @@ class BatchPoller:
                     return
                 job = {**job, **(failed or {})}
         if job["status"] in ("ended", "failed"):
-            await self.settle(b, job, api if job["status"] == "ended" else None)
+            try:
+                await self.settle(b, job, api if job["status"] == "ended" else None)
+            except BackendError as e:
+                if job["status"] != "ended":
+                    raise
+                await self.unread(b, job, e)
             await self.finish(b["id"])
+
+    async def unread(self, b: dict, job: dict, e: BackendError) -> None:
+        """An ended job whose results couldn't be read. It's tried again; but a provider that no longer has them (the file
+        expired or was deleted) never will, and the batch would stay "finalizing" with its reservation held against budgets
+        for good. So after GONE_TRIES (gone) or RESULTS_WAIT after the job ended (any other error), the requests that have
+        no result fail, the reservation goes back and someone is told: the provider billed what it ran."""
+        store = self.ctx.store
+        tries = job["failures"] + 1
+        ended_at = job.get("ended_at") or datetime.now(UTC)
+        gone = e.status in (404, 410)
+        if tries >= GONE_TRIES and (gone or datetime.now(UTC) - ended_at >= RESULTS_WAIT):
+            why = f"the job's results couldn't be read from {job['backend']} after {tries} tries: {e.message}"[:500]
+            log.warning("batch job %s: %s; its remaining requests fail", job["id"], why)
+            left = sum(1 for ln in await store.batch_lines(b["id"], job["id"]) if not ln["settled"])
+            await self.settle(b, {**job, "status": "failed", "error": why}, None)
+            await alerts.notify(f"Batch job {job['id']} on {job['backend']} (batch {b['id']}) ended, but its results can't be read "
+                                f"({e.message}). {left} requests were failed at no cost and the batch's reservation was released; "
+                                f"{job['backend']} still bills what it ran, and that is not in the ledger.", state=self.ctx.state,
+                                title="Batch results lost", page="reports", team=b.get("team"))
+            return
+        if tries >= GONE_TRIES and await alerts._once(self.ctx.state, f"alert:batch-results:{job['id']}", 6 * 3600):
+            await alerts.notify(f"Batch job {job['id']} on {job['backend']} ended, but its results can't be read ({e.message}); the "
+                                "worker keeps trying for a day.", state=self.ctx.state, title="Batch results can't be read",
+                                page="reports", team=b.get("team"))
+        log.warning("batch job %s on %s: its results couldn't be read (try %d): %s", job["id"], job["backend"], tries, e.message)
+        await store.update_batch_job(job["id"], self.owner, release=True, failures=tries, next_poll_at=self._later(tries, e.retry_after))
 
     async def progress(self, batch_id: str) -> None:
         """The batch's counts while it runs: what its jobs' providers report (for GPU jobs, how their requests ended), plus
@@ -260,7 +382,7 @@ class BatchPoller:
         lines = await store.batch_lines(batch_id)
         keys = ("processing", "succeeded", "errored", "canceled", "expired")
         counts = {k: sum(int((j.get("counts") or {}).get(k) or 0) for j in jobs if j["status"] != "failed" and j["api"] != "gpu") for k in keys}
-        gpu = {j["id"] for j in jobs if j["api"] == "gpu"}
+        gpu = {j["id"] for j in jobs if j["api"] == "gpu" or j["status"] == "failed"}  # counted by their lines, not a provider
         for ln in lines:
             if ln["status"] == "refused":
                 counts["errored"] += 1

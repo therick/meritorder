@@ -38,7 +38,7 @@ from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, T
 from .config import _allowed as allowed_by
 from .response_cache import cache_key, cacheable, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, json_kind, request_echo, responses_to_chat
-from .formats.responses_tools import TOOLS_KEY, dropped_tools, fit_upstream, without_internal
+from .formats.responses_tools import HOSTED_CALLS_CAP, TOOLS_KEY, charged_hosted, dropped_tools, fit_upstream, without_internal
 from .formats.thinking import fit_thinking
 from .formats.responses_upstream import PROVIDER_CHAIN
 from .formats.sse import SSEEvent, event
@@ -59,11 +59,11 @@ from .formats.translate import (
     openai_to_anthropic_response,
     server_tools,
     usage_from_anthropic,
-    usage_from_openai,
+    usage_from_chat,
 )
 from .metrics import Metrics, cost_kind
 from .telemetry import record_span
-from .pricing import Costs, Usage, attribute, chargeback, removed_cost
+from .pricing import Costs, Usage, attribute, chargeback, prompt_ceiling, removed_cost
 from .router import FIT_SHARE, Candidate, Decision, Router, RoutingError
 from .sessions import (SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, prefix_hash, session_id, session_key, thread_suffix,
                        warm_key)
@@ -167,6 +167,50 @@ def check_service_tier(body: dict) -> None:
         raise GatewayError(400, f"service_tier '{tier}' is billed above the route's price, and the gateway has no price for it: "
                                 f"requests are counted and limited at the standard price. Use one of {', '.join(sorted(PRICED_SERVICE_TIERS))}, "
                                 "or leave it out.", "invalid_request_error")
+
+
+# Request fields that raise every token price at the provider, and the values of each that don't: Claude's US-only
+# inference (``inference_geo: us``, 1.1 x) and fast mode (``speed: fast``). Like a priority tier they'd be billed above
+# what the ledger and the limits count, so a request with one goes only to a route that says what it multiplies the
+# price by (``price.option_multipliers``), and is refused where none does (docs/09-decisions.md, "What a provider bills on top of tokens").
+PRICE_OPTIONS = {"inference_geo": {"global"}, "speed": {"standard"}}
+
+
+def price_options(body: dict) -> list[tuple[str, str]]:
+    """The request's options that raise the price: (field, value)."""
+    return [(name, str(body[name]).lower()) for name, standard in PRICE_OPTIONS.items()
+            if body.get(name) is not None and str(body[name]).lower() not in standard]
+
+
+def price_factor(body: dict, cand: Candidate) -> float | None:
+    """What the request's price-raising options multiply this route's token prices by: 1 without any (and on a backend that
+    isn't Claude's API, which isn't sent them). None: the route has no price for one of them."""
+    options = price_options(body)
+    if not options or cand.backend.format != "anthropic":
+        return 1.0
+    declared = cand.route.cost_price().option_multipliers
+    factor = 1.0
+    for name, value in options:
+        m = (declared.get(name) or {}).get(value)
+        if m is None:
+            return None
+        factor *= m
+    return factor
+
+
+def check_price_options(body: dict, candidates: list[Candidate]) -> list[Candidate]:
+    """The candidates that may take this request's price-raising options: every one without such an option, else the
+    routes that price them. Refuses the request when it has candidates and none of them does."""
+    options = price_options(body)
+    if not options:
+        return candidates
+    priced = [c for c in candidates if price_factor(body, c) is not None]
+    if candidates and not priced:
+        said = ", ".join(f"{name} '{value}'" for name, value in options)
+        raise GatewayError(400, f"{said} is billed above the route's price, and no route for this request says what it costs: "
+                                "requests are counted and limited at the standard price. Leave it out, or have an admin declare "
+                                "its multiplier on the route (price.option_multipliers).", "invalid_request_error")
+    return priced
 
 
 def policy_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -1308,6 +1352,7 @@ class Gateway:
         max_usd = self.cfg.safeguards.max_request_usd
         n_choices = choices(body)  # refuses an n that isn't a whole number from 1 to MAX_CHOICES
         check_service_tier(body)
+        decision.candidates = check_price_options(body, decision.candidates)
 
         def tokens(c: Candidate) -> int:
             """The prompt in this candidate's model's tokens (the router counted it; the estimate if not)."""
@@ -1316,9 +1361,8 @@ class Gateway:
         def worst(c) -> float:
             if c.backend.kind == "self_hosted":
                 return 0.0  # paid for by the hour, not per request
-            price = c.route.cost_price().at(tokens(c))
             # ``n`` choices are n replies, each as long as the allowance: the provider bills every one.
-            return (tokens(c) * price.input + n_choices * self.output_allowance(body, c, tokens(c))[0] * price.output) / 1e6
+            return self.worst_case(body, c, tokens(c), n_choices * self.output_allowance(body, c, tokens(c))[0])
 
         if max_usd is not None:
             # A client's own max_tokens is a promise: refuse what could cost more than the limit. Without one, the
@@ -1328,6 +1372,7 @@ class Gateway:
                 # Exploring or escalating must never be why a request is refused: route it as it would have gone.
                 decision = self.router.decide(**route_args)
                 self.narrow(decision, team, session, principal, pinned)
+                decision.candidates = check_price_options(body, decision.candidates)
                 within = [c for c in decision.candidates if worst(c) <= max_usd and self.output_allowance(body, c, tokens(c))[0] > 0]
             if not within and decision.candidates:
                 cheapest = min(decision.candidates, key=worst)
@@ -1743,7 +1788,7 @@ class Gateway:
             if fmt == "anthropic":
                 return d.get("stop_reason") == "refusal", resp, usage_from_anthropic(d.get("usage"))
             choice = (d.get("choices") or [{}])[0]
-            return choice.get("finish_reason") == "content_filter", resp, usage_from_openai(d.get("usage"))
+            return choice.get("finish_reason") == "content_filter", resp, usage_from_chat(d.get("usage"))
         assert resp.events is not None
         if not resp.content_started:
             # The stream is the client's already (it waited long enough for content, routing.stream_commit_seconds):
@@ -1861,13 +1906,49 @@ class Gateway:
             if room < n:
                 n, source = max(room, 1), "context"
         max_usd = self.cfg.safeguards.max_request_usd
-        price = (price or cand.route.cost_price()).at(prompt_tokens)
+        batch = price is not None
+        price = self.request_price(body, cand, price).at(prompt_tokens)
         if max_usd is not None and cand.backend.kind != "self_hosted" and price.output > 0:
-            # Shared by the request's choices (``n``): each may write this much.
-            room = int((max_usd - prompt_tokens * price.input / 1e6) * 1e6 / price.output / choices(body, strict=False))
+            # What the prompt and the hosted tools can cost at most comes first (worst_case). The rest is shared by the
+            # request's choices (``n``): each may write this much.
+            before = self.worst_case(body, cand, prompt_tokens, 0, price, batch)
+            room = int((max_usd - before) * 1e6 / price.output / choices(body, strict=False))
             if room < n:
                 return max(room, 0), "cost limit"
         return n, source
+
+    def request_price(self, body: dict, cand: Candidate, price: Price | None = None) -> Price:
+        """What this request pays on this candidate's route: the route's price (``price``: its batch price, for a batch
+        request), times what the request's price-raising options multiply it by (price_factor)."""
+        return (price or cand.route.cost_price()).times(price_factor(body, cand) or 1.0)
+
+    def hour_marked(self, body: dict, cand: Candidate, batch: bool = False) -> bool:
+        """Whether this request's prompt can be billed as a 1-hour cache write on this candidate: the client marked part of
+        it for an hour, or the gateway will (a backend set to an hour, on a request with no markers of its own; not in a
+        batch, where it adds none)."""
+        backend = cand.backend
+        if backend.format != "anthropic" and not needs_cache_marker(backend.cfg, cand.route.model):
+            return False  # the markers aren't sent there
+        last = self.__dict__.get("_marks")
+        if last is None or last[0] is not body:  # read once per request body, not once per candidate
+            last = self._marks = (body, HOUR in marker_ttls(body), has_cache_control(body))
+        return last[1] or (not batch and not last[2] and backend.cfg.cache_ttl_seconds >= HOUR)
+
+    def worst_case(self, body: dict, cand: Candidate, prompt_tokens: int, output_tokens: int, price: Price | None = None,
+                   batch: bool = False) -> float:
+        """The most this request can be charged on this candidate with this much output, for the per-request limit.
+        The prompt counts at the highest price a prompt token can have: a cold prompt is written to the cache, at the
+        cache-write price, or the 1-hour one when an hour marker is or will be sent (hour_marked). Hosted tools a
+        Responses backend is sent count at their cap of calls (HOSTED_CALLS_CAP), each at the dearest tool's price.
+        ``price``: the request's price at this prompt length, when the caller has it."""
+        if price is None:
+            price = self.request_price(body, cand).at(prompt_tokens)
+        cost = (prompt_tokens * prompt_ceiling(price, self.hour_marked(body, cand, batch)) + output_tokens * price.output) / 1e6
+        if cand.backend.format == "openai" and cand.backend.cfg.api == "responses":
+            charged = charged_hosted(body.get(TOOLS_KEY), price.hosted_tool_per_1k)
+            if charged:
+                cost += HOSTED_CALLS_CAP * max(charged.values()) / 1000
+        return cost
 
     def build_upstream(self, body: dict, client_fmt: str, cand: Candidate, sid: str, decision: Decision | None = None,
                        session: Session | None = None, prompt_tokens: int = 0, batch: bool = False, stored=None) -> tuple[dict, bool]:
@@ -1889,7 +1970,8 @@ class Gateway:
         except TranslationError as e:
             raise GatewayError(400, f"{backend.name}/{model}: {e}") from e
         up["model"] = model
-        dropped = fit_upstream(up, body, backend.format, backend.cfg.api, backend.cfg.base_url)  # a Responses turn's tools
+        dropped = fit_upstream(up, body, backend.format, backend.cfg.api, backend.cfg.base_url,  # a Responses turn's tools
+                               cand.route.cost_price().hosted_tool_per_1k)
         if client_fmt == "anthropic" and backend.format != "anthropic":
             dropped += [(name, "an Anthropic server tool") for name in server_tools(body)]
         if dropped:
@@ -1970,7 +2052,7 @@ class Gateway:
         if ctx.cand.queued:
             h["x-meritorder-queued"] = "1"
         cfg = ctx.cand.backend.cfg
-        dropped = dropped_tools(ctx.body, ctx.cand.backend.format, cfg.api, cfg.base_url)
+        dropped = dropped_tools(ctx.body, ctx.cand.backend.format, cfg.api, cfg.base_url, ctx.cand.route.cost_price().hosted_tool_per_1k)
         if ctx.client_fmt == "anthropic" and ctx.cand.backend.format != "anthropic":
             dropped += [(name, "") for name in server_tools(ctx.body)]
         if dropped:
@@ -2015,7 +2097,12 @@ class Gateway:
         if guard is not None:
             data = guard.answer(data)
             self.guarded(guard, ctx)
-        usage = usage_from_anthropic(data.get("usage")) if backend_fmt == "anthropic" else usage_from_openai(data.get("usage"))
+        usage = usage_from_anthropic(data.get("usage")) if backend_fmt == "anthropic" else usage_from_chat(data.get("usage"))
+        estimated = False
+        if not usage.prompt_tokens:
+            # A finished reply that says nothing of what it used (a provider that sends no usage object) is billed all the
+            # same: it's counted as a broken-off stream is, not recorded as free.
+            usage, estimated = self.estimated_usage(ctx, usage, reply_text(data, backend_fmt), bool(usage.output_tokens))
         if ctx.client_fmt == backend_fmt:
             out = data
         elif ctx.client_fmt == "openai":
@@ -2030,7 +2117,7 @@ class Gateway:
         if ctx.sample is not None:
             ctx.sample.answer = reply_text(data, backend_fmt)  # in memory, for the judge (judged.py)
         costs = self.costs(ctx, usage, 200)
-        self.spawn(self.persist(ctx, usage, costs, 200, None, None))
+        self.spawn(self.persist(ctx, usage, costs, 200, None, None, estimated=estimated))
         # Kept only as the model finished it, and as it wrote it: not a reply cut off (max_tokens, a content filter), nor
         # one the guard changed (a blocked tool call, for a session that had read untrusted content).
         if ctx.cache_key and cacheable(ctx.client_fmt, out) and not (guard is not None and guard.blocked):
@@ -2251,27 +2338,32 @@ class Gateway:
     # ------------------------------------------------------------------ accounting
 
     def broken_off_usage(self, ctx: Ctx, tracker: UsageTracker, status: int) -> tuple[Usage, bool]:
-        """What a stream that broke off used, and whether that's an estimate. The provider bills the whole prompt and
-        what it wrote before it noticed, but OpenAI-style backends report usage only in the last chunk (and Claude's
-        message_start says 1 output token), so a client that went away (499), a stream that broke or was cut off (502),
-        or a provider's error in the stream after it had written something (its 500, 429 or 529) would be recorded as
-        nearly free. Where the provider didn't say, the prompt is the request's calibrated estimate, all of
-        it as uncached input (what the cache held isn't known), and the output is what streamed, counted. The estimate
-        stands in for a count the provider didn't send, never on top of one it did."""
+        """What a stream used where the provider didn't say, and whether that's an estimate. The provider bills the whole
+        prompt and what it wrote before it noticed, but OpenAI-style backends report usage only in the last chunk (and
+        Claude's message_start says 1 output token), so a client that went away (499), a stream that broke or was cut off
+        (502), or a provider's error in the stream after it had written something (its 500, 429 or 529) would be recorded
+        as nearly free. So would a stream that finished without ever reporting usage (a provider that ignores
+        ``stream_options.include_usage``). Where the provider didn't say, the prompt is the request's calibrated
+        estimate, all of it as uncached input (what the cache held isn't known), and the output is what streamed,
+        counted. The estimate stands in for a count the provider didn't send, never on top of one it did: Claude's prompt
+        count from message_start stands, and only its output (the 1 token of that first event) is replaced."""
         usage = tracker.usage
-        if status < 400:
+        if status < 400 and usage.prompt_tokens and (tracker.output_reported or not tracker.streamed):
+            return usage, False  # a finished reply with the provider's own counts
+        if 400 <= status and status not in (499, 502) and not tracker.streamed:
+            # The provider's own error before it wrote anything: nothing is known to be billed.
             return usage, False
-        if status not in (499, 502) and (not tracker.streamed or usage.total_tokens):
-            # The provider's own error: before it wrote anything, nothing is known to be billed; and where it reported
-            # usage before failing (Claude's message_start), its count stands.
-            return usage, False
+        return self.estimated_usage(ctx, usage, tracker.streamed, tracker.output_reported)
+
+    def estimated_usage(self, ctx: Ctx, usage: Usage, written: str, output_reported: bool) -> tuple[Usage, bool]:
+        """``usage`` with what the provider left out filled in by estimate (see broken_off_usage), and whether anything was.
+        ``written``: what the model wrote, as far as it's known."""
         usage, estimated = replace(usage), False
         name = ctx.cand.model.name
         if not usage.prompt_tokens:
             usage.input_tokens = self.tokens.count(name, ctx.sent_estimate)
             estimated = True
-        written = tracker.streamed
-        out = round(text_tokens(written) * self.tokens.ratio(name)) if written and not tracker.output_reported else 0
+        out = round(text_tokens(written) * self.tokens.ratio(name)) if written and not output_reported else 0
         if out > usage.output_tokens:
             usage.output_tokens = out
             estimated = True
@@ -2285,7 +2377,7 @@ class Gateway:
         if usage.total_tokens == 0:
             return Costs(0, 0, 0, 0, 0, 0, 0)
         backend = ctx.cand.backend
-        served_price = self.api_price(ctx.cand.model) if backend.kind == "self_hosted" else ctx.cand.route.cost_price()
+        served_price = self.api_price(ctx.cand.model) if backend.kind == "self_hosted" else self.request_price(ctx.body, ctx.cand)
         self_cost = None
         if backend.kind == "self_hosted":
             self_cost = chargeback(getattr(backend, "live_cost_per_hour", None) or backend.cfg.gpu_cost_per_hour, backend.cfg.capacity_tokens_per_second, usage)
@@ -2347,7 +2439,7 @@ class Gateway:
         # server-side tool (web search) added content the request didn't carry.
         # Nor from a provider that continued its own stored response: its count includes what it kept (reasoning items).
         if (status < 400 and not error and usage.prompt_tokens and cand.backend.kind != "mock" and not usage.web_search_requests
-                and not ctx.provider_chained):
+                and not ctx.provider_chained and not estimated and not usage.hosted_calls):
             self.learn_tokens(cand.model.name, ctx.sent_estimate, usage.prompt_tokens)
         if ctx.moderation is not None:
             try:  # shadow: the check ran beside the answer; by now it's nearly always done

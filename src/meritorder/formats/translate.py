@@ -131,6 +131,16 @@ def usage_from_openai(u: dict | None) -> Usage:
     )
 
 
+def usage_from_chat(u: dict | None) -> Usage:
+    """A Chat Completions usage object as the gateway holds it: its tokens (usage_from_openai), and the hosted-tool calls a
+    Responses backend's reply was converted with (responses_upstream.chat_usage)."""
+    usage = usage_from_openai(u)
+    calls = (u or {}).get("hosted_tool_calls")
+    if isinstance(calls, dict):
+        usage.hosted_calls = {str(k): int(v) for k, v in calls.items() if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+    return usage
+
+
 def _billed(u: dict) -> float | None:
     """OpenRouter's ``usage.cost``. With your own provider key (BYOK) it is only OpenRouter's fee, and the
     provider's charge to your key is in ``cost_details.upstream_inference_cost``."""
@@ -207,7 +217,7 @@ class UsageTracker:
                 self.written += [block[k] for k in ("text", "name") if isinstance(block.get(k), str)]
             return
         if d.get("usage"):
-            self.usage.merge(usage_from_openai(d["usage"]))
+            self.usage.merge(usage_from_chat(d["usage"]))
             # Some providers send the prompt's count first, with completion_tokens 0: that doesn't count the output.
             self.output_reported = self.output_reported or bool(isinstance(d["usage"], dict) and d["usage"].get("completion_tokens"))
         for ch in d.get("choices") or []:
