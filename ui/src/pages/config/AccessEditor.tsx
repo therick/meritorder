@@ -95,7 +95,8 @@ export function AccessEditor({ draft, setDraft, teamNames }: { draft: Doc; setDr
         <Text size="sm" mb="xs">Lets Entra push people and group changes as they happen, and disables anyone deactivated or removed in Entra immediately.</Text>
         <Text size="xs" c="dimmed">1. On the gateways, set <code>MERITORDER_SCIM_TOKEN</code> to a long random secret.</Text>
         <Text size="xs" c="dimmed">2. In Entra: Enterprise applications → your app → Provisioning → Automatic. Tenant URL: <code>{window.location.origin}/scim/v2</code>, Secret token: the same value.</Text>
-        <Text size="xs" c="dimmed">3. Assign the groups to provision. Their membership maps to teams and roles with the group mappings above.</Text>
+        <Text size="xs" c="dimmed">3. Required: in Attribute mapping → Provision Microsoft Entra ID Users, set the source of <code>externalId</code> to <code>objectId</code> (Entra's default is mailNickname). Sign-in knows people by their object ID; without this each person gets two records.</Text>
+        <Text size="xs" c="dimmed">4. Assign the groups to provision. Their membership maps to teams and roles with the group mappings above, by each group's object ID (never its name).</Text>
       </Paper>
       <Paper>
         <Group justify="space-between" mb="xs">

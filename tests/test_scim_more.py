@@ -132,9 +132,16 @@ async def test_group_membership_drives_team_and_role(client, scim):
     await make_user(client, "oid-2")
     research = await make_group(client, "Research", "grp-research", ["oid-1"])
     assert (await scim.store.get_user("oid-1"))["team"] == "research"
-    # Mapping can name a group by its display name or id, too.
+    # A group counts by its externalId (the directory's object ID) only: not by its display name, nor the gateway's id.
     scim.cfg.auth.oidc.role_from_groups["Leads"] = "team_lead"
     leads = await make_group(client, "Leads", None, ["oid-1", "oid-2"])
+    scim.cfg.auth.oidc.role_from_groups[leads["id"]] = "team_lead"
+    await client.patch(f"/scim/v2/Groups/{leads['id']}", headers=SCIM,
+                       json={"Operations": [{"op": "Replace", "path": "members", "value": [{"value": "oid-1"}, {"value": "oid-2"}]}]})
+    assert (await scim.store.get_user("oid-2"))["role"] == "user"
+    # Giving the group its object ID recomputes its members, though the membership didn't change.
+    await client.patch(f"/scim/v2/Groups/{leads['id']}", headers=SCIM,
+                       json={"Operations": [{"op": "Replace", "path": "externalId", "value": "grp-leads"}]})
     assert (await scim.store.get_user("oid-2"))["role"] == "team_lead"
     admins = await make_group(client, "Admins", "grp-admins", ["oid-1"])
     assert (await scim.store.get_user("oid-1"))["role"] == "admin"  # the highest role wins

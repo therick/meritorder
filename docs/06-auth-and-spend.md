@@ -93,6 +93,12 @@ map group IDs to teams and roles in `auth.oidc` in the config; SCIM provisioning
 people when they leave. Google needs a little more: see [Signing in with Google](#signing-in-with-google),
 and [Google Groups](#google-groups) to map Google groups the same way.
 
+The issuer must be an `https://` URL, and so must the address it serves its signing keys from: the
+configuration doesn't load with a plain `http://` issuer unless it's `localhost` (a test identity
+provider). The signing keys are fetched when a token names a key the gateway doesn't know, at most
+once every 30 seconds, and again after an hour; a token naming an unknown key in between is refused
+without a call to the identity provider.
+
 ## Signing in to the console
 
 People sign in to the console as themselves and get a session; keys are for harnesses, CI and services
@@ -184,7 +190,9 @@ six-digit code from an authenticator app (1Password, Apple Passwords, Google Aut
 console and in `meritorder login` ([decision 73](09-decisions.md#73-two-factor-sign-in-for-local-accounts-authenticator-codes-and-recovery-codes)).
 People who sign in with SSO get two-factor from their identity provider instead.
 
-- **Turning it on:** the console shows a QR code to scan, an `otpauth://` link (opening it on the phone or Mac with the
+- **Turning it on** takes a console session opened with your password (or SSO), not an API key or a console
+  opened with one: whoever holds one of your keys can't put their own authenticator on your account.
+  The console shows a QR code to scan, an `otpauth://` link (opening it on the phone or Mac with the
   app adds the account) and the key to type in; entering the code the app shows turns it on, ends your other sessions, and shows ten recovery codes,
   once. Each recovery code signs you in once in place of a code.
 - **Codes:** the standard time-based kind (SHA-1, 6 digits, 30 seconds), accepted one step either side for clock drift;
@@ -387,7 +395,9 @@ turn), embedding inputs, `count_tokens` and batch requests:
 The marker's hex is the start of the secret's SHA-256, so the same secret gets the same marker on every turn and every
 gateway: the conversation's bytes don't change turn to turn and the prompt cache keeps hitting, and the model can still
 tell two keys apart. A marker the model repeats is left as it is. Thinking blocks (their signature covers their text),
-images, documents and encrypted reasoning aren't changed.
+images, encrypted reasoning, and documents sent as base64, a file id or a URL aren't changed. A document sent as text
+is scanned like any other text. Inside a tool call's input every string is scanned, whatever its key is called (a
+`url` argument holding a database URL with a password).
 
 Requests carrying a secret are tagged `screen_redacted` (the kinds, joined with `+`); `meritorder_secrets_redacted_total`
 counts them by kind and team (a secret in the history counts on each request that carries it), and
@@ -705,18 +715,50 @@ unless their team lists that role in `stored_responses.readers`.
 **SCIM provisioning** (`/scim/v2`, enabled by `MERITORDER_SCIM_TOKEN`): Entra pushes people and
 group changes as they happen. Group membership recomputes team and role with the same mappings as
 sign-in (an admin's pin still wins), and anyone deactivated or removed in Entra is disabled at once:
-their keys stop working within a minute (spend history is kept), and anything they kept in the Responses
-API's stored mode is deleted. SCIM's `active` flag works both ways: if Entra later sends the person as active
-again, they are enabled again, even if an admin disabled them on the People page. To keep someone out, disable
-or remove them in Entra too.
+their keys stop working within a minute (spend history is kept), their console sessions and agents'
+sign-ins end, and anything they kept in the Responses API's stored mode is deleted. SCIM's `active` flag
+works both ways: if Entra later sends the person as active again, they are enabled again, even if an admin
+disabled them on the People page. To keep someone out, disable or remove them in Entra too.
+
+Setup, in Entra → Enterprise applications → your app → Provisioning:
+
+1. Provisioning mode Automatic; Tenant URL `https://<gateway>/scim/v2`, Secret token = `MERITORDER_SCIM_TOKEN`.
+2. **Map the object ID to `externalId`. This step is required.** Attribute mapping → Provision Microsoft Entra ID
+   Users → the row whose target is `externalId` → set its source attribute to `objectId` (Entra's default is
+   `mailNickname`). Sign-in knows a person by their object ID (the token's `oid`), and SCIM knows them by
+   `externalId`; they must be the same value, or one person gets two records.
+3. Leave the group mapping as Entra ships it: `objectId` → `externalId`, `displayName`, `members`.
+4. Assign the groups to provision, and start provisioning.
+
+**How SCIM groups map.** `team_from_groups` and `role_from_groups` are keyed by the group's Entra object ID, as
+for sign-in. A SCIM group counts by its `externalId` only. Its display name never counts: a group's owner
+chooses the name, and any member of the directory may be able to create a group. A group sent without an
+`externalId` maps to nothing.
+
+**If step 2 was missed.** Someone provisioned before their first sign-in then has two records: one from SCIM
+(id: their mail nickname) and one from sign-in (id: their object ID), which their keys belong to. The gateway
+handles this as far as it safely can, by the email address the two records share:
+
+- Creating a person whose `externalId` isn't an object ID (with an Entra issuer) logs a warning and raises an
+  alert, once a day, that says what to change.
+- Deactivating or deleting the person in Entra disables every record with their email address, revokes the
+  other records' keys and ends their sessions. Reactivating them in Entra enables only the record SCIM knows;
+  an admin enables the other on the People page.
+- A group change that lowers their role lowers it on the other record too. It never raises a role or moves a
+  team there: a match by email address must not give anyone access. Their next sign-in sets team and role from
+  their own token's groups.
+
+Fix the mapping and restart provisioning: Entra then finds each person by email and updates the record sign-in
+made. The records with nickname ids stay; disable them on the People page.
+
+Neither sign-in nor SCIM creates a person whose id is the user of a static key in the config file, or `admin`
+(the bootstrap key's): the key would start acting as that person. Rename the static key's user instead.
 
 **Entra group overage.** A person in more than 200 groups gets a token without the `groups` claim (Entra
 puts a pointer to Microsoft Graph in `_claim_names` instead). The gateway doesn't call Graph, so their group
 mappings don't apply: they get the email mappings and `default_team`, and the gateway logs a warning naming
 them. Configure the app registration to send only groups assigned to the application ("Groups assigned to the
-application" in Token configuration), or map them by email, or provision them with SCIM.
-Setup: Entra → Enterprise applications → your app → Provisioning → Automatic; Tenant URL
-`https://<gateway>/scim/v2`, Secret token = `MERITORDER_SCIM_TOKEN`.
+application" in Token configuration), or map them by email, or provision them with SCIM (setup above).
 
 ## Signing in with Google
 
@@ -867,8 +909,8 @@ Identity does), the Cloud Identity API accepts that too, and the service account
 groups: that's all its role allows. Keys and tokens are never logged or stored.
 
 **When groups are read.** At sign-in, and again for people using the gateway: anyone who made a
-request since their groups were last read is read again once `refresh_seconds` (60) have passed, by
-one gateway at a time. A removal reaches the user record then, and every gateway's key cache within a
+request, or used the console signed in with Google, since their groups were last read is read again
+once `refresh_seconds` (60) have passed, by one gateway at a time. A removal reaches the user record then, and every gateway's key cache within a
 minute after, as when SCIM brings an Entra group change: about two minutes in all by default. People
 who stop using the gateway aren't read until they're back. Each reading is one call to Google per
 person (and a page per 1,000 groups). People who signed in with Google before groups were turned on
@@ -935,6 +977,13 @@ Anything else (`MERITORDER_DATABASE_URL`, `MERITORDER_SCIM_TOKEN`, `MERITORDER_A
 elsewhere) is refused with a message saying what the field may read. The operator adds names in the gateways'
 environment: `MERITORDER_CONFIG_SECRET_ENVS` for secret fields and `MERITORDER_CONFIG_ENVS` for `${NAME}` elsewhere
 (comma-separated, a trailing `*` for a prefix). Restoring an old version applies the same rules.
+
+A `*_env` or `*_file` field holds the variable's name or the file's path written out in full: `${NAME}` inside one
+is refused, since it would be expanded after the check and the file read wouldn't be the file checked. A file is
+checked again each time it's read, with symlinks and `..` resolved then: one that no longer resolves to an allowed
+file inside `MERITORDER_SECRETS_DIR` isn't read, and the backend counts as having no key. That also covers a
+version stored before these rules. Literal secrets are refused for backends and bill sources whether the section
+is written as a mapping or a list.
 
 ## Where budgets and limits are set
 

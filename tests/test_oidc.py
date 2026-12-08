@@ -195,3 +195,66 @@ async def test_bootstrap_admin_key(monkeypatch, gateway):
     monkeypatch.setenv("MERITORDER_BOOTSTRAP_ADMIN_KEY", "mo-bootstrap-123")
     p = await Authenticator(gateway.cfg, gateway.store).authenticate({"x-api-key": "mo-bootstrap-123"})
     assert p.role == "admin" and p.key_id == "static:bootstrap"
+
+
+async def test_made_up_key_ids_dont_become_calls_to_the_identity_provider(idp, oidc_cfg, monkeypatch):
+    """Anyone can send a token naming a signing key nobody has, before signing in. The keys are fetched for the first,
+    then at most every JWKS_REFETCH_SECONDS; in between such tokens are refused from memory."""
+    import meritorder.auth as auth_mod
+
+    v = OIDCVerifier(oidc_cfg)
+    assert (await v.verify(token()))["oid"] == "oid-alice" and len(idp) == 1
+    for i in range(20):
+        with pytest.raises(AuthError) as e:
+            await v.verify(token(key=OTHER_KEY, kid=f"made-up-{i}"))
+        assert e.value.status == 401 and "invalid identity token" in e.value.message
+    assert len(idp) == 1  # the fetch a second ago stands
+    assert (await v.verify(token()))["oid"] == "oid-alice" and len(idp) == 1  # known keys still verify, with no call
+    with pytest.raises(AuthError):
+        await v.verify("not.a.token")
+    # Once the wait is over, an unknown key id is looked for again (a provider that rotated its keys), once.
+    monkeypatch.setattr(auth_mod, "JWKS_REFETCH_SECONDS", 0.0)
+    with pytest.raises(AuthError):
+        await v.verify(token(key=OTHER_KEY, kid="made-up"))
+    assert len(idp) == 2
+    monkeypatch.setattr(auth_mod, "JWKS_REFETCH_SECONDS", 30.0)
+    with pytest.raises(AuthError):
+        await v.verify(token(key=OTHER_KEY, kid="made-up"))
+    assert len(idp) == 2
+
+
+async def test_a_rotated_signing_key_is_picked_up(oidc_cfg, monkeypatch):
+    import meritorder.auth as auth_mod
+
+    keys = {"keys": [jwk(IDP_KEY, "k1")]}
+
+    async def discovery(self):
+        return {"issuer": ISSUER, "jwks_uri": "https://login.example.com/keys"}
+
+    monkeypatch.setattr(OIDCVerifier, "discovery", discovery)
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: keys)
+    monkeypatch.setattr(auth_mod, "JWKS_REFETCH_SECONDS", 0.0)
+    v = OIDCVerifier(oidc_cfg)
+    await v.verify(token())
+    keys["keys"] = [jwk(OTHER_KEY, "k2")]
+    assert (await v.verify(token(key=OTHER_KEY, kid="k2")))["oid"] == "oid-alice"
+    with pytest.raises(AuthError):
+        await v.verify(token())  # k1 was withdrawn
+
+
+async def test_signing_keys_served_over_plain_http_are_refused(oidc_cfg, monkeypatch):
+    async def discovery(self):
+        return {"issuer": ISSUER, "jwks_uri": "http://login.example.com/keys"}
+
+    monkeypatch.setattr(OIDCVerifier, "discovery", discovery)
+    with pytest.raises(AuthError) as e:
+        await OIDCVerifier(oidc_cfg).verify(token())
+    assert e.value.status == 503
+
+
+def test_the_issuer_must_be_https_unless_it_is_this_machine():
+    for issuer in ("http://login.example.com/tenant/v2.0", "ftp://login.example.com", "login.example.com", "http://localhost.example.com"):
+        with pytest.raises(ValueError, match="https"):
+            OIDCConfig(issuer=issuer, client_id=CLIENT)
+    for issuer in (ISSUER, "http://localhost:8080/realms/dev", "http://127.0.0.1:9000", "http://[::1]:9000"):
+        assert OIDCConfig(issuer=issuer, client_id=CLIENT).issuer == issuer

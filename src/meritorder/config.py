@@ -210,13 +210,31 @@ class BackendAuth(BaseModel):
 
 
 _SECRET_FILES: dict[str, tuple[tuple[int, int], str | None]] = {}
+# Secret files a console-saved configuration names (configstore.confine): path as written -> a check that says why the
+# file may not be read now, or None. The operator's YAML file isn't confined, so its paths are never in here.
+_CONFINED_FILES: dict[str, Any] = {}
+_REFUSED_FILES: set[str] = set()  # confined paths already logged as refused
+
+
+def confine_secret_file(path: str, check) -> None:
+    """From now on ``read_secret_file(path)`` asks ``check()`` first, each time it's read: the path was checked when the
+    configuration was saved, but what it resolves to (a symlink, a parent directory) can change after."""
+    _CONFINED_FILES[path] = check
 
 
 def read_secret_file(path: str) -> str | None:
     """The file's contents, stripped; cached until its modification time or size changes.
 
     Kubernetes updates a mounted Secret by swapping a symlink, so ``stat`` (which follows it) sees the change.
+    A path a saved configuration named is read only while it still resolves to a file that configuration may read.
     """
+    check = _CONFINED_FILES.get(path)
+    if check is not None and (problem := check()):
+        if path not in _REFUSED_FILES:
+            _REFUSED_FILES.add(path)
+            log.error("not reading a secret file the saved configuration names: %s", problem)
+        _SECRET_FILES.pop(path, None)
+        return None
     try:
         st = os.stat(path)
     except OSError:
@@ -1233,6 +1251,17 @@ class GoogleGroupsConfig(BaseModel):
         return None if isinstance(v, str) and not v.strip() else v
 
 
+def local_or_https(url: str) -> bool:
+    """An https:// URL, or plain http:// to this machine."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(str(url).strip())
+    except ValueError:
+        return False
+    return bool(parts.hostname) and (parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")))
+
+
 class OIDCConfig(BaseModel):
     issuer: str
     client_id: str
@@ -1288,6 +1317,15 @@ class OIDCConfig(BaseModel):
     @classmethod
     def _secret_unset_when_blank(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("issuer")
+    @classmethod
+    def _issuer_over_tls(cls, v: str) -> str:
+        """The signing keys are fetched from the issuer: over plain HTTP whoever sits on the path could serve their own
+        and sign in as anyone. Plain HTTP is allowed only to this machine (a test identity provider)."""
+        if not local_or_https(v):
+            raise ValueError(f"auth.oidc.issuer must be an https:// URL (plain http only for localhost); got {v}")
+        return v
 
     @field_validator("hosted_domains", mode="before")
     @classmethod

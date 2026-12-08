@@ -16,8 +16,10 @@ URLs, JWTs, Azure storage keys and SAS signatures, SendGrid keys, and a value as
 ``api_key`` that looks random (at least 12 characters, 3 bits of entropy each, not a placeholder). Never recorded: the
 secret itself; only its kind, how many, and whether it was in a prompt, a tool result or a tool call.
 
-Left alone: thinking blocks (their signature covers their text), images and documents (base64 data), encrypted
-reasoning, ids, names and other fields that aren't text a person or a tool wrote.
+Left alone: thinking blocks (their signature covers their text), images, documents sent as base64, a file id or a URL
+(a document sent as text is redacted), encrypted reasoning, ids, names and other fields that aren't text a person or a
+tool wrote. Inside a tool call's input every string is the model's or the user's text, whatever its key is called (a
+``url`` argument holding a database URL), so all of it is redacted.
 """
 
 from __future__ import annotations
@@ -47,7 +49,12 @@ ASSIGNED = re.compile(r"(?i)(?<![a-z0-9])(?:password|passwd|pwd|secret|api[_-]?k
 PLACEHOLDER = re.compile(r"(?i)x{4,}|\*{3,}|<[^>]*>|\$\{|\{\{|example|changeme|your[_-]|placeholder|redacted|dummy|"
                          r"^(?:true|false|null|none)$|^[a-z_]+$|^\.\.\.|os\.environ|getenv|process\.env|\(")
 MARKER = re.compile(r"\[REDACTED:[a-z_]+:[0-9a-f]{8}\]")
-SKIP_BLOCKS = {"thinking", "redacted_thinking", "image", "document", "input_image", "input_file", "reasoning"}
+SKIP_BLOCKS = {"thinking", "redacted_thinking", "image", "input_image", "input_file", "reasoning"}
+OPAQUE_SOURCES = {"base64", "file", "url"}  # a document's source that isn't text in the request: data, or a reference
+# A tool call's input, by the block's type (Anthropic's tool_use; Chat Completions' and the Responses API's arguments are
+# JSON in a string, which is scanned as text) or by the key that holds it (Gemini's functionCall.args).
+TOOL_CALL_BLOCKS = {"tool_use", "server_tool_use", "mcp_tool_use", "function_call", "custom_tool_call"}
+TOOL_INPUT_KEYS = {"input", "arguments", "args"}
 SKIP_KEYS = {"type", "role", "id", "tool_use_id", "tool_call_id", "call_id", "name", "model", "signature", "data", "media_type",
              "encrypted_content", "cache_control", "url", "image_url", "file_id", "status", "index"}
 
@@ -144,24 +151,49 @@ def _redact(text: str, found: Counter | None) -> str:
     return text
 
 
-def _walk(value: Any, found: Counter) -> Any:
-    """A copy of a JSON value with its text redacted; the same object when nothing in it changed."""
+def _walk(value: Any, found: Counter, free: bool = False) -> Any:
+    """A copy of a JSON value with its text redacted; the same object when nothing in it changed. ``free``: inside a tool
+    call's input, where no key or block type is the API's own, so nothing is skipped."""
     if isinstance(value, str):
         return redact_text(value, found)
     if isinstance(value, list):
-        out = [_walk(v, found) for v in value]
+        out = [_walk(v, found, free) for v in value]
         return value if all(a is b for a, b in zip(out, value)) else out
     if isinstance(value, dict):
-        if value.get("type") in SKIP_BLOCKS:
+        kind = None if free else value.get("type")
+        if kind in SKIP_BLOCKS:
             return value
+        tool_call = kind in TOOL_CALL_BLOCKS or (not free and "functionCall" in value)
         changed = False
         out = {}
         for k, v in value.items():
-            nv = v if k in SKIP_KEYS else _walk(v, found)
+            if free or (tool_call and k in TOOL_INPUT_KEYS and isinstance(v, (dict, list))):
+                nv = _walk(v, found, True)
+            elif kind == "document" and k == "source":
+                nv = _document_source(v, found)
+            elif k == "functionCall" and isinstance(v, dict) and isinstance(v.get("args"), (dict, list)):
+                args = _walk(v["args"], found, True)
+                nv = v if args is v["args"] else {**v, "args": args}
+            else:
+                nv = v if k in SKIP_KEYS else _walk(v, found)
             changed = changed or nv is not v
             out[k] = nv
         return out if changed else value
     return value
+
+
+def _document_source(source: Any, found: Counter) -> Any:
+    """A document's source: base64 data, a file id and a URL are left as they are; text (Anthropic's ``text`` source, whose
+    text is in ``data``, and a ``content`` source's blocks) is redacted like any other text."""
+    if not isinstance(source, dict) or source.get("type") in OPAQUE_SOURCES:
+        return source
+    out = _walk(source, found)  # a content source's blocks (``data`` is skipped there, as a base64 image's)
+    data = source.get("data")
+    if source.get("type") == "text" and isinstance(data, str):
+        red = redact_text(data, found)
+        if red is not data:
+            out = {**out, "data": red}
+    return out
 
 
 def last_turn(msgs: list) -> int:
