@@ -579,11 +579,36 @@ responses' retention, the MCP log) runs on its own: one that fails is logged and
 (1,800). Provider errors back off the same way, honoring `Retry-After`, and alert after five in a row. A job the provider no
 longer knows (404) fails its requests at no cost. The gateway gives a provider 20 minutes to take a job (counted from
 when it starts sending it, not while it waits its turn), then counts it as refused. A provider's job id is stored the moment
-the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job, and
-an upload made for a job that was never created is deleted. A job still "submitting" 30 minutes after that start (the
-gateway or worker stopped) is followed like any other if its provider id was stored: the provider is running it and
-will bill it. Without an id it fails. One gap is left: a process that dies while the provider's create call is in
-flight can leave a job the gateway never heard of. An ended job whose results can't be read is tried again; if the
+the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job. A job
+still "submitting" 30 minutes after that start (the gateway or worker stopped) is followed like any other if its provider
+id was stored: the provider is running it and will bill it.
+
+**Jobs the gateway never heard back about** (decision 108). The job's row, "submitting", is written before the provider
+is asked, and its id tags the provider's job: OpenAI's, Azure's, Moonshot's and Mistral's `metadata.meritorder_job`, the
+Gemini API's batch display name, Vertex AI's display name (and `meritorder_job` and `meritorder_batch` labels), Bedrock's
+job name and client request token. A create call that gets no clear answer (no reply in time, a connection dropped after
+the request went out, a 502 or 504 from a gateway in between) may still have made the job. The gateway asks the provider
+for the job with that tag at once: found, it's followed as if the call had answered. Not found, the job stays
+"submitting" and its requests are not sent to their next routes (they could run twice). A clear answer (a refusal, a
+500 or 503 from the provider, a connection never made) counts as refused, as before. The worker looks up every job left
+"submitting" without an id (unconfirmed, or 30 minutes after its gateway stopped) every 5 minutes: found, the job is
+adopted, polled and settled like any other, so its results and ledger rows come through. Not found an hour after the
+submission started, it fails at no cost, its upload is deleted, and an alert says so. A provider that can't be asked
+(say, no permission to list jobs) is asked for a day before the job fails. Nothing is ever submitted twice for one job.
+Anthropic's and OpenRouter's batches take no tag, so the lookup matches on what is known: a batch made in the
+submission's window, with as many requests (and for OpenRouter the same model), that no other job follows. Exactly one
+such batch is adopted; with two or more, none is. xAI's batch is made empty and its requests added after, so its id is
+stored before the first request is added: an xAI batch the gateway never heard of holds no requests and bills nothing.
+
+**Uploads.** What a submission uploads is noted on the job's row before the create call: the input file's id (OpenAI,
+Azure, Moonshot, Mistral, the Gemini API's Files API) or the job's folder in the bucket (Bedrock, Vertex AI). When the
+provider refuses the create call, the upload is deleted at once; a delete that fails is logged and doesn't hide the
+refusal. When the create call got no clear answer, the upload stays until the job is adopted (the provider's job reads
+it) or fails. The worker's retention pass also deletes what failed submissions left behind, including those from before
+uploads were noted: a bucket input's name follows from the job's id. Inputs the Files APIs hold expire on their own
+(OpenAI's and Azure's are uploaded with an expiry; the Gemini API deletes files after 48 hours).
+
+An ended job whose results can't be read is tried again; if the
 provider no longer has them (404 or 410, five times), or anything else still fails 24 hours after the job ended, its
 remaining requests fail at no cost, the batch ends, its reservation is released, and an alert says the provider's bill
 for that job isn't in the ledger. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
@@ -695,6 +720,10 @@ need checking with real accounts:
   (`--scheduling-policy priority`, which Merit Order's provisioners set; a static server without it refuses the field,
   and its batch requests go to their fallbacks).
 - Buckets: Azure's `x-ms-date` with an Entra token, and S3 regions other than the backend's (set `batches.storage.region`).
+- Looking up a job the gateway never heard back about (read 8 December 2026): whether Moonshot keeps `metadata`; the
+  order of OpenAI's list (newest first is assumed; the lookup stops at the submission's window); Mistral's `created_after`
+  format (ISO 8601 is sent); the fields of OpenRouter's `GET /api/v1/batches` (undocumented; its batch object's are read);
+  and whether the Gemini API's `batches.list` carries the batch's `displayName` in each operation's `metadata`.
 
 Looked at and not built: Bedrock's OpenAI-compatible batch API (on `bedrock-runtime`, for OpenAI's gpt-oss models only,
 which no Bedrock route here serves, with the same S3 input as batch inference); Vertex AI has no OpenAI-compatible batch

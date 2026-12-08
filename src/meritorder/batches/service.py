@@ -44,7 +44,7 @@ from ..router import Candidate, Decision, RoutingError
 from ..sessions import Session
 from ..tokens import Estimate, count, estimate
 from .content import Content, ContentCache, SealError
-from .providers import APIS, BatchAPI, Outcome, batch_api_for, submit_within
+from .providers import APIS, BatchAPI, Outcome, Unconfirmed, batch_api_for, submit_within
 
 log = logging.getLogger("meritorder.batches")
 
@@ -735,9 +735,19 @@ class Batches:
                 # The worker takes a job still "submitting" poller.STUCK after its created_at for one whose gateway stopped, and
                 # fails it. So the clock starts as the job goes to its provider, not while it waited its turn, and the
                 # provider gets SUBMIT_LIMIT (well inside STUCK) to take it: the worker and this can't both decide.
-                await self.gw.store.update_batch_job(j["id"], created_at=datetime.now(UTC))
+                # The row, "submitting", is the job's record before the provider is asked: its id tags the provider's job
+                # (metadata, a name), so a job the provider makes is found by it whatever happens to this call.
+                j["created_at"] = datetime.now(UTC)
+                await self.gw.store.update_batch_job(j["id"], created_at=j["created_at"])
                 try:
                     sub = await submit_within(api, j, [(f"r{ln.idx}", ln.up) for ln in j["_lines"]], SUBMIT_LIMIT.total_seconds())
+                except Unconfirmed as e:
+                    # The provider may have the job: its requests aren't sent anywhere else (they'd run twice). It stays
+                    # "submitting", and the worker adopts the provider's job or, if there's none, fails it (decision 108).
+                    log.warning("batch job %s on %s: %s; the worker looks for it", j["id"], j["backend"], e.message)
+                    await self.gw.store.update_batch_job(j["id"], provider={**j["provider"], "unconfirmed": e.message[:300]},
+                                                         next_poll_at=datetime.now(UTC) + timedelta(seconds=self.settings.poll_seconds))
+                    return
                 except (BackendError, TimeoutError) as e:
                     why = e.message if isinstance(e, BackendError) else (
                         f"{j['backend']}: the provider didn't take the job within {SUBMIT_LIMIT.total_seconds() / 60:g} minutes")

@@ -3098,3 +3098,32 @@ events through a stream (the item whole, when it's done, is what a client needs 
 
 **Revisit if:** OpenAI changes either price (the bills page shows the difference; change the routes), publishes
 per-call prices for the others, or a client needs the hosted calls' progress events.
+
+## 108. A batch job the provider may have made is looked up by its tag, never submitted again
+
+**Why:** a provider job made in a crash or timeout window ran and billed with nothing following it. The create call can
+time out after the provider made the job, or the process can die before the id is stored. The gateway counted a
+timeout as a refusal and sent the job's requests to their next route, so they could run twice, and a job left
+"submitting" without an id was failed with whatever the provider made left running. Uploads for a create call the
+provider refused were left in the bucket (Bedrock, Vertex AI) or the Gemini Files API.
+
+**How:** the job's row ("submitting", with a stable `bj_` id) is the submit intent. It's written before the provider is
+asked, and the id tags the provider's job wherever the provider allows: OpenAI-style `metadata`, the Gemini API's display
+name, Vertex AI's display name and labels, Bedrock's job name and client request token. A create call that gets no
+clear answer (no reply, a connection dropped after sending, a 502 or 504) marks the job unsure. The gateway asks the
+provider for the tagged job at once and adopts it if found. If not, the job stays "submitting" (`provider.unconfirmed`)
+and its requests stay on it. The worker looks it up every 5 minutes and adopts it when it appears, or fails it at no
+cost an hour after the submission started and deletes its upload. Anthropic and OpenRouter take no tag: a batch is
+matched by its window, request count (and model), and not being followed already, and only a single match is adopted.
+xAI's batch id is stored right after the empty batch is made, before any request is added. What a submission uploads
+is noted on the row first. A refused create deletes it at once (at best effort, never hiding the refusal), and the
+retention pass sweeps what older failed submissions left.
+
+**Not chosen:** sending an unsure job's requests to their next route (they could run twice: the case this fixes);
+cancelling a job found late instead of adopting it (its requests would then fail though they ran and billed); treating
+a provider's own 500 or 503 as unsure (each would hold its requests for an hour; a provider that answered didn't make
+the job); making Anthropic's `custom_id`s unique per job to match on results (results exist only once the batch ends,
+up to 24 hours later); no migration (the row and its `provider` record already hold everything).
+
+**Revisit if:** Anthropic or OpenRouter add batch metadata or an idempotency key (tag and match on it instead), a
+provider's list call turns out to lag by more than the hour, or the alert for unconfirmed jobs that weren't found fires.

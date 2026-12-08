@@ -33,7 +33,8 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from urllib.parse import quote
+from datetime import UTC, datetime, timedelta
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -123,6 +124,54 @@ class LostLease(Exception):
     """Another worker holds this job now: stop working on it, and leave its row alone."""
 
 
+class Unconfirmed(Exception):
+    """The call that makes the provider's job got no clear answer (it timed out, the connection dropped after the request
+    went out, a gateway in between gave up), and the provider has no job tagged with this one's id yet. The provider may
+    have made it all the same, so the job stays ``submitting`` and is not sent anywhere else: the worker looks it up at
+    the provider until ``poller.ADOPT_GRACE`` and adopts it, or fails it (decision 108)."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def _when(value) -> datetime | None:
+    """A provider's timestamp (Unix seconds or milliseconds, or RFC 3339) as a datetime; None when there's none."""
+    if isinstance(value, (int, float)) or isinstance(value, str) and value.isdigit():
+        n = float(value)
+        return datetime.fromtimestamp(n / 1000 if n > 1e12 else n, UTC)
+    if isinstance(value, str) and value:
+        text = value.replace("Z", "+00:00")
+        m = re.match(r"^(.*?\.\d{6})\d*(.*)$", text)  # RFC 3339 allows any number of fraction digits; Python takes six
+        try:
+            d = datetime.fromisoformat(m.group(1) + m.group(2) if m else text)
+        except ValueError:
+            return None
+        return d if d.tzinfo else d.replace(tzinfo=UTC)
+    return None
+
+
+# A job made at the provider is looked for among those made this long before its submission started, up to this long
+# after (the submission's own limit, service.SUBMIT_LIMIT, and room for the two clocks).
+FIND_BEFORE = timedelta(minutes=10)
+FIND_AFTER = timedelta(minutes=40)
+FIND_PAGES = 20  # pages of a provider's list looked through at most
+
+
+def _window(job: dict) -> tuple[datetime, datetime]:
+    start = job.get("created_at") or datetime.now(UTC)
+    return start - FIND_BEFORE, start + FIND_AFTER
+
+
+def _maybe_made(e: BaseException) -> bool:
+    """Whether the provider may have made the job though the call that makes it failed: no answer came back (a time
+    limit, a cancelled task, a connection dropped after the request went out), or a gateway in between gave up (502,
+    504). A connection never made, and any other answer from the provider (a 4xx, a 500, a 503), means it didn't."""
+    if isinstance(e, BackendError):
+        return not e.unreachable and e.status in (502, 504)
+    return True
+
+
 class BatchAPI:
     """One backend's batch API. ``one_model``: a job may hold one model's requests only."""
 
@@ -173,6 +222,57 @@ class BatchAPI:
 
     # --- the interface
 
+    # The provider's job can be looked up by this job's id (find), so a submission that got no clear answer is adopted
+    # rather than lost (decision 108).
+    finds = False
+
+    async def create(self, job: dict, method: str, url: str, **kw) -> dict:
+        """The call that makes the provider's job. When it fails without a clear answer (_maybe_made), the job is marked
+        ``_unsure``: submit_within then looks for it at the provider instead of counting it refused, and nothing it
+        uploaded is deleted (the provider's job may be reading it)."""
+        try:
+            return await self._json(method, url, **kw)
+        except BaseException as e:
+            if _maybe_made(e):
+                job["_unsure"] = True
+            raise
+
+    async def find(self, job: dict) -> Submitted | None:
+        """The provider's job made for this one (tagged with its id), if there is one. Raises BackendError when the
+        provider can't be asked."""
+        return None
+
+    async def known(self, provider_id: str) -> bool:
+        """Whether another job of the gateway's already follows this provider job (a lookup that matches without a tag
+        must not take one of those)."""
+        if self.store is None or not hasattr(self.store, "batch_job_for_provider"):
+            return False
+        return await self.store.batch_job_for_provider(self.backend.name, provider_id) is not None
+
+    async def noted(self, job: dict, **provider) -> None:
+        """What a submission uploaded (a file's id, a bucket folder), on the job's row before the provider's job is
+        made: a submission cut short after this leaves something the worker can delete (cleanup)."""
+        job["provider"] = {**(job.get("provider") or {}), **provider}
+        if self.store is not None:
+            await self.store.update_batch_job(job["id"], provider=job["provider"])
+
+    async def cleanup(self, job: dict) -> None:
+        """Delete what a submission uploaded for a job the provider never made (its input file, its bucket object). One
+        already gone is fine. Raises BackendError when it can't be deleted now."""
+        return None
+
+    async def discard(self, job: dict) -> None:
+        """cleanup, at best effort: a failure is logged, never raised, so it can't hide why the submission failed."""
+        try:
+            await self.cleanup(job)
+        except Exception as e:  # noqa: BLE001 (the worker's retention pass tries again)
+            log.warning("couldn't delete what batch job %s uploaded to %s (tried again later): %s", job.get("id"), self.backend.name, e)
+
+    async def gone(self, job: dict) -> None:
+        """A submission failed: unless the provider may have made the job, delete what it uploaded."""
+        if not job.get("_unsure"):
+            await self.discard(job)
+
     def size(self, key: str, body: dict) -> int:
         """Roughly what one request adds to the job's upload, for splitting by ``max_bytes``."""
         return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()) + len(key) + 64
@@ -218,11 +318,39 @@ class AnthropicBatches(BatchAPI):
     def _headers(self) -> dict:
         return {"anthropic-version": self.cfg.anthropic_version or "2023-06-01"}
 
+    finds = True
+
     async def submit(self, job, requests):
         reqs = [{"custom_id": key, "params": {k: v for k, v in body.items() if k != "stream"}} for key, body in requests]
-        d = await self._json("POST", f"{self._base()}/v1/messages/batches", body={"requests": reqs}, headers=self._headers(),
-                             what="creating a message batch")
+        d = await self.create(job, "POST", f"{self._base()}/v1/messages/batches", body={"requests": reqs}, headers=self._headers(),
+                              what="creating a message batch")
         return await self.made(job, Submitted(str(d.get("id")), {"results_url": d.get("results_url")}))
+
+    async def find(self, job):
+        """A message batch has no name, metadata or idempotency key (platform.claude.com/docs/en/api/creating-message-batches),
+        so it's matched by what is known: made in the submission's window, with as many requests as the job, and not
+        followed by another job. Exactly one such batch is adopted; with two or more, none is."""
+        lo, hi = _window(job)
+        want = int(job.get("request_count") or 0)
+        found, after = [], None
+        for _ in range(FIND_PAGES):  # newest first
+            q = {"limit": 1000, **({"after_id": after} if after else {})}
+            d = await self._json("GET", f"{self._base()}/v1/messages/batches?{urlencode(q)}", headers=self._headers(), what="listing batches")
+            rows = [r for r in d.get("data") or [] if isinstance(r, dict)]
+            for r in rows:
+                at = _when(r.get("created_at"))
+                total = sum(int(v or 0) for v in (r.get("request_counts") or {}).values())
+                if at and lo <= at <= hi and (not want or total == want) and r.get("id") and not await self.known(str(r["id"])):
+                    found.append(r)
+            oldest = _when(rows[-1].get("created_at")) if rows else None
+            after = d.get("last_id")
+            if not d.get("has_more") or not after or (oldest and oldest < lo):
+                break
+        if len(found) > 1:
+            log.warning("batch job %s: %d message batches at %s could be it (%s): none is adopted", job.get("id"), len(found),
+                        self.backend.name, ", ".join(str(r["id"]) for r in found))
+            return None
+        return Submitted(str(found[0]["id"]), {"results_url": found[0].get("results_url")}) if found else None
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/v1/messages/batches/{job['provider_id']}", headers=self._headers(), what="checking a batch")
@@ -353,17 +481,47 @@ class OpenAIBatches(BatchAPI):
     def create_url(self) -> str:
         return f"{self._base()}/batches"
 
+    finds = True
+
     async def submit(self, job, requests):
         file_id = await self.upload(job, await asyncio.to_thread(lambda: _jsonl([self.line(job, key, body) for key, body in requests])))
+        await self.noted(job, input_file_id=file_id)
         try:
-            b = await self._json("POST", self.create_url(), what="creating a batch", body=self.create_body(job, file_id))
-        except BaseException:  # a refusal, and a submission cut short (its time limit, a shutdown): the upload isn't left behind
-            try:
-                await self._request("DELETE", f"{self._base()}/files/{file_id}", what="deleting a batch file")
-            except BackendError:
-                pass
+            b = await self.create(job, "POST", self.create_url(), what="creating a batch", body=self.create_body(job, file_id))
+        except BaseException:  # a refusal, and a submission cut short before the create call: the upload isn't left behind
+            await self.gone(job)
             raise
         return await self.made(job, Submitted(str(b.get("id")), {"input_file_id": file_id}))
+
+    async def cleanup(self, job):
+        file_id = (job.get("provider") or {}).get("input_file_id")
+        if file_id:
+            try:
+                await self._request("DELETE", f"{self._base()}/files/{file_id}", what="deleting a batch file")
+            except BackendError as e:
+                if e.status != 404:
+                    raise
+
+    def tagged(self, job: dict, b: dict) -> bool:
+        return (b.get("metadata") or {}).get("meritorder_job") == job["id"]
+
+    async def find(self, job):
+        """The batch whose ``metadata.meritorder_job`` is this job's id (set when it's made), among the batches listed
+        newest first, back to the submission's window."""
+        lo, _ = _window(job)
+        after = None
+        for _ in range(FIND_PAGES):
+            q = {"limit": 100, **({"after": after} if after else {})}
+            d = await self._json("GET", f"{self.create_url()}?{urlencode(q)}", what="listing batches")
+            rows = [r for r in d.get("data") or [] if isinstance(r, dict)]
+            for r in rows:
+                if self.tagged(job, r) and r.get("id"):
+                    return Submitted(str(r["id"]), {"input_file_id": r.get("input_file_id") or (job.get("provider") or {}).get("input_file_id")})
+            oldest = _when(rows[-1].get("created_at")) if rows else None
+            after = rows[-1].get("id") if rows else None
+            if not d.get("has_more") or not after or (oldest and oldest < lo):
+                return None
+        return None
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -464,6 +622,22 @@ class MistralBatches(OpenAIBatches):
         return {"input_files": [file_id], "endpoint": self.path(job), "model": job.get("model"), "timeout_hours": 24,
                 "metadata": {"meritorder_job": job["id"], "meritorder_batch": job["batch_id"]}}
 
+    async def find(self, job):
+        """The job whose ``metadata.meritorder_job`` is this job's id, among those made since the submission's window
+        (``created_after``, newest first)."""
+        lo, _ = _window(job)
+        for page in range(FIND_PAGES):
+            q = {"page": page, "page_size": 100, "created_after": lo.isoformat().replace("+00:00", "Z"), "order_by": "-created"}
+            d = await self._json("GET", f"{self.create_url()}?{urlencode(q)}", what="listing batch jobs")
+            rows = [r for r in d.get("data") or [] if isinstance(r, dict)]
+            for r in rows:
+                if self.tagged(job, r) and r.get("id"):
+                    files = r.get("input_files") or []
+                    return Submitted(str(r["id"]), {"input_file_id": files[0] if files else (job.get("provider") or {}).get("input_file_id")})
+            if len(rows) < 100:
+                return None
+        return None
+
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/batch/jobs/{job['provider_id']}", what="checking a batch job")
         status = str(d.get("status") or "").upper()
@@ -504,11 +678,33 @@ class OpenRouterBatches(BatchAPI):
     def path(self, job: dict) -> str:
         return "/v1/embeddings" if job.get("endpoint") == "embeddings" else "/v1/chat/completions"
 
+    finds = True
+
     async def submit(self, job, requests):
         reqs = [{"custom_id": key, "body": {k: v for k, v in body.items() if k not in ("stream", "stream_options")}} for key, body in requests]
-        d = await self._json("POST", f"{self._base()}/batches", what="creating a batch", body={
+        d = await self.create(job, "POST", f"{self._base()}/batches", what="creating a batch", body={
             "endpoint": self.path(job), "model": job.get("model"), "completion_window": "24h", "requests": reqs})
         return await self.made(job, Submitted(str(d.get("id")), {}))
+
+    async def find(self, job):
+        """OpenRouter's batch takes no metadata (openrouter.ai/docs/guides/features/batch-api), so it's matched as
+        Anthropic's is: the job's model, made in the submission's window, with as many requests, not followed by another
+        job; exactly one. Its list call's fields aren't documented: they're read as its batch object's."""
+        lo, hi = _window(job)
+        want = int(job.get("request_count") or 0)
+        d = await self._json("GET", f"{self._base()}/batches?limit=100", what="listing batches")
+        found = []
+        for r in d.get("data") or d.get("batches") or []:
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            at, total = _when(r.get("created_at")), int((r.get("request_counts") or {}).get("total") or 0)
+            if (at and lo <= at <= hi and (not want or total == want) and (not job.get("model") or r.get("model") in (None, job["model"]))
+                    and not await self.known(str(r["id"]))):
+                found.append(r)
+        if len(found) > 1:
+            log.warning("batch job %s: %d batches at %s could be it: none is adopted", job.get("id"), len(found), self.backend.name)
+            return None
+        return Submitted(str(found[0]["id"]), {}) if found else None
 
     async def _batch(self, job: dict) -> dict:
         return await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -565,6 +761,9 @@ class XaiBatches(BatchAPI):
     async def submit(self, job, requests):
         d = await self._json("POST", f"{self._base()}/batches", body={"name": job["id"]}, what="creating a batch")
         bid = str(d.get("batch_id") or d.get("id") or "")
+        # On the job's row before any request is added: what's added from here on is billed, and a submission cut short
+        # leaves a batch the worker follows. (An empty batch, from a create call that got no answer, bills nothing.)
+        await self.made(job, Submitted(bid, {}))
         try:
             for i in range(0, len(requests), self.PIECE):
                 rows = [{"batch_request_id": key, "batch_request": {"chat_get_completion": {k: v for k, v in body.items() if k != "stream"}}}
@@ -656,9 +855,45 @@ class GeminiBatches(BatchAPI):
         up = await self._json("POST", url, content=data, headers={"x-goog-upload-offset": "0", "x-goog-upload-command": "upload, finalize",
                                                                     "content-type": "application/jsonl"}, what="uploading a batch file")
         name = str((up.get("file") or {}).get("name") or "")
-        op = await self._json("POST", f"{self._base()}/models/{gemini.model_id(job['model'])}:{method}", what="creating a batch",
-                              body={"batch": {"display_name": job["id"], "input_config": {"file_name": name}}})
+        await self.noted(job, input_file=name)
+        try:
+            op = await self.create(job, "POST", f"{self._base()}/models/{gemini.model_id(job['model'])}:{method}", what="creating a batch",
+                                   body={"batch": {"display_name": job["id"], "input_config": {"file_name": name}}})
+        except BaseException:  # the uploaded file isn't left behind (the Files API would keep it for 48 hours)
+            await self.gone(job)
+            raise
         return await self.made(job, Submitted(str(op.get("name") or (op.get("metadata") or {}).get("name")), {"input_file": name}))
+
+    finds = True
+
+    async def cleanup(self, job):
+        name = (job.get("provider") or {}).get("input_file")
+        if name:
+            try:
+                await self._request("DELETE", f"{self._base()}/{name}", what="deleting a batch file")
+            except BackendError as e:
+                if e.status != 404:
+                    raise
+
+    async def find(self, job):
+        """The batch whose display name is this job's id (``batches.list``: operations that carry the batch as their
+        metadata)."""
+        token = None
+        for _ in range(FIND_PAGES):
+            q = {"pageSize": 100, **({"pageToken": token} if token else {})}
+            d = await self._json("GET", f"{self._base()}/batches?{urlencode(q)}", what="listing batches")
+            for op in d.get("operations") or d.get("batches") or []:
+                if not isinstance(op, dict):
+                    continue
+                meta = op.get("metadata") or op
+                name = op.get("name") or meta.get("name")
+                if name and job["id"] in (meta.get("displayName"), meta.get("display_name")):
+                    src = (meta.get("inputConfig") or {}).get("fileName")
+                    return Submitted(str(name), {"input_file": src or (job.get("provider") or {}).get("input_file")})
+            token = d.get("nextPageToken")
+            if not token:
+                return None
+        return None
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/{job['provider_id']}", what="checking a batch")
@@ -779,6 +1014,25 @@ class BucketBatches(BatchAPI):
         for name in await self.list(self.folder(job) + "/"):
             await self.delete(name)
 
+    async def cleanup(self, job):
+        """The job's input object. Its name follows from the job's id, so it's found even when nothing was noted."""
+        await self.delete(f"{(job.get('provider') or {}).get('folder') or self.folder(job)}/input.jsonl")
+
+    async def put_input(self, job: dict, folder: str, data: bytes) -> None:
+        await self.noted(job, folder=folder)
+        try:
+            await self.put(f"{folder}/input.jsonl", data)
+        except BaseException:  # a write that failed part way may have left the object
+            await self.gone(job)
+            raise
+
+    async def make(self, job: dict, url: str, body: dict, auth: BackendAuthProvider | None = None, what: str = "") -> dict:
+        try:
+            return await self.create(job, "POST", url, body=body, auth=auth, what=what)
+        except BaseException:  # refused: the input object isn't left in the bucket
+            await self.gone(job)
+            raise
+
 
 # ====================================================================== Bedrock
 
@@ -814,14 +1068,30 @@ class BedrockBatches(BucketBatches):
                 rows.append({"recordId": key, "modelInput": {"anthropic_version": "bedrock-2023-05-31", **body}})
             return _jsonl(rows)
 
-        await self.put(f"{folder}/input.jsonl", await asyncio.to_thread(build))
-        name = re.sub(r"[^a-zA-Z0-9-]", "-", f"mo-{job['id']}")[:63]
-        d = await self._json("POST", f"{self._control()}/model-invocation-job", auth=self.signer("bedrock"), what="creating a batch job", body={
-            "jobName": name, "roleArn": self.cfg.batch.role_arn, "modelId": job["model"], "clientRequestToken": job["id"],
+        await self.put_input(job, folder, await asyncio.to_thread(build))
+        # clientRequestToken: Bedrock makes one job per token, so the same create call sent twice can't make two.
+        d = await self.make(job, f"{self._control()}/model-invocation-job", auth=self.signer("bedrock"), what="creating a batch job", body={
+            "jobName": self.job_name(job), "roleArn": self.cfg.batch.role_arn, "modelId": job["model"], "clientRequestToken": job["id"],
             "inputDataConfig": {"s3InputDataConfig": {"s3Uri": f"s3://{self.bucket()}/{folder}/input.jsonl", "s3InputFormat": "JSONL"}},
             "outputDataConfig": {"s3OutputDataConfig": {"s3Uri": f"s3://{self.bucket()}/{folder}/output/"}},
             "timeoutDurationInHours": 24})
         return await self.made(job, Submitted(str(d.get("jobArn")), {"folder": folder}))
+
+    finds = True
+
+    def job_name(self, job: dict) -> str:
+        return re.sub(r"[^a-zA-Z0-9-]", "-", f"mo-{job['id']}")[:63]
+
+    async def find(self, job):
+        """The job named for this one (``ListModelInvocationJobs`` with ``nameContains``), or made with its id as the
+        client request token."""
+        name = self.job_name(job)
+        d = await self._json("GET", f"{self._control()}/model-invocation-jobs?{urlencode({'nameContains': name, 'maxResults': 100})}",
+                             auth=self.signer("bedrock"), what="listing batch jobs")
+        for r in d.get("invocationJobSummaries") or []:
+            if isinstance(r, dict) and r.get("jobArn") and (r.get("jobName") == name or r.get("clientRequestToken") == job["id"]):
+                return Submitted(str(r["jobArn"]), {"folder": self.folder(job)})
+        return None
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._control()}/model-invocation-job/{quote(job['provider_id'], safe='')}", auth=self.signer("bedrock"),
@@ -852,6 +1122,11 @@ class BedrockBatches(BucketBatches):
 
 
 # ====================================================================== Vertex AI
+
+
+def _label(value: str) -> str:
+    """A Vertex AI label value: lowercase letters, digits, - and _, at most 63 characters."""
+    return re.sub(r"[^a-z0-9_-]", "-", str(value).lower())[:63]
 
 
 class VertexBatches(BucketBatches):
@@ -890,13 +1165,27 @@ class VertexBatches(BucketBatches):
 
     async def submit(self, job, requests):
         folder = self.folder(job)
-        await self.put(f"{folder}/input.jsonl", await asyncio.to_thread(lambda: _jsonl([self._line(k, b) for k, b in requests])))
-        parent = f"projects/{self.cfg.project}/locations/{self.region()}"
-        d = await self._json("POST", f"{self._host()}/v1/{parent}/batchPredictionJobs", what="creating a batch prediction job", body={
+        await self.put_input(job, folder, await asyncio.to_thread(lambda: _jsonl([self._line(k, b) for k, b in requests])))
+        d = await self.make(job, f"{self._host()}/v1/{self._parent()}/batchPredictionJobs", what="creating a batch prediction job", body={
             "displayName": job["id"], "model": self._model(job["model"]),
+            "labels": {"meritorder_job": _label(job["id"]), "meritorder_batch": _label(job["batch_id"])},
             "inputConfig": {"instancesFormat": "jsonl", "gcsSource": {"uris": [f"gs://{self.bucket()}/{folder}/input.jsonl"]}},
             "outputConfig": {"predictionsFormat": "jsonl", "gcsDestination": {"outputUriPrefix": f"gs://{self.bucket()}/{folder}/output"}}})
         return await self.made(job, Submitted(str(d.get("name")), {"folder": folder}))
+
+    finds = True
+
+    def _parent(self) -> str:
+        return f"projects/{self.cfg.project}/locations/{self.region()}"
+
+    async def find(self, job):
+        """The job whose display name is this job's id (the list call's ``filter``)."""
+        q = urlencode({"filter": f'displayName="{job["id"]}"', "pageSize": 100})
+        d = await self._json("GET", f"{self._host()}/v1/{self._parent()}/batchPredictionJobs?{q}", what="listing batch prediction jobs")
+        for r in d.get("batchPredictionJobs") or []:
+            if isinstance(r, dict) and r.get("name") and r.get("displayName") == job["id"]:
+                return Submitted(str(r["name"]), {"folder": self.folder(job)})
+        return None
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._host()}/v1/{job['provider_id']}", what="checking a batch prediction job")
@@ -932,6 +1221,8 @@ class VertexBatches(BucketBatches):
 
     async def purge(self, job):
         await super().purge(job)
+        if not job.get("provider_id"):
+            return
         try:
             await self._request("DELETE", f"{self._host()}/v1/{job['provider_id']}", what="deleting a batch prediction job")
         except BackendError as e:
@@ -995,6 +1286,7 @@ async def submit_within(api: BatchAPI, job: dict, requests: list[tuple[str, dict
     """``api.submit`` with a time limit (TimeoutError past it). A submission that doesn't finish after the provider made the
     job (the limit, a cancelled task) cancels the provider's job, where the API can: nothing is left running untracked."""
     job.pop("_made", None)
+    job.pop("_unsure", None)
     try:
         return await asyncio.wait_for(api.submit(job, requests), seconds)
     except BaseException as e:
@@ -1005,7 +1297,30 @@ async def submit_within(api: BatchAPI, job: dict, requests: list[tuple[str, dict
             except Exception as err:  # noqa: BLE001 (reported; the job's row has the provider's id for whoever looks)
                 log.warning("batch job %s on %s was made (%s) but its submission didn't finish, and it couldn't be cancelled: %s",
                             job["id"], job.get("backend"), made, err)
+        elif not made and job.get("_unsure") and not isinstance(e, asyncio.CancelledError):
+            # The provider may have made the job without saying so: ask it, by the job's tag, before anything else is
+            # decided. Found: the job is this one's, followed as if the call had answered. Not found (yet): Unconfirmed,
+            # and the worker keeps looking. (A shutdown, CancelledError, leaves the row "submitting" for the worker too.)
+            why = e.message if isinstance(e, BackendError) else f"no answer within {seconds / 60:g} minutes" if isinstance(e, TimeoutError) else repr(e)
+            found = await look_for(api, job)
+            if found is not None:
+                log.warning("batch job %s on %s: the create call failed (%s), but the provider has the job (%s): adopted",
+                            job["id"], job.get("backend"), why, found.provider_id)
+                return await api.made(job, found)
+            raise Unconfirmed(f"{job.get('backend') or api.backend.name}: the provider didn't confirm the job ({why}), and may "
+                              "still have made it") from e
         raise
+
+
+async def look_for(api: BatchAPI, job: dict, seconds: float = 60) -> Submitted | None:
+    """``api.find`` at best effort: None when the provider has no such job, or can't be asked now."""
+    if not api.finds:
+        return None
+    try:
+        return await asyncio.wait_for(api.find(job), seconds)
+    except Exception as e:  # noqa: BLE001 (the worker asks again)
+        log.warning("couldn't look batch job %s up at %s: %s", job.get("id"), api.backend.name, e)
+        return None
 
 
 def batch_api_for(backend: Backend, settings: BatchesConfig, store=None, content=None) -> BatchAPI | None:

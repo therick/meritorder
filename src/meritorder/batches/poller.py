@@ -57,6 +57,11 @@ LEASE_SECONDS = 900
 # A job still "submitting" this long after its submission started: the gateway stopped part way (it gives a provider
 # service.SUBMIT_LIMIT to take a job, and restarts the job's clock as it goes).
 STUCK = timedelta(minutes=30)
+# A job left "submitting" without the provider's id is looked up at the provider (reconcile) every FIND_EVERY, until this
+# long after its submission started; then, not found, it fails. A provider that can't be asked is asked until GIVE_UP.
+ADOPT_GRACE = timedelta(hours=1)
+FIND_EVERY = timedelta(minutes=5)
+GIVE_UP = timedelta(hours=24)
 # An ended job whose results can't be read: a provider that no longer has them (404, 410) is asked this often, and one
 # that fails any other way for this long after the job ended. Then its requests fail and the batch can end.
 GONE_TRIES = 5
@@ -242,7 +247,9 @@ class BatchPoller:
             await store.update_batch_job(job["id"], self.owner, release=True, status="failed", error="its batch is gone")
             return
         if job["status"] == "submitting":
-            if datetime.now(UTC) - job["created_at"] < STUCK:
+            # Unconfirmed: the submitter is done with it (its create call got no clear answer), so it's looked up now.
+            unconfirmed = (job.get("provider") or {}).get("unconfirmed")
+            if datetime.now(UTC) - job["created_at"] < STUCK and not unconfirmed:
                 await store.update_batch_job(job["id"], self.owner, release=True, next_poll_at=self._later(0))
                 return
             if job.get("provider_id") and self.api(job["backend"]) is not None:
@@ -253,10 +260,23 @@ class BatchPoller:
                 await store.update_batch_job(job["id"], self.owner, release=True, status="running",
                                              next_poll_at=datetime.now(UTC) + timedelta(seconds=self.settings.poll_seconds))
                 return
-            # The gateway stopped before it heard back from the provider: whatever the provider made isn't tracked. The job
-            # is stored as failed once its requests are settled (settle).
-            job = {**job, "status": "failed", "ended_at": datetime.now(UTC), "error": "the gateway stopped before the provider confirmed the job"}
+            if await self.reconcile(b, job):
+                return
+            # Not at the provider (or it can't be asked), past the grace period: the job failed. What it uploaded is
+            # deleted, and it's stored as failed once its requests are settled (settle).
+            api = self.api(job["backend"])
+            if api is not None:
+                await api.discard(job)
+            why = unconfirmed or "the gateway stopped before the provider confirmed the job"
+            if api is not None and api.finds:
+                why += f"; {job['backend']} has no job tagged {job['id']}"
+            job = {**job, "status": "failed", "ended_at": datetime.now(UTC), "error": why[:500]}
             await self.settle(b, job, None)
+            if unconfirmed:
+                await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) wasn't confirmed by {job['backend']}, and no job made for it "
+                                    f"was found there within {ADOPT_GRACE.total_seconds() / 3600:g} h: its {job['request_count']} requests "
+                                    "failed at no cost. If one turns up at the provider, it isn't followed.", state=self.ctx.state,
+                                    title="Batch job not confirmed", page="reports", team=b.get("team"))
             await self.finish(b["id"])
             return
         if job["api"] == "gpu" and job["status"] == "running":
@@ -346,6 +366,43 @@ class BatchPoller:
                     raise
                 await self.unread(b, job, e)
             await self.finish(b["id"])
+
+    async def reconcile(self, b: dict, job: dict) -> bool:
+        """A job left "submitting" with no provider id: its create call got no clear answer, or its submitter stopped. The
+        provider may have made it, and would run and bill it with nobody following. So the provider is asked for the job
+        tagged with this one's id (providers.BatchAPI.find): found, it's adopted (its id stored, polled and settled as
+        any job); not found, it's asked again until ADOPT_GRACE after the submission started. Nothing is submitted again.
+        Returns False when the job is to fail: not found by then, or a provider that can't be asked (decision 108)."""
+        store = self.ctx.store
+        api = self.api(job["backend"])
+        if api is None or not api.finds:
+            return False
+        now = datetime.now(UTC)
+        age = now - job["created_at"]
+        await self.owned(job)
+        err: BackendError | None = None
+        try:
+            found = await api.find(job)
+        except BackendError as e:
+            found, err = None, e
+        if found is not None:
+            log.warning("batch job %s on %s: the provider has it (%s), though its submission wasn't confirmed: adopted",
+                        job["id"], job["backend"], found.provider_id)
+            await store.update_batch_job(job["id"], self.owner, release=True, status="running", provider_id=found.provider_id,
+                                         provider={**(job.get("provider") or {}), **found.provider, "adopted": now.isoformat()},
+                                         failures=0, next_poll_at=now)
+            return True
+        if age < ADOPT_GRACE or (err is not None and age < GIVE_UP):
+            if err is not None:
+                log.warning("batch job %s: couldn't ask %s whether it has the job (tried again): %s", job["id"], job["backend"], err.message)
+                if age >= ADOPT_GRACE and await alerts._once(self.ctx.state, f"alert:batch-find:{job['id']}", 6 * 3600):
+                    await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) wasn't confirmed by {job['backend']}, and {job['backend']} "
+                                        f"can't be asked whether it has it ({err.message}). The worker keeps asking for a day.",
+                                        state=self.ctx.state, title="Batch job not confirmed", page="reports", team=b.get("team"))
+            await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + (1 if err else 0),
+                                         next_poll_at=now + FIND_EVERY)
+            return True
+        return False
 
     async def unread(self, b: dict, job: dict, e: BackendError) -> None:
         """An ended job whose results couldn't be read. It's tried again; but a provider that no longer has them (the file
@@ -484,13 +541,20 @@ class BatchPoller:
         for b in await store.batches_to_purge(before):
             ok = True
             for j in await store.batch_jobs(b["id"]):
-                if j.get("purged_at") or not j.get("provider_id"):
+                if j.get("purged_at"):
+                    continue
+                if not j.get("provider_id") and (j["api"] == "gpu" or j["status"] != "failed"):
                     continue
                 api = GpuBatches.detached(self.settings, self.content) if j["api"] == "gpu" else self.api(j["backend"])
+                if api is None and not j.get("provider_id"):
+                    continue  # nothing of it ran; what it uploaded is swept if its backend comes back before the batch is purged
                 try:
                     if api is None:
                         raise BackendError(503, f"{j['backend']} isn't enabled")
-                    await api.purge(j)
+                    if j.get("provider_id"):
+                        await api.purge(j)
+                    else:  # a submission that failed: whatever it uploaded and left behind (a bucket object, an input file)
+                        await api.cleanup(j)
                     await store.update_batch_job(j["id"], purged_at=datetime.now(UTC))
                 except BackendError as e:
                     ok = False

@@ -111,9 +111,11 @@ async def test_a_job_waiting_its_turn_to_be_submitted_isnt_taken_for_a_stopped_g
     assert (await gw.store.get_batch(bid))["outcome"] == "completed"
 
 
-async def test_a_provider_too_slow_to_take_a_job_hands_it_to_the_next_route(setup, monkeypatch):  # noqa: F811
+async def test_a_provider_too_slow_to_answer_the_create_call_keeps_the_job_for_the_worker_to_look_up(setup, monkeypatch):  # noqa: F811
     """A submission is cut off well before the worker would take the job for a stopped gateway's, so the two can't both
-    decide what happened to it. The provider counts as having refused it."""
+    decide what happened to it. A create call that got no answer may still have made the job, so its requests aren't
+    sent to the next route (they could run twice): the job stays "submitting" for the worker to adopt or fail
+    (decision 108, test_batch_orphans.py)."""
     from meritorder.batches import poller, service
 
     assert service.SUBMIT_LIMIT < poller.STUCK
@@ -123,13 +125,16 @@ async def test_a_provider_too_slow_to_take_a_job_hands_it_to_the_next_route(setu
     async def hangs(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/messages/batches":
             await asyncio.sleep(1)
+        if request.method == "GET" and request.url.path == "/v1/messages/batches":
+            return httpx.Response(200, json={"data": [], "has_more": False})
         return fake(request)
 
     gw.backends["anthropic"].client = httpx.AsyncClient(transport=httpx.MockTransport(hangs))
     r = await c.post("/v1/messages/batches", headers=auth(), json={"requests": lines(("a", "big", "hi"))})
-    assert r.status_code == 200 and r.json()["meritorder"]["providers"] == {"mock-anthropic": 1}
-    failed = [j for j in await gw.store.batch_jobs(r.json()["id"]) if j["backend"] == "anthropic"][0]
-    assert failed["status"] == "failed" and "didn't take the job within" in failed["error"]
+    assert r.status_code == 200 and r.json()["meritorder"]["providers"] == {"anthropic": 1}
+    job = [j for j in await gw.store.batch_jobs(r.json()["id"]) if j["backend"] == "anthropic"][0]
+    assert job["status"] == "submitting" and "didn't confirm the job" in job["provider"]["unconfirmed"]
+    assert [j["backend"] for j in await gw.store.batch_jobs(r.json()["id"])] == ["anthropic"]  # not sent anywhere else
 
 
 async def test_a_job_settled_long_after_it_ended_lands_in_the_ledger_when_it_is_counted(setup):  # noqa: F811
