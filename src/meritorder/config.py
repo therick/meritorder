@@ -1790,6 +1790,12 @@ class BatchesConfig(BaseModel):
     # the objects in Bedrock's and Vertex AI's buckets, what it holds for GPU work. Also how long an uploaded input file no
     # batch used is kept.
     retention_days: float = Field(default=7.0, gt=0)
+    # The most requests in one batch, and the largest input file a batch is made from. Planning a batch (routing and
+    # estimating every request) is work in the gateway process, so both are bounded. Defaults: the client APIs' own
+    # limits. max_requests None: 50,000 for an OpenAI batch, 100,000 for an Anthropic message batch (a message batch's
+    # size is bounded by its request body, 256 MB). max_file_mb 200: OpenAI's limit for a batch input file.
+    max_requests: int | None = Field(default=None, ge=1)
+    max_file_mb: float = Field(default=200.0, gt=0)
     # The key that seals what the gateway holds for batches (uploads until their batch is handed on, GPU work): any
     # string, the same on every gateway. Without one, only in-memory development storage takes files.
     key_env: str = "MERITORDER_BATCH_KEY"

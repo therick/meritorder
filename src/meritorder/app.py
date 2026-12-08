@@ -162,7 +162,13 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         await gw.state.close()
         await gw.store.close()
 
-    app = FastAPI(title="Merit Order", version=__version__, lifespan=lifespan)
+    # FastAPI's interactive API pages (/docs, /redoc) run scripts from a CDN, on the origin the console's session cookie
+    # belongs to and outside the console's Content-Security-Policy: whoever controls that CDN path could act as any
+    # admin who opened one. So they're off unless MERITORDER_API_DOCS=on (for development, never where people sign in).
+    # /openapi.json, the description they draw, is plain JSON and stays.
+    docs = os.environ.get("MERITORDER_API_DOCS", "off").strip().lower() in ("1", "on", "true", "yes")
+    app = FastAPI(title="Merit Order", version=__version__, lifespan=lifespan, docs_url="/docs" if docs else None,
+                  redoc_url="/redoc" if docs else None)
     app.state.gateway = gw
     app.add_middleware(AuthFirst, authenticate=lambda request: gw.authn.authenticate_console(request))  # innermost: after the limits
     app.add_middleware(BodyLimit)

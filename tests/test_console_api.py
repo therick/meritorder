@@ -159,10 +159,67 @@ async def test_attention_recent_alerts_scoped_and_aged(client, gateway):
     now = datetime.now(UTC)
     await gateway.state.push_alert({"ts": (now - timedelta(hours=30)).isoformat(), "title": "old", "level": "warning"})
     await gateway.state.push_alert({"ts": now.isoformat(), "title": "ops only", "team": "ops", "level": "info"})
-    await gateway.state.push_alert({"ts": now.isoformat(), "title": "everyone", "level": "warning", "page": "teams"})
+    await gateway.state.push_alert({"ts": now.isoformat(), "title": "everyone", "level": "warning", "page": "backends", "shared": True})
+    await gateway.state.push_alert({"ts": now.isoformat(), "title": "the organization's", "level": "warning", "page": "reports"})
+    await gateway.state.push_alert({"ts": now.isoformat(), "title": "ours", "team": "default", "level": "info"})
     await gateway.state.push_alert({"title": "no timestamp"})
     await gateway.state.push_alert({"ts": "not a date", "title": "bad timestamp"})
     org = titles(await get(client, "/v1/console/attention"))
     assert "everyone" in org and "ops only" in org and "old" not in org and "no timestamp" not in org
+    assert "the organization's" in org and "ours" in org
     lead = titles(await get(client, "/v1/console/attention", LEAD_KEY))
-    assert "everyone" in lead and "ops only" not in lead
+    assert "everyone" in lead and "ours" in lead and "ops only" not in lead
+    assert "the organization's" not in lead  # no team isn't "everyone": only what's marked as shared
+
+
+async def test_a_team_lead_sees_their_teams_alerts_not_the_organizations(client, gateway):
+    """Alerts raised without a team used to reach every team lead: another team's person's spend spike, the
+    organization's budget and digest, bill totals. A lead sees their own team's, and the ones raised as everyone's."""
+    from meritorder import alerts
+    from meritorder.billing import check_gaps
+    from meritorder.config import BillSource
+
+    now = datetime.now(UTC)
+    for user, team in (("mallory-on-research", "research"), ("alice", "default")):
+        await gateway.store.record(ledger_row(user_id=user, team=team, actual_cost=250.0, ts=now - timedelta(minutes=5)))
+    assert len(await alerts.check_spikes(gateway.store, gateway.state, now)) == 2
+    gateway.cfg.safeguards.org_budget_usd_month = 100.0
+    assert any("Organization spend" in m for m in await alerts.check_budgets(gateway.cfg, gateway.store, gateway.state))
+    await alerts.weekly_digest(gateway.cfg, gateway.store, gateway.state, now, force=True)
+    await alerts.notify("Weekly LLM spend for the organization: $500.00", state=gateway.state, title="Weekly digest: organization", level="info")
+    # A provider's bill against the ledger: finance's and admins' (Reports → Bills), with the bill's totals in the text.
+    day = (now - timedelta(days=10)).date()
+    gateway.cfg.billing.sources = [BillSource(name="anthropic", type="anthropic")]
+    await gateway.store.replace_bill_lines("anthropic", day - timedelta(days=1), now.date(), [
+        {"source": "anthropic", "day": day, "line": "claude · output", "model": "claude", "kind": "output", "deployment": None, "cost": 4321.0,
+         "tokens": 1, "detail": {}}])
+    await gateway.store.set_setting("billing_status", {"anthropic": {"ok": True, "fetched_at": "x", "covered_from": "2026-01-01"}})
+    assert await check_gaps(gateway.cfg, gateway.store, gateway.state, now.date())
+    await alerts.outage(gateway.state, "mock-openai", None, "HTTP 500", 30, ["mock-anthropic"])
+
+    org = titles(await get(client, "/v1/console/attention"))
+    lead = await get(client, "/v1/console/attention", LEAD_KEY)  # lee leads team "default"
+    text = str(lead)
+    assert "Spend spike: mallory-on-research" in org and "mallory-on-research" not in text
+    assert "Spend spike: alice" in titles(lead)  # their own team's person
+    assert "Bill differs from the ledger: anthropic" in org and "4,321" not in text and "Bill differs" not in text
+    assert "Weekly digest: organization" in org and "Weekly digest: organization" not in titles(lead)
+    assert "Weekly digest: default" in titles(lead) and "Weekly digest: research" not in titles(lead)
+    assert not any("Organization" in t for t in titles(lead)) and any("Organization spend" in t for t in org)
+    assert "mock-openai is failing" in titles(lead) and "mock-openai is failing" in org  # what every team uses
+    # What the alert list holds says whose each is.
+    stored = {a["title"]: a for a in await gateway.state.recent_alerts(50)}
+    assert stored["Spend spike: mallory-on-research"]["team"] == "research" and stored["Spend spike: alice"]["team"] == "default"
+    assert stored["mock-openai is failing"]["shared"] is True and stored["Bill differs from the ledger: anthropic"]["shared"] is False
+    assert stored["Bill differs from the ledger: anthropic"]["team"] is None
+
+
+async def test_a_spend_spike_goes_to_the_team_most_of_it_is_on(store, state):
+    from meritorder import alerts
+
+    now = datetime.now(UTC)
+    for team, cost in (("default", 20.0), ("research", 230.0)):  # one person, keys on two teams
+        await store.record(ledger_row(user_id="pat", team=team, actual_cost=cost, ts=now - timedelta(minutes=5)))
+    assert len(await alerts.check_spikes(store, state, now)) == 1
+    [alert] = await state.recent_alerts(5)
+    assert alert["team"] == "research" and alert["shared"] is False

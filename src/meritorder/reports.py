@@ -30,6 +30,7 @@ from . import sky_clouds, spend
 from .auth import AuthError, Principal
 from .classifier import LEVEL_MEANINGS, label
 from .config import LevelRules
+from .export import csv_cell  # the same guard the CLI's CSV export uses
 from .store import (
     LEDGER_FIELDS,
     SORT_RANGE,
@@ -201,18 +202,6 @@ def _totals(rows: list[dict]) -> dict:
         for f in t:
             t[f] += r.get(f) or 0
     return {k: round(v, 6) if isinstance(v, float) else v for k, v in t.items()}
-
-
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def csv_cell(value):
-    """A text cell a spreadsheet would read as a formula (it starts with = + - @, a tab or a carriage return) gets a
-    leading apostrophe, so a client-chosen value (a session id, a tag, a model name) can't run as one when an admin
-    opens the CSV. Numbers are left as they are."""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
 
 
 class _SafeWriter:

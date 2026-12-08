@@ -33,12 +33,39 @@ function takeOldKey(): string | null {
 
 const inviteToken = () => (location.hash.startsWith("#invite=") ? decodeURIComponent(location.hash.slice(8)) : null);
 
-/** Why an SSO sign-in failed: the gateway sends the browser back to /ui/#sso-error=<message>. Read once, then cleared. */
+/** Why an SSO sign-in failed, by the code the gateway sends (accounts.py, SSO_ERRORS). The sentences live here: the
+ * fragment of a link is anyone's to write, so nothing from it is shown. */
+const SSO_ERRORS: Record<string, string> = {
+  not_set_up: "single sign-on isn't set up on this gateway",
+  provider_unreachable: "couldn't reach the identity provider",
+  expired: "that sign-in expired or was already used; try again",
+  other_browser: "that sign-in was started in another browser; start it again here",
+  no_code: "the identity provider sent no authorization code",
+  provider_refused: "the identity provider refused the sign-in",
+  invalid_token: "the identity provider's token couldn't be verified for this sign-in",
+  email_unverified: "this account's email address isn't verified; verify it with your identity provider and sign in again",
+  wrong_domain: "sign-in is limited to this organization's accounts, and this one isn't one of them",
+  account_disabled: "this account is disabled; contact your Merit Order admin",
+  refused: "the gateway refused this account; your Merit Order admin can see why in the gateway's log",
+};
+/** OAuth and OpenID Connect error codes a provider may give, shown after "refused the sign-in". */
+const OAUTH_ERRORS = new Set(["access_denied", "invalid_request", "invalid_client", "invalid_grant", "invalid_scope", "unauthorized_client",
+  "unsupported_response_type", "server_error", "temporarily_unavailable", "interaction_required", "login_required",
+  "account_selection_required", "consent_required", "no_id_token"]);
+
+export function ssoErrorMessage(fragment: string): string {
+  const [code, detail] = fragment.split(".", 2);
+  if (!Object.hasOwn(SSO_ERRORS, code)) return "Single sign-on didn't work. Try again, or ask your Merit Order admin.";
+  const why = code === "provider_refused" && detail && OAUTH_ERRORS.has(detail) ? ` (${detail})` : "";
+  return `Single sign-on didn't work: ${SSO_ERRORS[code]}${why}`;
+}
+
+/** The gateway sends the browser back to /ui/#sso-error=<code> when an SSO sign-in fails. Read once, then cleared. */
 function takeSsoError(): string | null {
   if (!location.hash.startsWith("#sso-error=")) return null;
-  const message = decodeURIComponent(location.hash.slice(11));
+  const fragment = location.hash.slice(11);
   history.replaceState(null, "", location.pathname);
-  return `Single sign-on didn't work: ${message}`;
+  return ssoErrorMessage(fragment);
 }
 
 type Page = { id: string; label: string; roles: string[] };

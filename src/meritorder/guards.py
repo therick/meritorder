@@ -150,7 +150,9 @@ class SecurityHeaders:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        console = scope.get("path", "").startswith("/ui")
+        path = scope.get("path", "")
+        console = path.startswith("/ui")
+        api_docs = path in ("/docs", "/redoc")  # only served with MERITORDER_API_DOCS=on (app.py): never in a frame
 
         async def with_headers(msg):
             if msg["type"] == "http.response.start":
@@ -158,6 +160,8 @@ class SecurityHeaders:
                 headers.append((b"x-content-type-options", b"nosniff"))
                 if console:
                     headers.extend(_CONSOLE_HEADERS)
+                elif api_docs:
+                    headers.extend([(b"x-frame-options", b"DENY"), (b"referrer-policy", b"no-referrer")])
                 msg = {**msg, "headers": headers}
             await send(msg)
 

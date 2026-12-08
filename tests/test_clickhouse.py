@@ -532,7 +532,8 @@ async def test_cycles_catch_up_after_an_outage_and_skip_hours_another_copy_holds
     await src.set_setting(STATE_KEY, {"from": "2026-11-01T00:00:00+00:00", "through": (NOW - timedelta(days=2)).isoformat()})
     await add(src, *range(0, 3 * 24 * 60, 120))
     res = await Copier(src, rep).run_once(NOW)
-    copied = sum(1 for r in src.ledger if r["ts"] >= (NOW - timedelta(days=2)).replace(minute=0))
+    # From 3 hours before it was last complete: a row written during the outage can be that much older than its write.
+    copied = sum(1 for r in src.ledger if r["ts"] >= (NOW - timedelta(days=2, hours=3)).replace(minute=0))
     assert res.copied == copied and (await src.get_setting(STATE_KEY))["through"] == NOW.isoformat()
     # Another copy holds an hour: it's left for next time, and the copy isn't complete past it.
     await add(src, 3)
@@ -543,6 +544,44 @@ async def test_cycles_catch_up_after_an_outage_and_skip_hours_another_copy_holds
     assert state["through"] == NOW.isoformat() and state["busy"] == [HOUR.isoformat()]
     src.held.clear()
     assert (await Copier(src, rep).run_once(NOW + timedelta(minutes=2))).copied == 1
+
+
+async def test_hours_that_got_a_row_late_are_copied_once_and_never_twice():
+    """A gateway's retry queue writes a row days after its time (after a Postgres outage): the hour is noted for the copy
+    (PostgresStore.record), and the next cycle compares that hour too. Before, only the last 3 hours were compared, and
+    ClickHouse never got the row."""
+    src = Source()
+    rep = reporting(src)
+    copier = Copier(src, rep)
+    await add(src, 1, 3 * 24 * 60)
+    await copier.backfill(NOW - timedelta(days=4), NOW)
+    assert len(rep.ledger.rows) == 2
+    late = (await add(src, 3 * 24 * 60 + 5, 2 * 24 * 60))  # two late rows, days old, in two hours
+    assert (await copier.run_once(NOW)).copied == 0  # nothing says so: the cycle compares its 3 hours
+    for r in late:
+        await src.mark_late_hour(r["ts"])
+    res = await copier.run_once(NOW + timedelta(minutes=1))
+    assert res.copied == 2 and (await src.get_setting(STATE_KEY))["copied"] == 2
+    assert sorted(str(r["id"]) for r in rep.ledger.rows) == sorted(str(r["id"]) for r in src.ledger)  # each row once
+    assert await src.late_hours("clickhouse") == []
+    assert len(await src.late_hours("rollup")) == 2  # the rollup's notes are its own
+    # The same row written again by the retry (Postgres keeps one) and its hour noted again: nothing is sent twice.
+    await src.mark_late_hour(late[0]["ts"])
+    res = await copier.run_once(NOW + timedelta(minutes=2))
+    assert res.copied == 0 and res.repaired == [] and len(rep.ledger.rows) == 4
+    assert await src.late_hours("clickhouse") == []
+    # An hour another copy holds keeps its note for the next cycle.
+    more = (await add(src, 2 * 24 * 60 + 1))[0]
+    await src.mark_late_hour(more["ts"])
+    src.held.add(more["ts"].replace(minute=0, second=0, microsecond=0))
+    assert (await copier.run_once(NOW + timedelta(minutes=3))).copied == 0
+    assert len(await src.late_hours("clickhouse")) == 1
+    src.held.clear()
+    assert (await copier.run_once(NOW + timedelta(minutes=4))).copied == 1 and await src.late_hours("clickhouse") == []
+    # An hour before what ClickHouse covers isn't its to hold (no report reads it there; a backfill compares it).
+    await src.patch_setting(STATE_KEY, {"from": (NOW - timedelta(days=1)).isoformat()})
+    await src.mark_late_hour((await add(src, 3 * 24 * 60 + 7))[0]["ts"])
+    assert (await copier.run_once(NOW + timedelta(minutes=5))).copied == 0 and await src.late_hours("clickhouse") == []
 
 
 async def test_an_empty_clickhouse_starts_the_copy_over():

@@ -83,6 +83,25 @@ async def test_console_cannot_be_framed(client):
     assert api.headers["x-content-type-options"] == "nosniff" and "content-security-policy" not in api.headers
 
 
+async def test_the_interactive_api_pages_are_off_unless_asked_for(client, gateway, monkeypatch):
+    """/docs and /redoc run scripts from a CDN on the console's origin, outside its Content-Security-Policy: a script there
+    could act with the session of any admin who opened the page. They were served to anyone by default."""
+    for path in ("/docs", "/redoc", "/docs/oauth2-redirect"):
+        assert (await client.get(path)).status_code == 404, path
+    spec = await client.get("/openapi.json")  # the description itself is plain JSON: nothing runs
+    assert spec.status_code == 200 and spec.json()["info"]["title"] == "Merit Order"
+    monkeypatch.setenv("MERITORDER_API_DOCS", "on")  # for development
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(gateway=gateway)), base_url="http://test") as dev:
+        for path in ("/docs", "/redoc"):
+            r = await dev.get(path)
+            assert r.status_code == 200 and "<script" in r.text and r.headers["x-frame-options"] == "DENY", path
+            assert r.headers["referrer-policy"] == "no-referrer"
+    for value in ("off", "0", "", "no"):
+        monkeypatch.setenv("MERITORDER_API_DOCS", value)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(gateway=gateway)), base_url="http://test") as off:
+            assert (await off.get("/docs")).status_code == 404
+
+
 async def test_console_says_how_to_build_it_when_it_isnt(gateway, monkeypatch, tmp_path):
     """`uv run meritorder serve` from a fresh clone has no console yet: /ui/ says how to get one, rather than a bare 404."""
     from meritorder import app as app_module

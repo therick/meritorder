@@ -44,6 +44,28 @@ test("the source and the third-party notices are a click away, signed in or not"
   await expect(page.getByRole("link", { name: "Source" })).toHaveAttribute("href", "https://github.com/therick/meritorder");
 });
 
+test("a failed SSO sign-in shows the console's own sentence for the gateway's code, never the link's text", async ({ page }) => {
+  // The fragment of a link is anyone's to write: nothing from it is shown.
+  await page.goto("/ui/#sso-error=Your%20account%20is%20locked.%20Call%20555-0100");
+  await expect(page.getByText("Single sign-on didn't work. Try again, or ask your Merit Order admin.")).toBeVisible();
+  await expect(page.getByText(/locked|555-0100/)).toHaveCount(0);
+  expect(page.url()).not.toContain("sso-error"); // read once, then cleared
+  // The gateway's codes (accounts.py): a sentence each, and a provider's OAuth error code when it's a known one.
+  await page.goto("/ui/#sso-error=expired");
+  await page.reload();
+  await expect(page.getByText("Single sign-on didn't work: that sign-in expired or was already used; try again")).toBeVisible();
+  await page.goto("/ui/#sso-error=provider_refused.access_denied");
+  await page.reload();
+  await expect(page.getByText("Single sign-on didn't work: the identity provider refused the sign-in (access_denied)")).toBeVisible();
+  await page.goto("/ui/#sso-error=provider_refused.call_555_now");
+  await page.reload();
+  await expect(page.getByText(/the identity provider refused the sign-in$/)).toBeVisible();
+  await expect(page.getByText(/call_555_now/)).toHaveCount(0);
+  await page.goto("/ui/#sso-error=constructor");
+  await page.reload();
+  await expect(page.getByText("Single sign-on didn't work. Try again, or ask your Merit Order admin.")).toBeVisible();
+});
+
 test("sign in with a key, see who you are, sign out", async ({ page, problems }) => {
   await page.goto("/ui/");
   await expect(page.getByLabel("Email address")).toBeVisible(); // people sign in with an account; keys are one click away

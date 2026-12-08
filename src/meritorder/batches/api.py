@@ -11,6 +11,8 @@ A batch is its owner's: other people get 404, except admins, who may also read a
 
 from __future__ import annotations
 
+import asyncio
+
 import functools
 import re
 
@@ -116,12 +118,16 @@ def build_router(gw) -> APIRouter:
 
     @router.get("/v1/files")
     @guarded(OPENAI)
-    async def list_files(request: Request, purpose: str | None = None, limit: int = Query(10000, ge=1, le=10000)):
+    async def list_files(request: Request, purpose: str | None = None, limit: int = Query(10000, ge=1, le=10000),
+                         after: str | None = None, order: str = Query("desc", pattern="^(asc|desc)$")):
+        """As OpenAI's: a page of ``limit`` files, newest first (or ``order=asc``), ``after`` the id of the last file of
+        the page before, and ``has_more`` when there are files past this page. The person's files on the team they act
+        for (``owns``), with that purpose: filtered first, so a page is full while there are files left."""
         p = await who(request)
-        rows = [file_object(f) for f in await gw.store.list_batch_files(p.user_id, purpose if purpose != "batch_output" else None, limit)
-                if owns(p, f) and (purpose != "batch_output" or f["kind"] != "input")]
+        found = await gw.store.list_batch_files(p.user_id, purpose, limit + 1, team=p.team, after=after, newest_first=order == "desc")
+        rows = [file_object(f) for f in found[:limit] if owns(p, f)]
         return {"object": "list", "data": rows, "first_id": rows[0]["id"] if rows else None, "last_id": rows[-1]["id"] if rows else None,
-                "has_more": False}
+                "has_more": len(found) > limit}
 
     @router.get("/v1/files/{file_id}")
     @guarded(OPENAI)
@@ -169,7 +175,10 @@ def build_router(gw) -> APIRouter:
         if f["kind"] != "input":
             raise BatchError(400, f"{f['id']} isn't an input file")
         endpoint = str(body.get("endpoint") or "")
-        lines = parse_openai_file(await gw.batches.file_content(f), endpoint)
+        gw.batches.check_file_size(int(f.get("bytes") or 0))  # before it's read: an upload from before the limit, or a lower limit since
+        data = await gw.batches.file_content(f)
+        # In a thread: parsing a large file takes seconds, and the event loop serves every other request meanwhile.
+        lines = await asyncio.to_thread(parse_openai_file, data, endpoint, gw.batches.max_requests(OPENAI))
         metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
         headers = {k.lower(): v for k, v in request.headers.items()}
         b = await gw.batches.create(p, headers, OPENAI, lines, endpoint, f, metadata)
@@ -203,7 +212,8 @@ def build_router(gw) -> APIRouter:
         p = await who(request)
         body = await json_body(request)
         headers = {k.lower(): v for k, v in request.headers.items()}
-        b = await gw.batches.create(p, headers, ANTHROPIC, parse_anthropic(body.get("requests")))
+        lines = await asyncio.to_thread(parse_anthropic, body.get("requests"), gw.batches.max_requests(ANTHROPIC))
+        b = await gw.batches.create(p, headers, ANTHROPIC, lines)
         if b["status"] == "ended" and b.get("outcome") == "failed":
             why = "; ".join(e["message"] for e in ((b.get("errors") or {}).get("data") or [])[:3])
             raise BatchError(502, f"no provider accepted the batch: {why}", "api_error")

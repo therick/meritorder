@@ -3,6 +3,7 @@ answer (state, the browser binding, nonce, audience), and `meritorder login` wit
 
 import base64
 import hashlib
+import re
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -94,33 +95,53 @@ async def test_sso_signs_in_with_pkce_and_maps_groups(client, sso, idp):
     assert (me["user"], me["team"], me["role"], me["sign_in"]["method"]) == ("oid-alice", "eng", "admin", "sso")
     # state works once.
     r = await client.get("/auth/sso/callback", params={"state": q["state"], "code": "the-code"})
-    assert "already used" in unquote(r.headers["location"])
+    assert r.headers["location"] == "/ui/#sso-error=expired"
 
 
 async def error_of(r) -> str:
+    """The code the console is sent back with: one of accounts.SSO_ERRORS (plus a provider's OAuth code), never a sentence."""
+    from meritorder.accounts import SSO_ERRORS
+
     assert r.status_code == 303 and r.headers["location"].startswith("/ui/#sso-error=")
-    return unquote(r.headers["location"].split("=", 1)[1])
+    code = unquote(r.headers["location"].split("=", 1)[1])
+    assert code.split(".")[0] in SSO_ERRORS and re.fullmatch(r"[a-z_]+(\.[a-z_]+)?", code), code
+    return code
+
+
+def test_the_gateways_own_refusals_become_codes():
+    """What the gateway found wrong with the token or the account is a sentence with details (the allowed domains, the
+    token's fault): the console gets its kind, and the log keeps the sentence."""
+    from meritorder.accounts import SSO_ERRORS, sso_error
+
+    for message, code in (("this account is disabled; contact your Merit Order admin", "account_disabled"),
+                          ("this account's email address isn't verified; verify it with your identity provider and sign in again", "email_unverified"),
+                          ("sign-in is limited to accounts in example.com; this one is in evil.test", "wrong_domain"),
+                          ("Google sign-in needs auth.oidc.hosted_domains (your Google Workspace domains)", "not_set_up"),
+                          ("invalid identity token: Audience doesn't match", "invalid_token"),
+                          ("the identity token wasn't issued for this sign-in (nonce)", "invalid_token"),
+                          ("Your account is locked. Call 555-0100", "refused")):
+        assert sso_error(message) == code and code in SSO_ERRORS
 
 
 async def test_sso_refuses_answers_not_meant_for_this_browser_or_sign_in(client, sso, idp):
     _, q = await start(client)
     idp.id_token = token({"aud": BROWSER, "nonce": "someone-elses"})
-    assert "nonce" in await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
+    assert "invalid_token" == await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
     _, q = await start(client)
     idp.id_token = token({"nonce": q["nonce"]})  # issued to the device-login client, not the browser's
-    assert "audience" in (await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))).lower()
+    assert "invalid_token" == await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
     _, q = await start(client)
     client.cookies.delete("mo_sso", path="/auth/sso")  # another browser's link
     for c in list(client.cookies.jar):
         if c.name == "mo_sso":
             client.cookies.jar.clear(c.domain, c.path, c.name)
-    assert "another browser" in await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
-    assert "expired" in await error_of(await client.get("/auth/sso/callback", params={"state": "made-up", "code": "c"}))
+    assert "other_browser" == await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
+    assert "expired" == await error_of(await client.get("/auth/sso/callback", params={"state": "made-up", "code": "c"}))
     _, q = await start(client)
-    assert "access_denied" in await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "error": "access_denied"}))
+    assert "provider_refused.access_denied" == await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "error": "access_denied"}))
     _, q = await start(client)
     idp.id_token = None
-    assert "invalid_grant" in await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
+    assert "provider_refused.invalid_grant" == await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
     assert (await client.get("/auth/session")).json()["signed_in"] is False
 
 
@@ -129,14 +150,14 @@ async def test_sso_refuses_a_disabled_person(client, sso, idp):
     await sso.store.update_user("oid-alice", disabled=True)
     _, q = await start(client)
     idp.id_token = token({"aud": BROWSER, "nonce": q["nonce"]})
-    assert "disabled" in await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
+    assert "account_disabled" == await error_of(await client.get("/auth/sso/callback", params={"state": q["state"], "code": "c"}))
 
 
 async def test_sso_needs_googles_web_client(client, gateway, idp):
     gateway.cfg.auth.oidc = OIDCConfig(issuer="https://accounts.google.com", client_id="tv-client", hosted_domains=["example.com"])
     assert (await client.get("/auth/config")).json()["sso"] is None
-    assert "isn't set up" in await error_of(await client.get("/auth/sso/start"))
-    assert "isn't set up" in await error_of(await client.get("/auth/sso/callback?state=x&code=y"))
+    assert "not_set_up" == await error_of(await client.get("/auth/sso/start"))
+    assert "not_set_up" == await error_of(await client.get("/auth/sso/callback?state=x&code=y"))
     gateway.cfg.auth.oidc.browser = False
     gateway.cfg.auth.oidc = OIDCConfig(issuer=ISSUER, client_id=CLIENT, browser=False)
     assert (await client.get("/auth/config")).json()["sso"] is None
@@ -146,7 +167,7 @@ async def test_sso_start_reports_an_unreachable_provider(client, sso, monkeypatc
     async def down(self):
         raise RuntimeError("connection refused")
     monkeypatch.setattr(OIDCVerifier, "discovery", down)
-    assert "couldn't reach" in await error_of(await client.get("/auth/sso/start"))
+    assert "provider_unreachable" == await error_of(await client.get("/auth/sso/start"))
 
 
 async def test_cli_login_with_a_password_gets_a_key(client, gateway, monkeypatch):

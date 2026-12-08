@@ -129,7 +129,8 @@ async def refresh_once(cfg: Config, store, state, fetch=refresh_prices) -> dict:
         await state.set_config_token(await current_token(store, data))
     if old and changed:
         shown = "; ".join(changed[:8]) + (f"; and {len(changed) - 8} more" if len(changed) > 8 else "")
-        await alerts.notify(f"Prices changed ({len(changed)}): {shown}", state=state, title="Prices changed", level="info", page="models")
+        await alerts.notify(f"Prices changed ({len(changed)}): {shown}", state=state, title="Prices changed", level="info", page="models",
+                            shared=True)
     if newly_held:
         shown = "; ".join(newly_held[:8]) + (f"; and {len(newly_held) - 8} more" if len(newly_held) > 8 else "")
         await alerts.notify(f"Price changes held back ({len(newly_held)}): {shown}. A price that drops below a tenth or rises above ten "

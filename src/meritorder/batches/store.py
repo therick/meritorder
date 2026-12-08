@@ -323,9 +323,20 @@ class MemoryBatches:
         if file_id in self._files:
             self._files[file_id]["deleted_at"] = self._files[file_id]["deleted_at"] or datetime.now(UTC)
 
-    async def list_batch_files(self, user_id: str, purpose: str | None = None, limit: int = 10000) -> list[dict]:
+    async def list_batch_files(self, user_id: str, purpose: str | None = None, limit: int | None = 10000, team: str | None = None,
+                               after: str | None = None, newest_first: bool = True) -> list[dict]:
+        """A person's files that aren't deleted, on ``team`` and with ``purpose`` when given, by (created_at, id).
+        ``after``: the id of the last file of the previous page. A cursor that names no file gives an empty page. The
+        limit applies to what's left after every filter."""
         rows = sorted((f for f in self._files.values() if f["user_id"] == user_id and f["deleted_at"] is None
-                       and (purpose is None or f["purpose"] == purpose)), key=lambda f: f["created_at"], reverse=True)
+                       and (purpose is None or f["purpose"] == purpose) and (team is None or f["team"] == team)),
+                      key=lambda f: (f["created_at"], f["id"]), reverse=newest_first)
+        if after:
+            cursor = self._files.get(after)
+            if cursor is None:
+                return []
+            key = (cursor["created_at"], cursor["id"])
+            rows = [f for f in rows if ((f["created_at"], f["id"]) < key if newest_first else (f["created_at"], f["id"]) > key)]
         return [dict(f) for f in rows[:limit]]
 
     async def stale_batch_files(self, before: datetime) -> list[dict]:
@@ -530,10 +541,15 @@ class PostgresBatches:
                 await c.execute("DELETE FROM batch_file_chunks WHERE file_id=$1", file_id)
                 await c.execute("UPDATE batch_files SET deleted_at=coalesce(deleted_at, now()) WHERE id=$1", file_id)
 
-    async def list_batch_files(self, user_id: str, purpose: str | None = None, limit: int = 10000) -> list[dict]:
+    async def list_batch_files(self, user_id: str, purpose: str | None = None, limit: int | None = 10000, team: str | None = None,
+                               after: str | None = None, newest_first: bool = True) -> list[dict]:
+        op, order = ("<", "DESC") if newest_first else (">", "ASC")
         async with self.pool.acquire() as c:
-            rows = await c.fetch("SELECT * FROM batch_files WHERE user_id=$1 AND deleted_at IS NULL AND ($2::text IS NULL OR purpose=$2) "
-                                 "ORDER BY created_at DESC LIMIT $3", user_id, purpose, limit)
+            rows = await c.fetch(
+                "SELECT * FROM batch_files WHERE user_id=$1 AND deleted_at IS NULL AND ($2::text IS NULL OR purpose=$2) "
+                "AND ($4::text IS NULL OR team=$4) "
+                f"AND ($5::text IS NULL OR (created_at, id) {op} (SELECT created_at, id FROM batch_files WHERE id=$5)) "
+                f"ORDER BY created_at {order}, id {order} LIMIT $3", user_id, purpose, limit, team, after)
         return [dict(r) for r in rows]
 
     async def stale_batch_files(self, before: datetime) -> list[dict]:

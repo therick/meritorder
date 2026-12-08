@@ -25,6 +25,7 @@ and so do self-hosted GPUs (gpu.py), where the gateway runs the requests itself.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -81,6 +82,25 @@ def _jsonl(rows: list[dict]) -> bytes:
     return b"".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")).encode() + b"\n" for r in rows)
 
 
+def _enc(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _dumps(body: dict) -> bytes:
+    """A request body as compact JSON. A long list in it (a job's requests) is written an item at a time: one
+    ``json.dumps`` call holds the interpreter from start to end, in a thread or not, and an item at a time lets the event
+    loop's thread in between."""
+    if not any(isinstance(v, list) and len(v) > 64 for v in body.values()):
+        return _enc(body)
+    return b"{" + b",".join(_enc(str(k)) + b":" + (b"[" + b",".join(_enc(x) for x in v) + b"]" if isinstance(v, list) else _enc(v))
+                            for k, v in body.items()) + b"}"
+
+
+# A job's upload is every request of it written out as JSON: up to hundreds of megabytes, seconds of work. It's built
+# in a thread (asyncio.to_thread, from values nothing else changes meanwhile) and a request at a time, so the gateway's
+# event loop keeps serving other requests while a job is submitted.
+
+
 def _status_kind(code: int) -> str:
     return {400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error",
             413: "request_too_large", 429: "rate_limit_error", 529: "overloaded_error"}.get(code, "api_error")
@@ -129,7 +149,7 @@ class BatchAPI:
 
     async def _request(self, method: str, url: str, *, body: dict | None = None, content: bytes | None = None,
                        headers: dict | None = None, auth: BackendAuthProvider | None = None, what: str = "") -> httpx.Response:
-        data = content if content is not None else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else b""
+        data = content if content is not None else await asyncio.to_thread(_dumps, body) if body is not None else b""
         hdrs = {**({"content-type": "application/json"} if body is not None else {}), **(headers or {})}
         return await call(self.backend.client, auth or self.backend.auth, self.backend.name, method, url, content=data, headers=hdrs, what=what)
 
@@ -320,7 +340,7 @@ class OpenAIBatches(BatchAPI):
         return f"{self._base()}/batches"
 
     async def submit(self, job, requests):
-        file_id = await self.upload(job, _jsonl([self.line(job, key, body) for key, body in requests]))
+        file_id = await self.upload(job, await asyncio.to_thread(lambda: _jsonl([self.line(job, key, body) for key, body in requests])))
         try:
             b = await self._json("POST", self.create_url(), what="creating a batch", body=self.create_body(job, file_id))
         except BackendError:
@@ -604,12 +624,14 @@ class GeminiBatches(BatchAPI):
         return self._base()[len(self._host()):] or "/v1beta"
 
     async def submit(self, job, requests):
-        if job.get("endpoint") == "embeddings":
-            rows = [{"key": f"{key}:{j}:{len(texts)}", "request": gemini.embed_request(text, body)}
-                    for key, body in requests for texts in [gemini.embed_inputs(body)] for j, text in enumerate(texts)]
-            data, method = _jsonl(rows), "asyncBatchEmbedContent"
-        else:
-            data, method = _jsonl([{"key": key, "request": gemini.chat_to_gemini_request(body)} for key, body in requests]), "batchGenerateContent"
+        def build() -> tuple[bytes, str]:
+            if job.get("endpoint") == "embeddings":
+                rows = [{"key": f"{key}:{j}:{len(texts)}", "request": gemini.embed_request(text, body)}
+                        for key, body in requests for texts in [gemini.embed_inputs(body)] for j, text in enumerate(texts)]
+                return _jsonl(rows), "asyncBatchEmbedContent"
+            return _jsonl([{"key": key, "request": gemini.chat_to_gemini_request(body)} for key, body in requests]), "batchGenerateContent"
+
+        data, method = await asyncio.to_thread(build)
         start = await self._request("POST", f"{self._host()}/upload{self._version()}/files", body={"file": {"display_name": job["id"]}},
                                     headers={"x-goog-upload-protocol": "resumable", "x-goog-upload-command": "start",
                                              "x-goog-upload-header-content-length": str(len(data)),
@@ -771,11 +793,14 @@ class BedrockBatches(BucketBatches):
 
     async def submit(self, job, requests):
         folder = self.folder(job)
-        rows = []
-        for key, body in requests:
-            body = {k: v for k, v in body.items() if k not in ("model", "stream")}
-            rows.append({"recordId": key, "modelInput": {"anthropic_version": "bedrock-2023-05-31", **body}})
-        await self.put(f"{folder}/input.jsonl", _jsonl(rows))
+        def build() -> bytes:
+            rows = []
+            for key, body in requests:
+                body = {k: v for k, v in body.items() if k not in ("model", "stream")}
+                rows.append({"recordId": key, "modelInput": {"anthropic_version": "bedrock-2023-05-31", **body}})
+            return _jsonl(rows)
+
+        await self.put(f"{folder}/input.jsonl", await asyncio.to_thread(build))
         name = re.sub(r"[^a-zA-Z0-9-]", "-", f"mo-{job['id']}")[:63]
         d = await self._json("POST", f"{self._control()}/model-invocation-job", auth=self.signer("bedrock"), what="creating a batch job", body={
             "jobName": name, "roleArn": self.cfg.batch.role_arn, "modelId": job["model"], "clientRequestToken": job["id"],
@@ -851,7 +876,7 @@ class VertexBatches(BucketBatches):
 
     async def submit(self, job, requests):
         folder = self.folder(job)
-        await self.put(f"{folder}/input.jsonl", _jsonl([self._line(k, b) for k, b in requests]))
+        await self.put(f"{folder}/input.jsonl", await asyncio.to_thread(lambda: _jsonl([self._line(k, b) for k, b in requests])))
         parent = f"projects/{self.cfg.project}/locations/{self.region()}"
         d = await self._json("POST", f"{self._host()}/v1/{parent}/batchPredictionJobs", what="creating a batch prediction job", body={
             "displayName": job["id"], "model": self._model(job["model"]),
@@ -918,7 +943,9 @@ class MockBatches(BatchAPI):
     async def submit(self, job, requests):
         pid = f"mockbatch_{uuid.uuid4().hex[:20]}"
         out = []
-        for key, body in requests:
+        for i, (key, body) in enumerate(requests):
+            if i % 50 == 0:
+                await asyncio.sleep(0)  # the mock answers without waiting for anything: let other requests in between
             if job.get("endpoint") == "embeddings":
                 resp = await self.backend.embed(body)
             else:
