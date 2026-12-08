@@ -452,9 +452,13 @@ A rollout, the autoscaler scaling in, a node drain, `docker compose up` after a 
 streams open, some of them minutes long. A gateway told to stop (SIGTERM) does this:
 
 1. Refuses new connections and closes idle ones.
-2. Lets open requests finish, for `MERITORDER_SHUTDOWN_SECONDS` (570; `meritorder serve --shutdown-seconds`).
-3. Cuts the streams still open then. Each is written to the ledger as broken off: status 499, with what it used so far
-   (the provider bills that much), as when a client disconnects.
+2. Lets open requests finish, for `MERITORDER_SHUTDOWN_SECONDS` (570; 60 in `compose.yaml`;
+   `meritorder serve --shutdown-seconds`). A Responses WebSocket (Codex) is a connection that stays open between
+   turns, so it's handled by turn: one with nothing running is closed (code 1012), one with a turn running stays open
+   until that turn ends and is closed then. A `response.create` sent on it meanwhile, or waiting behind the running
+   turn, gets an error event (503, code `gateway_stopping`): the client reconnects and sends it again.
+3. Cuts the streams and WebSocket turns still open then. Each is written to the ledger as broken off: status 499, with
+   what it used so far (the provider bills that much), as when a client disconnects.
 4. Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
    again ([06](06-auth-and-spend.md#budgets)).
 
@@ -464,7 +468,7 @@ their ledger rows with them:
 | Where | The grace period | Default |
 |---|---|---|
 | Helm | `gateway.terminationGracePeriodSeconds` | 600. The chart sets `MERITORDER_SHUTDOWN_SECONDS` to that minus `gateway.preStopSeconds` minus 25 (570), or to `gateway.shutdownSeconds` |
-| Compose | `stop_grace_period` on the gateway (`MERITORDER_STOP_GRACE_PERIOD`) | 10m. Docker's own default is 10 seconds |
+| Compose | `stop_grace_period` on the gateway (`MERITORDER_STOP_GRACE_PERIOD`) | 90s, with `MERITORDER_SHUTDOWN_SECONDS` 60. Docker's own default is 10 seconds |
 | Anything else (systemd, ECS, Nomad) | Its stop timeout | Set it above `MERITORDER_SHUTDOWN_SECONDS` plus half a minute |
 
 On Kubernetes a pod that's stopping is taken out of the Service's endpoints at the same moment it's told to stop, and
@@ -473,9 +477,25 @@ accepting requests until nothing sends it any. With nothing open a gateway stops
 long the longest stream may still run. A lower `terminationGracePeriodSeconds` makes rollouts faster and cuts more
 streams.
 
-Checked with a real `meritorder serve` process and a real SIGTERM in the middle of a stream
-(`tests/test_shutdown.py`): the stream is cut after the shutdown time and its row is in the ledger. Not checked on a
-cluster: the preStop hook and the endpoint timing.
+**One gateway (Compose).** A stopping gateway takes no new requests: its listener is closed first. With several
+gateways behind a Service or a load balancer that costs nothing, the others serve. `compose.yaml` runs one, and
+`docker compose up` starts the new container only when the old one has gone. So for as long as one stream is open, up
+to the shutdown time, every new request is refused. With the chart's 570 seconds that was up to ten minutes of nothing
+served for one long stream, so `compose.yaml` sets 60 seconds (and Docker's kill at 90): a restart refuses requests for
+a minute at most, and cuts the streams that had more than a minute to go (each recorded, status 499; the client sends
+the request again). To let longer streams finish and accept the longer gap, set both in `.env`, the grace period half a
+minute above the shutdown time: `MERITORDER_SHUTDOWN_SECONDS=570`, `MERITORDER_STOP_GRACE_PERIOD=10m`. To have neither,
+run two gateways behind a load balancer and stop them one at a time, which is what the chart does.
+
+The WebSocket turns are held open by the gateway, not the server: uvicorn closes every WebSocket the moment it's told
+to stop, and has no hook for an application, so the gateway reaches the server through the signal handler it
+installed (`responses_ws.py`). Under another ASGI server, or if uvicorn changes that, WebSocket turns are cut at once
+as before (recorded, status 499) and everything else here still holds.
+
+Checked with a real `meritorder serve` process and a real SIGTERM (`tests/test_shutdown.py`): in the middle of a
+stream, the stream is cut after the shutdown time and its row is in the ledger; with WebSocket turns running, one that
+ends in time is finished and its connection closed, a turn sent meanwhile is turned down, and one still running at the
+end is cut and recorded. Not checked on a cluster: the preStop hook and the endpoint timing.
 
 ## Ingress and TLS
 

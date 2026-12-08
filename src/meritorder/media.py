@@ -255,7 +255,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
             saved = float(hit.get("cost") or 0) if "eval" not in tags else 0.0
             r = row(backend="response-cache", backend_kind="cache", upstream_model=None, baseline_cost=saved, savings_response_cache=saved)
             gw.observe(r)
-            gw.spawn(gw.store.record(r))
+            gw.spawn(gw.ledger_queue.write(r))
             reply = job.replay(hit["response"])
             reply.headers.update({**out_headers, "x-meritorder-backend": "response-cache", "x-meritorder-request-id": str(r["id"]),
                                   "x-meritorder-cost-usd": "0.000000", "x-meritorder-savings-usd": f"{saved:.6f}"})
@@ -286,7 +286,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
                     input_tokens=e.input_tokens, output_tokens=e.output_tokens, actual_cost=e.cost, served_api_cost=e.cost,
                     baseline_cost=e.cost, list_cost=e.cost, latency_ms=int((time.monotonic() - t0) * 1000))
             gw.observe(r, spend_keys=gw.spend_keys(principal))
-            gw.spawn(gw.store.record(r))
+            gw.spawn(gw.ledger_queue.write(r))
             reply = error_response(fmt, e.status, e.message, e.kind)
             reply.headers.update({**out_headers, "x-meritorder-backend": backend.name, "x-meritorder-request-id": str(r["id"]),
                                   "x-meritorder-cost-usd": f"{e.cost:.8f}"})
@@ -309,7 +309,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
                 tags={**tags, **done.tags}, input_tokens=done.input_tokens, output_tokens=done.output_tokens, actual_cost=cost, served_api_cost=cost,
                 baseline_cost=cost, list_cost=cost, latency_ms=int((time.monotonic() - t0) * 1000), **done.ledger)
         gw.observe(r, spend_keys=gw.spend_keys(principal))
-        gw.spawn(gw.store.record(r))
+        gw.spawn(gw.ledger_queue.write(r))
         if rc_key and done.keep and done.cacheable is not None and len(json.dumps(done.cacheable)) <= CACHE_MAX_BYTES:
             gw.spawn(gw.state.set_json(rc_key, {"response": done.cacheable, "cost": cost, "model": model.name}, team.response_cache.ttl_seconds))
         done.reply.headers.update({**out_headers, **done.headers, "x-meritorder-backend": backend.name,

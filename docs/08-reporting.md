@@ -599,7 +599,7 @@ reservation's fee or purchase is an adjustment); and other users of the same acc
 | `meritorder_rejected_requests_total` | counter | status, reason (refused before any backend: auth, budget, rate limit, routing) |
 | `meritorder_failovers_total` | counter | backend, status (attempts that failed on a backend and moved on to the next route) |
 | `meritorder_ledger_rows_retried_total` | counter | none (ledger rows whose write failed and that the gateway kept to write again; [06](06-auth-and-spend.md#budgets)) |
-| `meritorder_ledger_rows_dropped_total` | counter | reason: full, refused, shutdown (ledger rows lost: requests in no report) |
+| `meritorder_ledger_rows_dropped_total` | counter | reason: full, refused, failed, shutdown (ledger rows lost: requests in no report) |
 | `meritorder_tokens_total` | counter | model, backend, kind (input, cache_read, cache_write, output) |
 | `meritorder_cost_usd_total` | counter | model, backend, kind: `api`; `gpu_share`, a request's share of a GPU the controller runs (already in `meritorder_gpu_usd_per_hour`); `gpu`, a self-hosted backend no controller runs |
 | `meritorder_baseline_usd_total` | counter | model, backend |

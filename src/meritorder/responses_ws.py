@@ -24,6 +24,13 @@ Also as OpenAI has it: ``generate: false`` prepares a turn without a model call 
 ledger row); ``background`` is refused; up to 32 named streams, each first in, first out, while streams run side by
 side; no limit on how long a connection lasts. Codex's ``response.interrupt`` stops the running response it names.
 Steering (``response.steer``) isn't supported (error ``unsupported``).
+
+**A gateway told to stop** (SIGTERM) gives a turn that's running the same time an HTTP stream gets
+(``MERITORDER_SHUTDOWN_SECONDS``). The server would close every WebSocket at once (uvicorn, close 1012), so this module
+steps in before it does (``hold_at_shutdown``): a connection with nothing running is closed (1012), one with a turn
+running stays open until the turn ends and is closed then, and a ``response.create`` sent meanwhile, or still waiting
+its turn on a stream, gets an error event (503, code ``gateway_stopping``). Turns still running when the time is over
+are cut like HTTP streams, each with its ledger row (499).
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ import asyncio
 import json
 import logging
 import re
+import signal
 import time
 
 from fastapi import WebSocket
@@ -51,9 +59,65 @@ MAX_LANES = 32  # OpenAI's own limit of named streams on a connection (the defau
 MAX_QUEUED = 64
 ENVELOPE = ("type", "stream_id", "generate")  # WebSocket-only fields, not part of the request body
 
+# ---------------------------------------------------------------- stopping
+
+STOP_CODE, STOP_REASON = 1012, "the gateway is stopping: reconnect"  # 1012 (service restart): what uvicorn itself sends
+STOPPING_MESSAGE = "the gateway is stopping and takes no new responses on this connection: reconnect and send it again"
+OPEN: set[ResponsesSocket] = set()  # this process's open connections
+_stop = {"stopping": False, "hooked": False, "tasks": set()}
+
+
+def stopping() -> bool:
+    return bool(_stop["stopping"])
+
+
+def stop_all() -> None:
+    """This gateway process is stopping: tell every open connection (each closes when its running turns have ended)."""
+    _stop["stopping"] = True
+    for sock in list(OPEN):
+        task = asyncio.ensure_future(sock.stop())
+        _stop["tasks"].add(task)
+        task.add_done_callback(_stop["tasks"].discard)
+
+
+def hold_at_shutdown() -> None:
+    """Have the server tell this module before it closes connections, and leave the WebSockets to it. Once per process,
+    from the first connection.
+
+    uvicorn's shutdown closes its listener, then calls ``shutdown()`` on every connection: an HTTP connection finishes
+    its request, a WebSocket is closed there and then. It then waits ``timeout_graceful_shutdown`` (the gateway's
+    shutdown time) for connections to go, and cancels what's left. There is no hook for an application, so the server
+    is found through the SIGTERM handler it installed (its ``handle_exit``), in whichever process serves (one, or each
+    of ``--workers``). Under another server, or a uvicorn that changed, nothing is hooked and WebSockets close at once
+    as before."""
+    if _stop["hooked"]:
+        return
+    _stop["hooked"] = True
+    try:
+        server = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+    except ValueError:  # pragma: no cover (not a signal this platform has)
+        return
+    state, real = getattr(server, "server_state", None), getattr(server, "shutdown", None)
+    if state is None or not callable(real) or not hasattr(state, "connections"):
+        return
+    kind = getattr(getattr(server, "config", None), "ws_protocol_class", None)
+
+    async def shutdown(*args, **kwargs):
+        if isinstance(kind, type):
+            for connection in list(state.connections):
+                if isinstance(connection, kind):
+                    connection.shutdown = lambda: None  # not closed by the server now: by its ResponsesSocket, below
+            stop_all()
+        await real(*args, **kwargs)
+
+    server.shutdown = shutdown
+
 
 class ResponsesSocket:
     """One client connection."""
+
+    stopping = False  # the gateway is stopping: no new turn here, and the connection closes when the last one ends
+    closing = False  # and it's being closed for that
 
     def __init__(self, gw, ws: WebSocket, max_bytes: int | None = None):
         self.gw, self.ws = gw, ws
@@ -77,18 +141,49 @@ class ResponsesSocket:
         # Codex CLI reads the largest message the server takes, and sends larger ones over HTTP instead.
         await self.ws.accept(headers=[(b"x-codex-websocket-max-message-bytes", str(self.max_bytes).encode())] if self.max_bytes else None)
         self.gw.metrics.inc("meritorder_responses_websocket_total", {"event": "connected"})
+        hold_at_shutdown()
+        OPEN.add(self)
         try:
+            if stopping():  # it got in as the gateway was told to stop
+                await self.stop()
             while True:
                 msg = await self.ws.receive()
-                if msg["type"] == "websocket.disconnect":
+                if msg["type"] == "websocket.disconnect":  # the client's, or the end of a close from this side (stop)
                     break
                 await self.dispatch(msg.get("text") if msg.get("text") is not None else (msg.get("bytes") or b"").decode(errors="replace"))
         finally:
+            OPEN.discard(self)
             # The client went away: what's still running stops, recorded as a disconnect (499), and its memory goes.
             for task in self.workers:
                 task.cancel()
             await asyncio.gather(*self.workers, return_exceptions=True)
             self.latest.clear()
+
+    async def stop(self) -> None:
+        """The gateway is stopping. Turns that are running finish; the ones waiting behind them are turned down, as is
+        any sent from now on; the connection is closed when nothing is running."""
+        self.stopping = True
+        for lane, queue in list(self.queues.items()):
+            while not queue.empty():
+                queue.get_nowait()
+                await self.refuse(lane)
+        await self.close_if_idle()
+
+    async def refuse(self, lane: str | None) -> None:
+        try:
+            await self.error(lane, 503, STOPPING_MESSAGE, "api_error", code="gateway_stopping")
+        except Exception:  # noqa: BLE001 (the client has gone: there's nobody to tell)
+            pass
+
+    async def close_if_idle(self) -> None:
+        if self.jobs or self.closing or any(not q.empty() for q in self.queues.values()):
+            return
+        self.closing = True
+        try:
+            async with self.lock:
+                await self.ws.close(code=STOP_CODE, reason=STOP_REASON)  # serve() then reads the disconnect, and ends
+        except Exception:  # noqa: BLE001 (closed already)
+            pass
 
     async def deny(self, status: int, message: str) -> None:
         body = {"error": {"message": message, "type": "authentication_error", "param": None, "code": status}}
@@ -120,6 +215,8 @@ class ResponsesSocket:
         kind = msg.get("type")
         if kind == "response.create":
             lane = msg.get("stream_id")
+            if self.stopping:
+                return await self.refuse(lane if isinstance(lane, str) and LANE.match(lane) else None)
             if lane is not None and not (isinstance(lane, str) and LANE.match(lane)):
                 return await self.error(None, 400, "stream_id must be 1 to 256 letters, digits, '_', '.' or '-'", code="invalid_stream_id",
                                         param="stream_id")
@@ -157,6 +254,8 @@ class ResponsesSocket:
             finally:
                 self.jobs.pop(lane, None)
                 self.running.pop(lane, None)
+            if self.stopping:
+                await self.close_if_idle()
 
     async def interrupt(self, rid: str) -> None:
         job = next((self.jobs.get(k) for k, v in self.running.items() if v == rid), None)
