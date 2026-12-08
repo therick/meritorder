@@ -12,17 +12,17 @@ jobs:
     # Every test that uses the gateway, store, or state fixtures runs twice: in memory, and against these.
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env: {POSTGRES_PASSWORD: ci, POSTGRES_DB: motest}
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 15
       redis:
-        image: redis:7
+        image: redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15
       # The ledger's optional copy (tests/test_clickhouse_live.py): every report against both stores, the copy, the schema.
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3
+        image: clickhouse/clickhouse-server:26.3@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf
         env: {CLICKHOUSE_USER: ci, CLICKHOUSE_PASSWORD: ci}
         ports: ["8123:8123"]
         options: >-
@@ -36,7 +36,7 @@ jobs:
       MERITORDER_TEST_CLICKHOUSE_PASSWORD: ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with: {version: "0.10.9"}
       - run: uv sync --frozen --extra embedder  # Model2Vec (no torch): the embedder's tests load a real model
       - name: Tests (memory and real Redis/Postgres) with a coverage floor
@@ -52,17 +52,17 @@ jobs:
     # Every test that uses the gateway, store, or state fixtures runs twice: in memory, and against these.
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env: {POSTGRES_PASSWORD: ci, POSTGRES_DB: motest}
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 15
       redis:
-        image: redis:7
+        image: redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15
       # The ledger's optional copy (tests/test_clickhouse_live.py): every report against both stores, the copy, the schema.
       clickhouse:
-        image: clickhouse/clickhouse-server:26.3
+        image: clickhouse/clickhouse-server:26.3@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf
         env: {CLICKHOUSE_USER: ci, CLICKHOUSE_PASSWORD: ci}
         ports: ["8123:8123"]
         options: >-
@@ -76,7 +76,7 @@ jobs:
       MERITORDER_TEST_CLICKHOUSE_PASSWORD: ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with: {version: "0.10.9", python-version: "3.12"}
       - run: uv sync --frozen
       - run: uv run python -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version"
@@ -162,6 +162,33 @@ jobs:
           docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -summary -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             /w/rendered-eso.yaml
+
+  # The chart on a real cluster (scripts/kind/): KServe and the InferencePool CRD, the controller in the cluster under the
+  # chart's Role, the vLLM stand-in on fake GPUs, and the chart's NetworkPolicies. check.py's KServe and llm-d lifecycles,
+  # two failures and the NetworkPolicy step; the crash loop, the missing node and the quota run only locally (KIND_CHECKS).
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KUBECONFIG_FILE: ${{ runner.temp }}/meritorder-kind.kubeconfig
+      KIND_CHECKS: gpu-kserve gpu-llmd gpu-no-secret gpu-bad-image netpol
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4  # v4.3.1
+        with: {version: v4.3.3}
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
+        with: {install_only: true}   # kind and kubectl; setup.sh makes the cluster with its own kubeconfig
+      - run: scripts/kind/setup.sh
+      - run: KUBECONFIG=$KUBECONFIG_FILE uv run python scripts/kind/check.py --only $KIND_CHECKS
+      - if: failure()
+        run: |
+          export KUBECONFIG=$KUBECONFIG_FILE
+          kubectl get pods -A -o wide
+          kubectl -n meritorder logs deploy/mo-meritorder-controller --tail=200
+          kubectl -n meritorder logs deploy/mo-meritorder-gateway --tail=100
+      - if: always()
+        run: scripts/kind/setup.sh down
 
   compose-smoke:
     runs-on: ubuntu-latest

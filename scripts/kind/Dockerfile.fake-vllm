@@ -1,7 +1,7 @@
 # A stand-in for the vLLM image, for checking the Kubernetes provisioner on a cluster without GPUs (scripts/kind/).
 # The pods run `vllm serve <model> ...` as the provisioner writes it; this `vllm` is scripts/fake_vllm.py.
 #   docker build -f scripts/kind/Dockerfile.fake-vllm -t fake-vllm:dev .
-FROM python:3.12-alpine
+FROM python:3.12-alpine@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
 COPY scripts/fake_vllm.py /app/fake_vllm.py
 RUN printf '#!/bin/sh\nexec python /app/fake_vllm.py "$@"\n' > /usr/local/bin/vllm && chmod +x /usr/local/bin/vllm
 USER 10001

@@ -22,3 +22,10 @@ controller:
     namespaces: [gpus]
     apis: [kserve, llm-d]
     readNodes: true
+# The chart's NetworkPolicies, the gateway open to a namespace with nothing in it: check.py's `netpol` step shows the
+# release's own pods still reach it (the worker's eval runs) and a pod in another namespace doesn't. kind's default
+# network (kindnet) enforces NetworkPolicy.
+networkPolicy:
+  enabled: true
+  gatewayFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}

@@ -20,10 +20,16 @@ CERT_MANAGER=v1.21.3
 KSERVE=v0.21.0
 GIE=v1.6.2                                   # Gateway API Inference Extension: the InferencePool CRD llm-d uses
 GPUS=8                                       # fake nvidia.com/gpu the node advertises
+# Postgres and Redis for Merit Order, pinned by digest, loaded into the cluster under this cluster's own names (pulling
+# by digest never moves a tag the host already has).
+PG_SRC=postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+REDIS_SRC=redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+PG=$CLUSTER-postgres:16-alpine
+REDIS=$CLUSTER-redis:7-alpine
 
 if [[ "${1:-}" == down ]]; then
   kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
-  docker image rm $(docker images --format '{{.Repository}}:{{.Tag}}' "$REPO") "$FAKE" 2>/dev/null || true
+  docker image rm $(docker images --format '{{.Repository}}:{{.Tag}}' "$REPO") "$FAKE" "$PG" "$REDIS" 2>/dev/null || true
   rm -f "$KUBECONFIG"
   exit 0
 fi
@@ -44,7 +50,11 @@ docker build -q --build-arg SKYPILOT= -t "$REPO:dev" .
 IMAGE=$REPO:$(docker image inspect --format '{{.Id}}' "$REPO:dev" | cut -c8-19)
 docker tag "$REPO:dev" "$IMAGE"
 docker build -q -f scripts/kind/Dockerfile.fake-vllm -t "$FAKE" .
-kind load docker-image --name "$CLUSTER" "$IMAGE" "$FAKE" postgres:16-alpine redis:7-alpine
+for pair in "$PG_SRC $PG" "$REDIS_SRC $REDIS"; do
+  read -r src dst <<<"$pair"
+  docker image inspect "$dst" >/dev/null 2>&1 || { docker pull -q "$src" && docker tag "$src" "$dst"; }
+done
+kind load docker-image --name "$CLUSTER" "$IMAGE" "$FAKE" "$PG" "$REDIS"
 
 echo "--- cert-manager $CERT_MANAGER, KServe $KSERVE (Standard mode), InferencePool CRDs $GIE"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER/cert-manager.yaml"
@@ -79,7 +89,7 @@ EOF
 
 echo "--- Postgres and Redis for Merit Order, then its chart"
 kubectl create namespace meritorder --dry-run=client -o yaml | kubectl apply -f -
-kubectl apply -n meritorder -f - <<'EOF'
+kubectl apply -n meritorder -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: postgres}
@@ -90,7 +100,8 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: $PG
+          imagePullPolicy: Never
           env: [{name: POSTGRES_PASSWORD, value: kind}, {name: POSTGRES_DB, value: meritorder}]
           resources: {limits: {memory: 256Mi}}
 ---
@@ -107,7 +118,7 @@ spec:
   template:
     metadata: {labels: {app: redis}}
     spec:
-      containers: [{name: redis, image: redis:7-alpine, resources: {limits: {memory: 64Mi}}}]
+      containers: [{name: redis, image: $REDIS, imagePullPolicy: Never, resources: {limits: {memory: 64Mi}}}]
 ---
 apiVersion: v1
 kind: Service

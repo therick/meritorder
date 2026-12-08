@@ -4,8 +4,22 @@
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
   "lockFileMaintenance": {"enabled": true, "schedule": ["before 6am on monday"]},
+  "customManagers": [
+    {
+      "description": "Images pinned in shell variables (scripts/kind/setup.sh): NAME_SRC=image:tag@sha256:digest",
+      "customType": "regex",
+      "managerFilePatterns": ["/^scripts/kind/setup\\.sh$/"],
+      "matchStrings": ["_SRC=(?<depName>[a-z0-9./-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {"matchManagers": ["pep621"], "rangeStrategy": "widen"},
-    {"matchUpdateTypes": ["major"], "dependencyDashboardApproval": true}
+    {"matchUpdateTypes": ["major"], "dependencyDashboardApproval": true},
+    {
+      "description": "Base images, compose and CI service images, Helm values and Actions stay pinned to digests and SHAs",
+      "matchManagers": ["dockerfile", "docker-compose", "github-actions", "helm-values", "custom.regex"],
+      "pinDigests": true
+    }
   ]
 }

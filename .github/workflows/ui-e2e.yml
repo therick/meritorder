@@ -12,7 +12,7 @@ jobs:
     # Key management and saving configuration need Postgres; the tests empty this database first.
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env: {POSTGRES_PASSWORD: e2e, POSTGRES_DB: e2etest}
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 15
@@ -21,7 +21,7 @@ jobs:
     defaults: {run: {working-directory: ui}}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with: {version: "0.10.9"}
       - run: uv sync --frozen
         working-directory: .

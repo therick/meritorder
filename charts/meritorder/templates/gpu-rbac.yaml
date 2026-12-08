@@ -24,21 +24,22 @@ metadata:
   name: {{ $sa }}-gpus
   namespace: {{ $ns }}
   labels: {{- include "meritorder.labels" $ | nindent 4 }}
-# Exactly the calls kube.py makes (checked on kind: scripts/kind/check.py); no watch, no events, no services.
+# Exactly the calls kube.py makes (checked on kind: scripts/kind/check.py, which also fails on a refused call in the
+# controller's log); no watch, no events, no services.
 rules:
   {{- if $kserve }}
-  # KServe: the InferenceService per deployment (read, create, replace one left from a restart, scale, delete).
+  # KServe: the InferenceService per deployment (read, create, replace one left from a restart, scale, delete), and a
+  # list of this install's, for the sweep (leftovers no running deployment owns).
   - apiGroups: [serving.kserve.io]
     resources: [inferenceservices]
-    verbs: [get, create, update, patch, delete]
+    verbs: [get, list, create, update, patch, delete]
   {{- end }}
+  # The sweep lists this install's Deployments; KServe: list its predictor Deployment too (pods it can't create).
   - apiGroups: [apps]
     resources: [deployments]
-    {{- if and $llmd $kserve }}
-    # llm-d: the model server Deployment per deployment. KServe: list its predictor Deployment (pods it can't create).
+    {{- if $llmd }}
+    # llm-d: the model server Deployment per deployment.
     verbs: [get, list, create, update, patch, delete]
-    {{- else if $llmd }}
-    verbs: [get, create, update, patch, delete]
     {{- else }}
     verbs: [list]
     {{- end }}
