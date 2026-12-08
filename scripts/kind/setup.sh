@@ -52,7 +52,9 @@ docker tag "$REPO:dev" "$IMAGE"
 docker build -q -f scripts/kind/Dockerfile.fake-vllm -t "$FAKE" .
 for pair in "$PG_SRC $PG" "$REDIS_SRC $REDIS"; do
   read -r src dst <<<"$pair"
-  docker image inspect "$dst" >/dev/null 2>&1 || { docker pull -q "$src" && docker tag "$src" "$dst"; }
+  # Built FROM the digest, not pulled and tagged: a pulled multi-platform image keeps its index, and `kind load`
+  # (ctr import --all-platforms) fails on the platforms the host never downloaded.
+  docker image inspect "$dst" >/dev/null 2>&1 || printf 'FROM %s\n' "$src" | docker build -q -t "$dst" -
 done
 kind load docker-image --name "$CLUSTER" "$IMAGE" "$FAKE" "$PG" "$REDIS"
 
