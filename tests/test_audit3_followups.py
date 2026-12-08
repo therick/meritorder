@@ -78,7 +78,7 @@ async def test_codex_gets_its_own_catalog_shape_and_everyone_else_the_openai_lis
 # ------------------------------------------------------------------ the shipped prices for OpenAI's hosted tools
 
 
-def test_the_shipped_openai_routes_price_web_search_and_file_search():
+def test_the_shipped_openai_routes_price_web_search_file_search_and_code_interpreter():
     """With no price shipped, Codex's web search was dropped on every GPT turn until an admin wrote one (decision 107).
     The prices are OpenAI's published ones (config/meritorder.yaml says where and when they were read)."""
     from pathlib import Path
@@ -89,11 +89,16 @@ def test_the_shipped_openai_routes_price_web_search_and_file_search():
     routes = [r for m in shipped.models if m.kind == "chat" for r in m.routes if r.backend == "openai"]
     assert len(routes) >= 4
     for r in routes:
-        assert r.price is not None and r.price.hosted_tool_per_1k == {"web_search": 10, "file_search": 2.5}
+        assert r.price is not None and r.price.hosted_tool_per_1k == {
+            "web_search": 10, "file_search": 2.5,  # per 1,000 calls
+            # per 1,000 containers, one 20-minute session each, by memory (decision 110)
+            "code_interpreter": 30, "code_interpreter_4g": 120, "code_interpreter_16g": 480, "code_interpreter_64g": 1920}
         assert r.price.input > 0 and r.price.output > 0  # the live list's token prices are kept
-    registry = {"hosted": [{"type": "web_search"}, {"type": "web_search_preview"}, {"type": "file_search"}, {"type": "code_interpreter"}]}
+    registry = {"hosted": [{"type": "web_search"}, {"type": "web_search_preview"}, {"type": "file_search"},
+                           {"type": "code_interpreter", "container": {"type": "auto", "memory_limit": "16g"}},
+                           {"type": "image_generation"}]}
     _, dropped = place_hosted(registry, "openai", "responses", priced=routes[0].price.hosted_tool_per_1k)
-    assert [name for name, _ in dropped] == ["code_interpreter"]  # charged by the container: no per-call price to ship
+    assert [name for name, _ in dropped] == ["image_generation"]  # no per-call price published
 
 
 async def test_the_route_listing_and_the_models_page_say_what_is_charged_on_top_of_tokens(client, gateway):

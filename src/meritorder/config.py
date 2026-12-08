@@ -77,7 +77,8 @@ class Price(BaseModel):
     # (Web fetch adds only tokens. Code-execution container time isn't modeled.)
     web_search_per_1k: float = 10.0
     # OpenAI's hosted tools on a backend that speaks the Responses API (web_search, file_search, code_interpreter,
-    # image_generation, computer_use...): dollars per 1,000 calls, by tool, on top of tokens. A hosted tool with no price
+    # image_generation, computer_use...): dollars per 1,000 calls, by tool, on top of tokens. Code interpreter is per
+    # 1,000 containers, by size: code_interpreter (1 GB), code_interpreter_4g, _16g, _64g. A hosted tool with no price
     # here isn't sent to the route (formats/responses_tools.py). A price that sets only this keeps the listed price for
     # the rest.
     hosted_tool_per_1k: dict[str, Annotated[float, Field(ge=0)]] = {}

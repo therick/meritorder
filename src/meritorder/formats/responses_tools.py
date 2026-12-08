@@ -387,7 +387,7 @@ def anthropic_web_search(spec: dict) -> dict:
 # and its own tool search. Every other hosted tool is taken to be charged per call: a new one isn't sent until a route
 # says what it costs (docs/09-decisions.md, "What a provider bills on top of tokens").
 FREE_HOSTED = {"mcp", "tool_search"}
-UNPRICED = "OpenAI charges for each call, and this route has no price for it (price.hosted_tool_per_1k)"
+UNPRICED = "OpenAI charges for it on top of tokens, and this route has no price for it (price.hosted_tool_per_1k)"
 # The most hosted-tool calls one reply may make where they're charged (sent as the Responses API's ``max_tool_calls``), so
 # the per-request cost limit has a worst case to count.
 HOSTED_CALLS_CAP = 50
@@ -410,16 +410,91 @@ def hosted_kind(tool_type: str) -> str:
     return t
 
 
+# OpenAI bills a code interpreter by the container, per 20-minute session, at a price set by its memory (``memory_limit``:
+# 1g, the default, 4g, 16g or 64g), not by the call. Its price in ``price.hosted_tool_per_1k`` is per 1,000 containers:
+# ``code_interpreter`` for 1 GB, ``code_interpreter_4g`` and so on for the others. A container the request names by id
+# (made earlier, its size not in the request) is sent only where the largest is priced, counts as the largest for the
+# per-request limit, and is charged at the size the provider gives for it (containers.py).
+CONTAINER_TOOL = "code_interpreter"
+LARGEST_CONTAINER = "64g"
+
+
+def container_kind(container) -> str:
+    """The price name of a code interpreter's container: ``code_interpreter`` for OpenAI's default 1 GB, or
+    ``code_interpreter_<memory_limit>``; an existing container named by id, whose size the request doesn't say, as the
+    largest (what it's charged comes from the provider: container_price)."""
+    if isinstance(container, dict):
+        size = container.get("memory_limit") or "1g"
+    else:
+        size = LARGEST_CONTAINER
+    size = str(size).lower()
+    return CONTAINER_TOOL if size == "1g" else f"{CONTAINER_TOOL}_{size}"
+
+
+def spec_kind(spec: dict) -> str:
+    """A hosted tool's name in ``price.hosted_tool_per_1k`` from its definition in the request: its kind (hosted_kind),
+    and for a code interpreter its container's size (container_kind)."""
+    kind = hosted_kind(spec.get("type") or "")
+    return container_kind(spec.get("container")) if kind == CONTAINER_TOOL else kind
+
+
 def charged_hosted(registry: dict | None, priced: dict | None) -> dict[str, float]:
     """The hosted tools of a request that a Responses route with these prices is sent and charges for: {tool: dollars per
-    1,000 calls}."""
-    kinds = {hosted_kind(spec.get("type") or "") for spec in (registry or {}).get("hosted") or []}
+    1,000 calls (per 1,000 containers for a code interpreter)}."""
+    kinds = {spec_kind(spec) for spec in (registry or {}).get("hosted") or []}
     return {k: float((priced or {})[k]) for k in kinds if k not in FREE_HOSTED and k in (priced or {})}
+
+
+def container_price(registry: dict | None, priced: dict | None, sizes: dict | None = None) -> float | None:
+    """What one of this request's code-interpreter containers costs on a route with these prices, per 1,000: the reply
+    counts its containers under ``code_interpreter`` whatever their size, and the request says the size. A container
+    named by id takes the size the provider gave for it (``sizes``: {id: "4g"}, from containers.ContainerSizes), and
+    where that isn't known, the dearest size the route prices. With more than one code interpreter, the dearest of
+    those sent. None: the request sends none there."""
+    priced = priced or {}
+    dearest = max((float(v) for k, v in priced.items() if k.startswith(CONTAINER_TOOL)), default=None)
+    sent = []
+    for spec in (registry or {}).get("hosted") or []:
+        if hosted_kind(spec.get("type") or "") != CONTAINER_TOOL or spec_kind(spec) not in priced:
+            continue
+        box = spec.get("container")
+        if isinstance(box, str):
+            size = (sizes or {}).get(box)
+            kind = container_kind({"memory_limit": size}) if size else None
+            sent.append(float(priced[kind]) if kind in priced else dearest)
+        else:
+            sent.append(float(priced[spec_kind(spec)]))
+    return max(sent, default=None)
+
+
+def unsized_containers(registry: dict | None, priced: dict | None, sizes: dict | None) -> bool:
+    """Whether a container this request names by id, and sends, is charged at a size the gateway couldn't find out."""
+    for spec in (registry or {}).get("hosted") or []:
+        box = spec.get("container")
+        if (hosted_kind(spec.get("type") or "") == CONTAINER_TOOL and isinstance(box, str) and spec_kind(spec) in (priced or {})
+                and (not (size := (sizes or {}).get(box)) or container_kind({"memory_limit": size}) not in (priced or {}))):
+            return True
+    return False
+
+
+def hosted_worst_case(registry: dict | None, priced: dict | None, cap: int) -> float:
+    """The most a Responses reply's hosted calls can cost on a route with these prices, in dollars, with at most ``cap``
+    calls in all: each code interpreter sent runs in one container for the reply (OpenAI reuses the container a call
+    in the context used), and every other call is at the dearest per-call price (or a container's, when that's dearer)."""
+    charged = charged_hosted(registry, priced)
+    if not charged:
+        return 0.0
+    per_call = max((v for k, v in charged.items() if not k.startswith(CONTAINER_TOOL)), default=0.0)
+    containers = sorted((float((priced or {})[spec_kind(spec)]) for spec in (registry or {}).get("hosted") or []
+                         if hosted_kind(spec.get("type") or "") == CONTAINER_TOOL and spec_kind(spec) in charged), reverse=True)
+    containers = containers[:cap]
+    return (sum(max(c, per_call) for c in containers) + (cap - len(containers)) * per_call) / 1000
 
 
 def hosted_calls(output: list | None) -> dict[str, int]:
     """The hosted-tool calls in a Responses reply's output items, by tool: OpenAI bills each on top of tokens. A code
-    interpreter is billed by the container, so its calls in one container count once."""
+    interpreter is billed by the container, so its calls in one container count once, under ``code_interpreter``
+    whatever the container's size (the request says that: container_price)."""
     counts: dict[str, int] = {}
     containers: set[str] = set()
     for item in output or []:
@@ -467,7 +542,7 @@ def place_hosted(registry: dict | None, fmt: str, api: str = "chat", base_url: s
         return [], []
     if fmt == "openai" and api == "responses":
         return [], [(spec.get("name") or spec.get("type") or "?", UNPRICED) for spec in hosted
-                    if hosted_kind(spec.get("type") or "") not in FREE_HOSTED and hosted_kind(spec.get("type") or "") not in (priced or {})]
+                    if spec_kind(spec) not in FREE_HOSTED and spec_kind(spec) not in (priced or {})]
     added: list[dict] = []
     dropped: list[tuple[str, str]] = []
     for spec in hosted:
@@ -502,7 +577,7 @@ def fit_upstream(up: dict, body: dict, fmt: str, api: str = "chat", base_url: st
         up["tools"] = [*(up.get("tools") or []), *added]
     if responses and registry.get("hosted"):
         gone = {(spec.get("type"), spec.get("name")) for spec in registry["hosted"]
-                if hosted_kind(spec.get("type") or "") not in FREE_HOSTED and hosted_kind(spec.get("type") or "") not in (priced or {})}
+                if spec_kind(spec) not in FREE_HOSTED and spec_kind(spec) not in (priced or {})}
         sent = {**registry, "native": [t for t in registry.get("native") or [] if (t.get("type"), t.get("name")) not in gone]}
         cap = calls_cap(registry, bool(charged_hosted(registry, priced)))
         if cap:

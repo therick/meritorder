@@ -1282,7 +1282,7 @@ Not in the bound: Claude's own web searches, which have no cap unless the client
 | Embeddings | The reply's token count at the route's input price; on a GPU, its time (the row below), whether or not the route has a price. A reply that reports no usage is counted by the gateway, never recorded as free |
 | Self-hosted | Chargeback: the GPU time the request's tokens take at `capacity_tokens_per_second`, at the replica's hourly price (SkyPilot's catalog price for the running replicas, or on Kubernetes their node type's configured price, else `gpu_cost_per_hour`), so it's not $0. Idle GPU time isn't charged to anyone; the GPU budget covers all GPU time |
 | Server-side tools | Anthropic web search at $10 per 1,000 searches (`price.web_search_per_1k`), on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled |
-| OpenAI's hosted tools | On a backend with `api: responses`: each call in the reply (`web_search`, `file_search`, `code_interpreter`, `image_generation`, `computer_use`...) at the route's `price.hosted_tool_per_1k` for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in `x-meritorder-dropped-tools`. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped `openai` routes carry OpenAI's published prices for web search ($10 per 1,000 calls) and file search ($2.50), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Code interpreter is charged by the container's size and time, and image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own `max_tool_calls` is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (`web_search_call`...) as OpenAI wrote them |
+| OpenAI's hosted tools | On a backend with `api: responses`: each call in the reply (`web_search`, `file_search`, `code_interpreter`, `image_generation`, `computer_use`...) at the route's `price.hosted_tool_per_1k` for that tool, dollars per 1,000 calls, on top of tokens. A code interpreter is billed by the container, not the call: each container the reply used counts once, at the price for the size the request asked for (`code_interpreter` for 1 GB, OpenAI's default; `code_interpreter_4g`, `_16g`, `_64g`), dollars per 1,000 containers. A hosted tool or container size the route has no price for isn't sent: the turn goes without it and the reply names it in `x-meritorder-dropped-tools`. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped `openai` routes carry OpenAI's published prices for web search ($10 per 1,000 calls), file search ($2.50) and code interpreter containers (1 GB $0.03, 4 GB $0.12, 16 GB $0.48, 64 GB $1.92 per 20-minute session), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own `max_tool_calls` is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (`web_search_call`...) as OpenAI wrote them |
 | Price-raising options | Claude's `inference_geo` (other than `global`) and `speed` (other than `standard`) raise every token price at Anthropic. A request with one goes only to a route that says what it multiplies the price by (`price.option_multipliers`), is charged and limited at that, and is refused (400, naming the option) when no route does. In a batch they're refused |
 | A reply with no usage | A reply or stream that finishes without saying what it used (some OpenAI-compatible servers) is charged at the gateway's estimate, tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)). A batch result with no usage is charged what was reserved for it |
 | Batch requests | The route's batch price: the live list's batch price, else the provider's published discount (half; Moonshot 40%, xAI 20%), or the route's `price.batch`. On a GPU, the GPU time it took, like live GPU work |
@@ -1297,7 +1297,7 @@ models:
       - backend: openai
         model: gpt-x
         price:
-          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30}   # your provider's prices
+          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30, code_interpreter_4g: 120}   # your provider's prices
   claude-opus:
     routes:
       - backend: anthropic
@@ -1310,6 +1310,24 @@ The numbers above show the shape; take the real ones from your provider's price 
 type, with OpenAI's dated and preview variants as one (`web_search_preview` is `web_search`; `computer_use_preview`
 is `computer_use`). Image generation is billed by OpenAI by the image's tokens, which the reply doesn't report: price
 a call at what one image costs at the size and quality you allow.
+
+**Code interpreter is an estimate.** OpenAI bills a container "per 20-minute session", and also says sessions are
+"billed by the minute, with a 5-minute minimum" (https://developers.openai.com/api/docs/pricing, read December 8,
+2026). The reply says which containers were used (`container_id` on each `code_interpreter_call`) but not for how
+long, so each container a reply used is charged one whole 20-minute session. A container lives until it has been idle
+for 20 minutes, so that covers the time each reply adds to it; a container that later turns use again is charged again
+on each of them, which can count more than OpenAI bills, not less. The size comes from the request:
+`container.memory_limit`, or 1 GB when left out. A container named by its id (`"container": "cntr_..."`) was made
+earlier, and the request doesn't say its size: the gateway asks the provider (`GET /v1/containers/{id}`, with the
+route's own key and base URL, at most 3 seconds), beside the model call, so the request doesn't wait for it, and
+charges the `memory_limit` it gives. The answer is kept in the gateway process until the container expires (20
+minutes after its `last_active_at`, or its own `expires_after`), so a session that uses one container asks once. If
+the provider can't be asked, doesn't have the container or doesn't give a size, the container is charged at the
+dearest size the route prices and the row is tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)); a
+failed lookup isn't kept, so the next request asks again. Such a request goes only to a route that prices 64 GB, the
+largest size. The per-request limit doesn't wait for the lookup: it counts each code interpreter in the request as one
+container (OpenAI reuses the container a reply's earlier call used), at its size, or 64 GB for one named by id, and
+the rest of the 50 calls at the dearest per-call price ([decision 110](09-decisions.md)).
 
 **A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
