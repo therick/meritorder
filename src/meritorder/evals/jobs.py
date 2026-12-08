@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from ..config import Price
-from .runner import (BUILTIN, DEFAULT_SUITE, RunContext, TaskResult, estimate_judging, judges_for, load_suite, needs, run_suite,
+from .runner import (BUILTIN, DEFAULT_SUITE, RunContext, TaskResult, estimate_judging, judges_for, key_rejected, load_suite, needs, run_suite,
                      scale, score, turn_tokens)
 
 log = logging.getLogger("meritorder.evals")
@@ -286,8 +286,9 @@ def result_dicts(results: list[TaskResult]) -> list[dict]:
     return [asdict(r) for r in results]
 
 
-# Errors that say nothing about the model: a provider account that can't pay, a rate limit, an outage, a lost connection.
-_NOT_THE_MODEL = re.compile(r"HTTP (402|429|5\d\d)\b|(Connect|Read|Write|Pool)(Error|Timeout)\b|RemoteProtocolError\b|NetworkError\b")
+# Errors that say nothing about the model: a provider account that can't pay, a rate limit, an outage, a lost connection,
+# a rejected key or a model that isn't there (401, 403, 404).
+_NOT_THE_MODEL = re.compile(r"HTTP (40[1-4]|429|5\d\d)\b|(Connect|Read|Write|Pool)(Error|Timeout)\b|RemoteProtocolError\b|NetworkError\b")
 
 
 def results_from(dicts: list[dict]) -> list[TaskResult]:
@@ -477,6 +478,8 @@ async def execute(store, run: dict, gateway_url: str, key: str, sandbox=None, co
     status = "cancelled" if tracker.stopping and not tracker.capped else "done"
     spent = sum(r.cost for r in results)
     note = capped_note(tracker.cap, spent, tracker.total - len(results)) if tracker.capped else None
+    if key_rejected(results):  # its key expired or was revoked: the tasks answered before that still count
+        note = f"stopped: the gateway rejected the run's key (HTTP 401); {tracker.total - len(results)} task runs didn't start"
     row = await store.update_eval_run(run["id"], status=status, scores=scores, results=result_dicts(results),
                                       progress={**tracker.snapshot(), "done": len(results)}, cost=round(spent, 6),
                                       finished_at=datetime.now(UTC), error=note)

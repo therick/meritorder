@@ -95,6 +95,9 @@ ENDPOINTS = {"embedding": "/v1/embeddings", "ocr": "/v1/ocr", "transcription": "
              "image": "/v1/images/generations", "rerank": "/v1/rerank"}
 
 
+FLOOR_TASKS = ("coding", "general")  # the task types a level is for (X-Route-Floor)
+
+
 class RoutingError(Exception):
     def __init__(self, status: int, message: str, kind: str = "invalid_request_error", headers: dict | None = None):
         super().__init__(message)
@@ -207,6 +210,16 @@ class Router:
                                    "invalid_request_error")
             return asked
         return team.priority or self.cfg.routing.priority
+
+    @staticmethod
+    def check_floor(headers: dict[str, str]) -> None:
+        """Refuse an X-Route-Floor that isn't ``coding:<1-5>`` or ``general:<1-5>``: ignored, a typo would quietly send the
+        request at whatever level the rules give it (often the cheapest)."""
+        sent = (headers.get("x-route-floor") or "").strip()
+        asked = parse_floor(sent)
+        if sent and (asked is None or asked.task not in FLOOR_TASKS):
+            raise RoutingError(400, f"X-Route-Floor must be a task and a level from 1 to 5, {' or '.join(f'{t}:<level>' for t in FLOOR_TASKS)} "
+                                    f"(for example coding:4), not '{sent[:40]}'", "invalid_request_error")
 
     def _seconds(self, c: Candidate) -> float:
         e = self.speeds.expected(c.backend.name, c.route.model, self.cfg.routing.est_output_tokens)
@@ -818,6 +831,7 @@ class Router:
         auto = requested == r.auto_model or requested == "" or tier is not None
         floor: Floor | None = None
         priority = self.priority(team, headers)
+        self.check_floor(headers)
         est = Estimate.of(prompt_tokens)
         counts: dict[str, int] = {}
 
@@ -827,6 +841,7 @@ class Router:
             return counts[m.name]
         per_success = False  # this decision ranks models by expected cost per solved task (or expected total cost)
         choice, minimum = self.model_choice(team)
+        need = modalities.needs(body)  # the kinds of input beyond text the conversation carries
         learned: LearnedCall | None = None
         explored: dict | None = None  # the exploration arm this task start drew (``_explore``)
         canary: str | None = None
@@ -838,9 +853,18 @@ class Router:
             kept = (self.cfg.model(session.model) if session and session.model and not boundary and floor_override is None
                     and team.allows_model(session.model) else None)
             outgrown = kept is not None and not fits(kept, n(kept), reply_room(kept, body))
+            # An image (or a PDF, audio, video) arrived mid-task and the session's model is known not to read it: the
+            # task moves, at its level, as when it outgrows the model's window (if any model the team may use reads it).
+            blind = kept is not None and not modalities.reads(kept, need) and any(
+                m.kind == "chat" and team.allows_model(m.name) and modalities.reads(m, need)
+                and any(rt.backend in self.backends for rt in m.routes) for m in self.cfg.models)  # else: sent anyway, below
             # The level the session's task was given, and why (the task keeps it until the next human prompt).
             kept_floor = parse_floor(session.floor or "", session.floor_reason or "the task's level") if session else None
-            if (kept is not None and not outgrown and cascade and session is not None and explore_up and not probe and not batch
+            if kept_floor is not None and (session.floor_explicit or tier is not None):
+                # A level the client or the organization set (X-Route-Floor, a tier, a budget's cap) stays a minimum for
+                # the whole task: a session saved before that was kept has it from the tier it still names.
+                kept_floor.explicit = True
+            if (kept is not None and not outgrown and not blind and cascade and session is not None and explore_up and not probe and not batch
                     and choice == "expected_cost" and (cascade == "human" or failures_in_row(session.outcome)
                                                        >= r.cascade.failures_now)):
                 escalated, escalate_note = self._escalate(requested, team, body, headers, session, prompt_tokens, utilization, now,
@@ -849,7 +873,7 @@ class Router:
                     if not probe:
                         log.info("%s", escalated.reason)
                     return escalated
-            if kept is not None and not outgrown:
+            if kept is not None and not outgrown and not blind:
                 models = [kept]
                 floor = kept_floor
                 stage = "continuing the task: " if cascade == "human" else "mid-task: "
@@ -859,7 +883,7 @@ class Router:
                 # and moves to a model with room (paying once to rebuild the cache) instead of failing.
                 if floor_override is not None:
                     floor = floor_override
-                elif outgrown and kept_floor:
+                elif (outgrown or blind) and kept_floor:
                     floor = kept_floor
                 else:
                     floor, learned = self.level(body, headers, est.tokens, client)
@@ -881,6 +905,11 @@ class Router:
                 reason = f"classified {floor} ({floor.reason})"
                 if outgrown and kept is not None:
                     reason = (f"session outgrew {kept.name}'s context window ({self.window_note(kept, n(kept), reply_room(kept, body))}); "
+                              f"re-routed at {floor} ({floor.reason})")
+                    if not probe:
+                        log.info("%s", reason)
+                elif blind and kept is not None:
+                    reason = (f"session model {kept.name} doesn't read {' and '.join(sorted(need))}; "
                               f"re-routed at {floor} ({floor.reason})")
                     if not probe:
                         log.info("%s", reason)
@@ -928,7 +957,6 @@ class Router:
         # Images, PDFs, audio or video in the conversation rule out the models known not to read them (decision 87);
         # a model whose inputs aren't known isn't ruled out. With none at the level reading them, the best the team may
         # use that does is taken, as when nothing meets the floor.
-        need = modalities.needs(body)
         unable = [m for m in models if not modalities.reads(m, need)]
         if unable and auto:
             kinds = " and ".join(sorted(need))
@@ -991,13 +1019,19 @@ class Router:
         cooling: list[Candidate] = []  # the model is over capacity on this backend: a last resort
         policy = datapolicy.from_headers(headers)  # the caller's data policy (decision 72)
         policy_why: dict[str, str] = {}
+        # A route the policy allows that can't take the request right now (down, skipped, draining, full, no price): then
+        # the policy isn't why nothing can, and the answer is a re-route or a 503, not the policy's 403.
+        down = False
         for m in models:
             for route in m.routes:
                 backend = self.backends.get(route.backend)
-                if backend is None or not backend.available or not backend.healthy(now) or not team.allows_backend(route.backend):
+                if backend is None or not team.allows_backend(route.backend):
                     continue
                 if policy is not None and (no := policy.refuses(backend.cfg)):
                     policy_why[route.backend] = no
+                    continue
+                if not backend.available or not backend.healthy(now):
+                    down = True
                     continue
                 if batch:
                     if backend.batch_api is None or (not route.priced and (auto or needs_price(route, backend.kind))):
@@ -1019,10 +1053,13 @@ class Router:
                     continue
                 busy = backend.skipped(now, route.model)
                 if busy is not None and not busy.capacity:
+                    down = True
                     continue  # e.g. the deployment doesn't exist there
                 if backend.draining and backend.kind != "self_hosted" and not (session and session.warm(backend.name, now, route.model)):
+                    down = True
                     continue  # draining: only finish sessions whose cache is already there (GPUs: in place())
                 if not route.priced and (auto or needs_price(route, backend.kind)):
+                    down = True
                     continue  # an unknown price must never look free (a named GPU route is charged by its time)
                 price = route.cost_price().at(n(m))  # long prompts can cost more per token
                 new = None if growth is None else max(round(growth * self.tokens.ratio(m.name)), 200)
@@ -1033,6 +1070,7 @@ class Router:
                     # queues here (in vLLM) rather than failing, unless that queue is full too.
                     c = self.place(backend, price, n(m), session, turns, utilization, now, (kv or {}).get(backend.name), route.model, new)
                     if c is None or (c.queued and backend.name in queue_full):
+                        down = True
                         continue
                     c.model, c.route, c.quality, c.prompt_tokens = m, route, quality, n(m)
                     c.upgraded = bool(auto and floor and quality > floor.level)
@@ -1069,8 +1107,9 @@ class Router:
             if not any(c.queued for c in again.candidates):
                 again.reason = f"session model {session.model} is saturated; re-routed: {again.reason}"
                 return again
-        if not cands and not saturated and not cooling and policy_why:
-            # Nothing left once the caller's data policy is applied: say so, rather than that nothing is available.
+        if not cands and not saturated and not cooling and policy_why and not down:
+            # Nothing left once the caller's data policy is applied, and every route was refused by it: say so, rather
+            # than that nothing is available. With a route the policy allows that's only down, it's an outage (below).
             raise RoutingError(403, datapolicy.refusal(policy, policy_why), "permission_error")
         if not cands and saturated:
             saturated.sort(key=lambda c: (c.cost, -c.quality))
@@ -1107,6 +1146,8 @@ class Router:
                 raise RoutingError(400, f"no route{where} has a batch API (or one this team may use): "
                                         f"{self._batch_reasons(models, team)}", "invalid_request_error")
             message, wait = self._unavailable_message(models, team, now, auto)
+            if policy_why:  # the routes the caller's data policy left out, so the outage isn't read as the only cause
+                message += f" {datapolicy.left_out(policy_why)}"
             raise RoutingError(503, message, "overloaded_error", {"retry-after": str(wait)} if wait else None)
         if auto and any(c.backend.kind != "mock" for c in cands):
             # Mocks are for trying things out; never let them win against real backends.

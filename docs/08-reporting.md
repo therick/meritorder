@@ -91,8 +91,10 @@ A stream that breaks off still cost something: the provider bills the whole prom
 But OpenAI-format backends report usage only in the stream's last chunk, and Claude's first event counts one output
 token, so a client that went away (status 499) or a stream that broke or was cut off (502) would otherwise be recorded
 as nearly free. So would a provider's own error in the stream (its 500, 429 or 529) after it had written something,
-when it reported no usage at all before failing. For those rows the gateway fills in what the provider didn't say
-(`Gateway.broken_off_usage`):
+when it reported no usage at all before failing. The same goes for a non-streamed reply the gateway assembles from
+a stream (a long reply) that fails after the provider wrote something: the attempt has a row of its own when the
+request went on to another backend ([02](02-request-flow.md)). For those rows the gateway fills in what the provider
+didn't say (`Gateway.broken_off_usage`):
 
 - **The prompt**, when the provider sent no count for it: the request's estimate, calibrated for the model
   ([03](03-routing.md)), less what compression took out. All of it is counted as uncached input, since what the

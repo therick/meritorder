@@ -84,7 +84,7 @@ models:
       - {backend: gemini, model: gemini-embedding-2}
   mistral-embed:
     kind: embedding
-    aliases: ["mistralai/mistral-embed*"]
+    aliases: ["mistralai/mistral-embed", "mistralai/mistral-embed-[0-9]*"]
     routes:
       - {backend: mistral, model: mistral-embed}
       - {backend: openrouter, model: mistralai/mistral-embed-2312}

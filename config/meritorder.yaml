@@ -283,7 +283,7 @@ models:
   # --- frontier
   claude-fable:                  # Anthropic's most capable tier; priced above Opus, so `auto` only picks it when it scores higher
     effort_levels: [low, medium, high, xhigh, max]
-    aliases: ["claude-fable-*", "anthropic/claude-fable*", "fable"]
+    aliases: ["claude-fable-[0-9]*", "anthropic/claude-fable-[0-9]*", "fable"]
     quality: {coding: 5, general: 5}
     routes:
       - {backend: anthropic, model: claude-fable-5-2}
@@ -293,7 +293,7 @@ models:
 
   claude-opus:
     effort_levels: [low, medium, high, xhigh, max]
-    aliases: ["claude-opus-*", "anthropic/claude-opus*", "opus"]
+    aliases: ["claude-opus-[0-9]*", "anthropic/claude-opus-[0-9]*", "opus"]
     quality: {coding: 5, general: 5}
     routes:
       - {backend: anthropic, model: claude-opus-5-5}
@@ -304,7 +304,7 @@ models:
 
   claude-sonnet:
     effort_levels: [low, medium, high, xhigh, max]
-    aliases: ["claude-sonnet-*", "anthropic/claude-sonnet*", "sonnet"]
+    aliases: ["claude-sonnet-[0-9]*", "anthropic/claude-sonnet-[0-9]*", "sonnet"]
     quality: {coding: 5, general: 4}
     routes:
       - {backend: anthropic, model: claude-sonnet-5-5}
@@ -314,7 +314,7 @@ models:
 
   claude-haiku:
     effort_levels: [low, medium, high, xhigh, max]
-    aliases: ["claude-haiku-*", "anthropic/claude-haiku*", "haiku"]
+    aliases: ["claude-haiku-[0-9]*", "anthropic/claude-haiku-[0-9]*", "haiku"]
     quality: {coding: 3, general: 3}
     # Set by hand: Epoch's 12 November 2026 refit put Haiku's coding at 2.9, just under level 3, which sent ordinary
     # coding to GPT-6.1 Terra at about 10x the price. Our own coding evals (11 November) had it pass 14 of 15 hard tasks
@@ -328,9 +328,11 @@ models:
 
   # OpenAI's tiers, largest first: Astra, Sol, Terra, Luna. Prompts over 272K tokens cost more (a tier in the price list).
   # Older names (gpt-5.6-*) are kept as aliases so clients that ask for them get the current model of the tier.
+  # Alias patterns for other versions end in a separator and a digit (gpt-6-astra-[0-9]*: a dated snapshot), never a bare
+  # `*`: that would serve a sibling model (a -mini, -lite, -fast or -nano) as this one, at this one's price.
   gpt-astra:
     effort_levels: [low, medium, high]
-    aliases: ["gpt-6-astra*", "openai/gpt-6-astra*"]
+    aliases: ["gpt-6-astra", "gpt-6-astra-[0-9]*", "openai/gpt-6-astra", "openai/gpt-6-astra-[0-9]*"]
     quality: {coding: 5, general: 5}   # not measured yet: run an eval (Models → Evals)
     routes:
       - {backend: openai, model: gpt-6-astra}
@@ -338,7 +340,7 @@ models:
 
   gpt-sol:
     effort_levels: [low, medium, high]
-    aliases: ["gpt-6.1-sol*", "openai/gpt-6.1-sol*", "gpt-6-sol*", "openai/gpt-6-sol*"]
+    aliases: ["gpt-6.1-sol", "gpt-6.1-sol-[0-9]*", "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-[0-9]*", "gpt-6-sol", "gpt-6-sol-[0-9]*", "openai/gpt-6-sol", "openai/gpt-6-sol-[0-9]*"]
     quality: {coding: 4, general: 4}   # not measured yet: run an eval (Models → Evals)
     routes:
       - {backend: openai, model: gpt-6.1-sol}
@@ -346,7 +348,7 @@ models:
 
   gpt-terra:
     effort_levels: [low, medium, high]
-    aliases: ["gpt-6.1-terra*", "openai/gpt-6.1-terra*", "gpt-5.6-terra*", "openai/gpt-5.6-terra*"]
+    aliases: ["gpt-6.1-terra", "gpt-6.1-terra-[0-9]*", "openai/gpt-6.1-terra", "openai/gpt-6.1-terra-[0-9]*", "gpt-5.6-terra", "gpt-5.6-terra-[0-9]*", "openai/gpt-5.6-terra", "openai/gpt-5.6-terra-[0-9]*"]
     quality: {coding: 4, general: 4}
     routes:
       - {backend: openai, model: gpt-6.1-terra}
@@ -355,7 +357,7 @@ models:
 
   gpt-luna:
     effort_levels: [low, medium, high]
-    aliases: ["gpt-6-luna*", "openai/gpt-6-luna*", "gpt-5.6-luna*", "openai/gpt-5.6-luna*"]
+    aliases: ["gpt-6-luna", "gpt-6-luna-[0-9]*", "openai/gpt-6-luna", "openai/gpt-6-luna-[0-9]*", "gpt-5.6-luna", "gpt-5.6-luna-[0-9]*", "openai/gpt-5.6-luna", "openai/gpt-5.6-luna-[0-9]*"]
     quality: {coding: 3, general: 3}
     routes:
       - {backend: openai, model: gpt-6-luna}
@@ -366,7 +368,7 @@ models:
   # are at launch prices ($2/$10) until November 30, 2026, then $4/$20; the live refresh picks that up.
   gemini-carbon:                 # Gemini 4 Carbon, Google's strongest reasoning model; writes up to ~1M tokens
     effort_levels: [low, medium, high]
-    aliases: ["gemini-4-carbon*", "google/gemini-4-carbon*", "carbon"]
+    aliases: ["gemini-4-carbon", "gemini-4-carbon-[0-9]*", "gemini-4-carbon-preview", "gemini-4-carbon-preview-[0-9]*", "google/gemini-4-carbon", "google/gemini-4-carbon-[0-9]*", "google/gemini-4-carbon-preview", "google/gemini-4-carbon-preview-[0-9]*", "carbon"]
     routes:
       - {backend: vertex-gemini, model: google/gemini-4-carbon, price_key: gemini-4-carbon}
       - {backend: vertex-gemini-native, model: gemini-4-carbon}
@@ -375,7 +377,7 @@ models:
 
   gemini-argon:                  # Gemini 4 Argon: faster than Carbon and fewer tokens per turn, same price
     effort_levels: [low, medium, high]
-    aliases: ["gemini-4-argon*", "google/gemini-4-argon*", "argon"]
+    aliases: ["gemini-4-argon", "gemini-4-argon-[0-9]*", "gemini-4-argon-preview", "gemini-4-argon-preview-[0-9]*", "google/gemini-4-argon", "google/gemini-4-argon-[0-9]*", "google/gemini-4-argon-preview", "google/gemini-4-argon-preview-[0-9]*", "argon"]
     routes:
       - {backend: vertex-gemini, model: google/gemini-4-argon, price_key: gemini-4-argon}
       - {backend: vertex-gemini-native, model: gemini-4-argon}
@@ -384,7 +386,7 @@ models:
 
   gemini-flash:                  # Gemini 3.8 Flash
     effort_levels: [low, medium, high]
-    aliases: ["gemini-3.8-flash*", "google/gemini-3.8-flash*"]
+    aliases: ["gemini-3.8-flash", "gemini-3.8-flash-[0-9]*", "gemini-3.8-flash-preview", "gemini-3.8-flash-preview-[0-9]*", "google/gemini-3.8-flash", "google/gemini-3.8-flash-[0-9]*", "google/gemini-3.8-flash-preview", "google/gemini-3.8-flash-preview-[0-9]*"]
     routes:
       - {backend: vertex-gemini, model: google/gemini-3.8-flash, price_key: gemini-3.8-flash}
       - {backend: vertex-gemini-native, model: gemini-3.8-flash}
@@ -393,7 +395,7 @@ models:
 
   gemini-flash-lite:             # Gemini 3.5 Flash-Lite, the cheapest and fastest
     effort_levels: [low, medium, high]
-    aliases: ["gemini-3.5-flash-lite*", "google/gemini-3.5-flash-lite*"]
+    aliases: ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite-[0-9]*", "gemini-3.5-flash-lite-preview", "gemini-3.5-flash-lite-preview-[0-9]*", "google/gemini-3.5-flash-lite", "google/gemini-3.5-flash-lite-[0-9]*", "google/gemini-3.5-flash-lite-preview", "google/gemini-3.5-flash-lite-preview-[0-9]*"]
     routes:
       - {backend: vertex-gemini, model: google/gemini-3.5-flash-lite, price_key: gemini-3.5-flash-lite}
       - {backend: vertex-gemini-native, model: gemini-3.5-flash-lite}
@@ -404,7 +406,7 @@ models:
   # XAI_API_KEY is set. Bedrock, Vertex AI and Azure Foundry also serve it once it's switched on in each account.
   grok:                          # Grok 4.7
     effort_levels: [low, medium, high]
-    aliases: ["grok-4*", "x-ai/grok-4*", "xai/grok-4*"]
+    aliases: ["grok-4", "grok-4-[0-9]*", "grok-4.[0-9]", "grok-4.[0-9]-[0-9]*", "x-ai/grok-4", "x-ai/grok-4-[0-9]*", "x-ai/grok-4.[0-9]", "x-ai/grok-4.[0-9]-[0-9]*", "xai/grok-4", "xai/grok-4-[0-9]*", "xai/grok-4.[0-9]", "xai/grok-4.[0-9]-[0-9]*"]
     routes:
       - {backend: xai, model: grok-4.7}
       - {backend: openrouter, model: x-ai/grok-4.7}

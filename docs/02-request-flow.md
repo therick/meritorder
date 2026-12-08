@@ -77,6 +77,10 @@ the whole reply. Before any content that's a failure like any other, and the nex
 the client gets what came and then an error in its API's format, never a made-up stop reason; the ledger records
 status 502 with the cost estimated ([08](08-reporting.md#estimated-rows)); a stored response is kept as `failed`. A
 non-streaming request the gateway reads as a stream (a long reply) fails with 502 and can go to the next backend.
+If the provider had written something by then (or sent an error event after text), it bills the prompt and what it
+wrote: that attempt gets a ledger row of its own with the cost estimated the same way, as a refused attempt does, with
+the failure's status, the tag `usage: estimated`, and no baseline of its own (the answer's row carries the request's).
+When no backend answers, the request's own row carries the last attempt's cost.
 
 ## Hot-path budget
 

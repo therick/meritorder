@@ -71,6 +71,9 @@ day. `agent_by_tools: true` brings that rule back for a team that wants it.
 | `X-Route-Hint: cheap` / `smart` from the client | | −1 / +1, kept within 1–5 |
 | `X-Route-Floor: coding:4` from the client | | that floor, used as is |
 
+`X-Route-Floor` is a task type and a level: `coding:<1-5>` or `general:<1-5>`. Anything else (`coding:9`, a typo in the
+task type) is refused with a 400 that names the header, as an invalid `X-MeritOrder-Priority` is, rather than ignored.
+
 When the wording matches more than one list, the hardest wins: "write tests for the deadlock fix" is hard wording
 (level 4), not simple. Each sign of hard work counts: "the importer deadlocks under load" is two (level 5). Words for
 how big a person thinks a task is ("quick fix", "small change", "one-liner") aren't on the simple list: on the routing
@@ -1402,11 +1405,16 @@ model's context window (below).
 ## Older model names
 
 A request that names another version of a configured model, such as `claude-sonnet-4-5` from a settings file, a script
-or an older client, matches the model through its aliases (`claude-sonnet-*`) and gets the model's current version
+or an older client, matches the model through its aliases (`claude-sonnet-[0-9]*`) and gets the model's current version
 (`claude-sonnet-5-5`). The response says so: `x-meritorder-upgraded-from: claude-sonnet-4-5`. `routing.upgrade_versions`
 (on by default; Configuration → Routing) turns it off: then only the model's name, aliases without a version
 (`sonnet`) and the version its routes serve are accepted, and another version gets a 404 that names the current one.
 To serve an older version on purpose, configure it as its own model.
+
+Write an alias for other versions with a separator and a digit, `gpt-6-astra-[0-9]*` or `claude-sonnet-[0-9]*`, not
+`gpt-6-astra*`. A bare `*` also matches a sibling model (`gpt-6-astra-mini`, a `-lite`, `-fast` or `-nano`), which
+would then be answered by the flagship at the flagship's price. The shipped configuration's aliases are written this
+way, and a test keeps them so; a sibling that isn't configured gets a 404.
 
 Settings the current version refuses are fitted to it on the way out (formats/thinking.py). An old thinking budget
 (`thinking: {type: enabled, budget_tokens}`), which Fable, Opus 4.7 and later, Sonnet 5 and later and Haiku 5.5 refuse,
@@ -1422,7 +1430,11 @@ A chat request can carry more than text: images (Anthropic's `image`, OpenAI's `
 tool results included. When `auto` or a tier chooses, the models known not to read what the request carries are ruled
 out, as a model whose window is too small is, and the route reason says so ("ruled out qwen3-coder (no image input)").
 When no model at the level reads it, the best model the team may use that does is taken, as when nothing meets the
-floor. A model the client names is sent the request anyway, with a note in the route reason: the provider decides
+floor. Mid-task too: when an image arrives in a tool result (a screenshot an agent read) and the session's model is
+known not to read it, the task moves at its own level to the cheapest model that does, and the route reason says
+"session model X doesn't read image; re-routed at coding:2". If no model the team may use reads it, the session keeps
+its model and the provider decides. A model the client names is sent the request anyway, with a note in the route
+reason: the provider decides
 ([decision 87](09-decisions.md#87-a-chat-request-with-images-pdfs-or-audio-goes-to-a-model-that-reads-them)).
 
 What each model reads (`inputs`: text, image, pdf, audio, video) comes from OpenRouter's list (`input_modalities`) and
@@ -1459,7 +1471,9 @@ Each model's context window comes from the live price data (`context_window`, ov
   its reason says its window may be too small.
 - **Outgrowing mid-task.** A session normally keeps its model until the next human prompt. If the
   conversation no longer fits that model, the router re-routes at the session's floor, and the routing
-  reason says "session outgrew X's context window".
+  reason says "session outgrew X's context window". A level that was set (a tier, `X-Route-Floor`, a budget's cap)
+  stays a minimum for the move, as at the task's start: only models that meet it qualify, also for a team routing by
+  cost per success or expected cost.
 - **"Too long" from a provider.** A 400/413 that says the prompt doesn't fit (Anthropic's "prompt is too
   long", OpenAI's "maximum context length", and the like) isn't a backend failure: for `auto` the request
   goes to a qualifying model with a bigger window (re-deciding when no remaining candidate has one, e.g.

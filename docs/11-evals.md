@@ -34,7 +34,10 @@ during development.
 By default the scores come from benchmarks run the same way for every model, not from this gateway's
 own runs: a handful of tasks can't separate the strongest models, and published suites can. The worker
 refreshes them every `quality.refresh_hours` (24) and the Models page shows, for each score, where it
-came from and how it was worked out.
+came from and how it was worked out. A source that can't be reached keeps the last scores and raises a warning. So does
+a refresh that would leave a configured model without a score it had (the feed arrived without a table, or a column was
+renamed): that model keeps its last score, the others take the new ones, and the alert "Quality scores held" names
+what was kept ([decision 102](09-decisions.md#102-a-quality-refresh-never-takes-a-score-away)).
 
 ```yaml
 quality:
@@ -403,7 +406,7 @@ sessions, which would look like people giving up and asking again. For each task
 ```mermaid
 flowchart TD
   res["stored results of every finished run"] --> latest["each model's latest result, task by task<br/>(newest run that graded the task)"]
-  latest --> skip{"skipped?<br/>no sandbox, no judge, 402, 429 or 5xx after retries,<br/>stopped by the per-request cost limit"}
+  latest --> skip{"skipped?<br/>no sandbox, no judge, 401, 402, 403, 404,<br/>429 or 5xx after retries,<br/>stopped by the per-request cost limit"}
   skip -- yes --> out["left out"]
   skip -- no --> hard{"level 4 or 5?"}
   hard -- no --> easy["counts in the pass rate,<br/>not in the score"]
@@ -446,8 +449,12 @@ the gateway are tried three times in all, 5 and then 10 seconds apart. Only the 
 sent again, so an agent task carries on from where it was. Runs that say nothing about quality are
 skipped and don't count: no sandbox, no judges, a judge that failed to give a verdict, a rate limit or
 server error that outlasted the retries (HTTP 429 or 5xx), a lost connection, a provider account that
-can't pay (HTTP 402), or a reply the per-request cost limit stopped. Run them again (`--only` with
-their ids) to fill them in. Other errors (a reply that fills the model's maximum output or its context
+can't pay (HTTP 402), a key the provider rejected or doesn't accept for the model (HTTP 401 or 403), a model or
+deployment that isn't there (HTTP 404), or a reply the per-request cost limit stopped. A run pins each model to one
+backend, so a revoked provider key would otherwise fail every task and give the model the lowest score. Run them
+again (`--only` with their ids) to fill them in. When the gateway itself rejects the run's key (HTTP 401: it expired
+after 12 hours, or was revoked), no later task could be answered: the run stops starting tasks, keeps what was graded
+before, and says so in its note. Other errors (a reply that fills the model's maximum output or its context
 window, a request the model rejects) count as fails. A wrong answer is never retried: that would
 score a model's best of several tries. `--repeat` runs every task several times and counts every try.
 

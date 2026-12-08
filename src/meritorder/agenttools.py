@@ -266,7 +266,11 @@ def apply(body: dict, fmt: str, policy: Policy, enforce: bool) -> tuple[dict, Fi
     if kept_tools is not None and len(kept_tools) != len(tools):
         new_body["tools"] = kept_tools
         tc = body.get("tool_choice")
-        chosen = (tc.get("name") or (tc.get("function") or {}).get("name")) if isinstance(tc, dict) else None
+        # The forced tool's name, in each shape clients send: {"name"}, {"function": {"name"}}, and {"function": "<name>"}
+        # (not an API's shape, but one that must not stop the policy: a failure here lets the request through as it came).
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        chosen = (tc.get("name") or (fn.get("name") if isinstance(fn, dict) else fn)) if isinstance(tc, dict) else None
+        chosen = chosen if isinstance(chosen, str) else None
         if chosen and not policy.allows_name(chosen):
             new_body["tool_choice"] = {"type": "auto"} if fmt == "anthropic" else "auto"
         if not kept_tools:
