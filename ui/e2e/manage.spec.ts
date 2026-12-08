@@ -240,7 +240,7 @@ test.describe("as an admin", () => {
     await expect(drawer.getByText("No compressor service is set")).toBeVisible();
     await drawer.getByRole("textbox", { name: "Keep this share of the prose (0–1)", exact: true }).fill("0.4");
     await drawer.getByRole("textbox", { name: "Wait for the model at most (ms)", exact: true }).fill("2500");
-    await page.getByRole("button", { name: "About Never for these tools" }).hover();
+    await page.getByRole("button", { name: "About Never compress these tools' results" }).hover();
     await expect(page.getByRole("tooltip")).toContainText("must see it exactly");
     await page.getByRole("button", { name: "Done" }).click();
     await expect(page.getByRole("row").filter({ hasText: /^eng/ }).getByText("model compression")).toBeVisible();

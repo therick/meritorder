@@ -442,7 +442,6 @@ async def test_the_list_is_the_one_clients_were_given_and_asked_for_once(client,
         assert text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, i + 2))) == "ok"
     assert fake.own == []  # a client's own listing was enough: the gateway asked for none itself
     await gateway.state.set_json("mcp:tools:docs", None, ttl=1)  # none held (a restart without Redis)
-    gateway.state._kv.pop("mcp:tools:docs", None)
     for i in range(3):
         assert text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, i + 9))) == "ok"
     assert len(fake.own) == 1  # asked once, then remembered
