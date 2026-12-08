@@ -335,17 +335,21 @@ models:
   # Dollars per 1,000 calls, from OpenAI's pricing page, "Tools" (https://developers.openai.com/api/docs/pricing, read
   # December 8, 2026): web search $10.00 / 1k calls (its search content tokens are billed at the model's rates, and are
   # in the reply's usage); file search $2.50 / 1k calls. These are reasoning models: the web search preview tool costs
-  # the same $10 on them ($25 on non-reasoning models, which none of these is). Not priced here, so not sent: code
-  # interpreter (charged by the container's size and time, $0.03 for 1 GB per 20-minute session up to $1.92 for 64 GB:
-  # write `code_interpreter: 30` if 1 GB containers are all you use), image generation and computer use (no per-call
-  # price is published). The file-search price doesn't cover storage ($0.10 / GB a day), which no request carries.
+  # the same $10 on them ($25 on non-reasoning models, which none of these is). Code interpreter is billed by the
+  # container, by its memory, "per 20-minute session per container": 1 GB $0.03, 4 GB $0.12, 16 GB $0.48, 64 GB $1.92
+  # (the page also says sessions are "billed by the minute, with a 5-minute minimum"). The reply doesn't say how long a
+  # container ran, so each container a reply used is charged a whole 20-minute session at the size the request asked
+  # for (`container.memory_limit`, 1 GB when left out; a container named by id as 64 GB): code_interpreter is per
+  # 1,000 1 GB containers, code_interpreter_4g and so on for the others (decision 9x). Not priced here, so not sent:
+  # image generation and computer use (no per-call price is published). The file-search price doesn't cover storage
+  # ($0.10 / GB a day), which no request carries.
   # A price here keeps the live list's token prices (docs/06, "Pricing what a provider charges on top").
   gpt-astra:
     effort_levels: [low, medium, high]
     aliases: ["gpt-6-astra", "gpt-6-astra-[0-9]*", "openai/gpt-6-astra", "openai/gpt-6-astra-[0-9]*"]
     quality: {coding: 5, general: 5}   # not measured yet: run an eval (Models → Evals)
     routes:
-      - {backend: openai, model: gpt-6-astra, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5}}}
+      - {backend: openai, model: gpt-6-astra, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30, code_interpreter_4g: 120, code_interpreter_16g: 480, code_interpreter_64g: 1920}}}
       - {backend: openrouter, model: openai/gpt-6-astra}
 
   gpt-sol:
@@ -353,7 +357,7 @@ models:
     aliases: ["gpt-6.1-sol", "gpt-6.1-sol-[0-9]*", "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-[0-9]*", "gpt-6-sol", "gpt-6-sol-[0-9]*", "openai/gpt-6-sol", "openai/gpt-6-sol-[0-9]*"]
     quality: {coding: 4, general: 4}   # not measured yet: run an eval (Models → Evals)
     routes:
-      - {backend: openai, model: gpt-6.1-sol, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5}}}
+      - {backend: openai, model: gpt-6.1-sol, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30, code_interpreter_4g: 120, code_interpreter_16g: 480, code_interpreter_64g: 1920}}}
       - {backend: openrouter, model: openai/gpt-6.1-sol}
 
   gpt-terra:
@@ -361,7 +365,7 @@ models:
     aliases: ["gpt-6.1-terra", "gpt-6.1-terra-[0-9]*", "openai/gpt-6.1-terra", "openai/gpt-6.1-terra-[0-9]*", "gpt-5.6-terra", "gpt-5.6-terra-[0-9]*", "openai/gpt-5.6-terra", "openai/gpt-5.6-terra-[0-9]*"]
     quality: {coding: 4, general: 4}
     routes:
-      - {backend: openai, model: gpt-6.1-terra, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5}}}
+      - {backend: openai, model: gpt-6.1-terra, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30, code_interpreter_4g: 120, code_interpreter_16g: 480, code_interpreter_64g: 1920}}}
       - {backend: azure-openai, model: "${AZURE_OPENAI_GPT_DEPLOYMENT:-gpt-6.1-terra}", price_key: gpt-6.1-terra}
       - {backend: openrouter, model: openai/gpt-6.1-terra}
 
@@ -370,7 +374,7 @@ models:
     aliases: ["gpt-6-luna", "gpt-6-luna-[0-9]*", "openai/gpt-6-luna", "openai/gpt-6-luna-[0-9]*", "gpt-5.6-luna", "gpt-5.6-luna-[0-9]*", "openai/gpt-5.6-luna", "openai/gpt-5.6-luna-[0-9]*"]
     quality: {coding: 3, general: 3}
     routes:
-      - {backend: openai, model: gpt-6-luna, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5}}}
+      - {backend: openai, model: gpt-6-luna, price: {hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30, code_interpreter_4g: 120, code_interpreter_16g: 480, code_interpreter_64g: 1920}}}
       - {backend: openrouter, model: openai/gpt-6-luna}
 
   # Google's Gemini, on Vertex AI, the Gemini API and through OpenRouter (checked November 11, 2026). Their quality

@@ -648,6 +648,30 @@ own prompt, and the context window `setup codex` wrote as `model_context_window`
 `Model metadata for auto not found. Defaulting to fallback metadata`. That line is expected. Before, the OpenAI list
 went back and Codex logged `failed to decode models response` twice at every start.
 
+Why the gateway can't send an `auto` entry that keeps Codex's prompt (checked against Codex 0.174.0, `codex-rs`):
+Codex refuses the whole catalog if any entry has neither `base_instructions` nor
+`model_messages.instructions_template` (`protocol/src/openai_models.rs`, `deserialize_model_infos_with_legacy_base`).
+An entry the provider sends is used whole, not merged with a bundled model's settings
+(`models-manager/src/manager.rs`, `construct_model_info`), and its instructions become the system prompt as they are,
+an empty one included (`prompts/src/model_instructions.rs`). A catalog entry has no field that names a bundled model
+to inherit from, and Codex's config has no `model_family` setting. Codex finds a bundled entry only by slug prefix
+(`gpt-5.5-anything` gets `gpt-5.5`'s), so `auto` matches none. The fallback for an unknown slug uses Codex's own
+`prompt.md` (`models-manager/src/model_info.rs`, `model_info_from_slug`), and the warning is printed for every model
+with that fallback (`core/src/session/turn_context.rs`).
+
+To silence it anyway, give Codex a catalog of your own: copy one entry from Codex's bundled catalog for your Codex
+version (`codex-rs/models-manager/models.json`, for example `gpt-5.5`), change its `"slug"` to `"auto"`, set its
+`"max_context_window"` to at least the `model_context_window` in your config (Codex caps the window at it), save it
+as `{"models": [<that entry>]}`, and add to `~/.codex/config.toml`:
+
+```toml
+model_catalog_json = "/home/you/.codex/auto-catalog.json"   # an absolute path; read at start
+```
+
+This changes what Codex does on `auto`: it uses that model's prompt and tool settings (with `apply_patch` as a tool,
+for instance) instead of its fallback ones. The file replaces Codex's whole catalog, so its model picker lists only
+`auto`, and it has to be copied again after a Codex upgrade.
+
 **Codex's tools on any model.** Whatever backend a turn lands on, Codex's tools work: its custom (freeform) tools such
 as `apply_patch` become function tools with one string argument and come back as `custom_tool_call` items, its
 namespaced tools (sub-agents, MCP servers) come back with their namespace, and `tool_search` and `local_shell` calls

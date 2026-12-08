@@ -40,7 +40,8 @@ from .config import _allowed as allowed_by
 from .formats.shapes import bad_shape
 from .response_cache import cache_key, cacheable, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, json_kind, request_echo, responses_to_chat
-from .formats.responses_tools import TOOLS_KEY, calls_cap, charged_hosted, dropped_tools, fit_upstream, without_internal
+from .formats.responses_tools import (CONTAINER_TOOL, TOOLS_KEY, calls_cap, charged_hosted, container_price, dropped_tools, fit_upstream,
+                                     hosted_worst_case, without_internal)
 from .formats.thinking import fit_thinking
 from .formats.responses_upstream import PROVIDER_CHAIN
 from .formats.sse import SSEEvent, event
@@ -1961,8 +1962,14 @@ class Gateway:
 
     def request_price(self, body: dict, cand: Candidate, price: Price | None = None) -> Price:
         """What this request pays on this candidate's route: the route's price (``price``: its batch price, for a batch
-        request), times what the request's price-raising options multiply it by (price_factor)."""
-        return (price or cand.route.cost_price()).times(price_factor(body, cand) or 1.0)
+        request), times what the request's price-raising options multiply it by (price_factor). A reply counts its
+        code-interpreter containers under ``code_interpreter`` whatever their size: here that name takes the price of
+        the size the request asked for (container_price)."""
+        price = (price or cand.route.cost_price()).times(price_factor(body, cand) or 1.0)
+        registry = body.get(TOOLS_KEY)
+        if registry and price.hosted_tool_per_1k and (box := container_price(registry, price.hosted_tool_per_1k)) is not None:
+            price = price.model_copy(update={"hosted_tool_per_1k": {**price.hosted_tool_per_1k, CONTAINER_TOOL: box}})
+        return price
 
     def hour_marked(self, body: dict, cand: Candidate, batch: bool = False) -> bool:
         """Whether this request's prompt can be billed as a 1-hour cache write on this candidate: the client marked part of
@@ -1982,15 +1989,16 @@ class Gateway:
         The prompt counts at the highest price a prompt token can have: a cold prompt is written to the cache, at the
         cache-write price, or the 1-hour one when an hour marker is or will be sent (hour_marked). Hosted tools a
         Responses backend is sent count at their cap of calls (HOSTED_CALLS_CAP, or the request's own max_tool_calls
-        when that's lower), each at the dearest tool's price.
+        when that's lower), each at the dearest tool's price, and each code interpreter as one container of the size
+        asked for (hosted_worst_case).
         ``price``: the request's price at this prompt length, when the caller has it."""
         if price is None:
             price = self.request_price(body, cand).at(prompt_tokens)
         cost = (prompt_tokens * prompt_ceiling(price, self.hour_marked(body, cand, batch)) + output_tokens * price.output) / 1e6
         if cand.backend.format == "openai" and cand.backend.cfg.api == "responses":
-            charged = charged_hosted(body.get(TOOLS_KEY), price.hosted_tool_per_1k)
-            if charged:
-                cost += (calls_cap(body.get(TOOLS_KEY), True) or 0) * max(charged.values()) / 1000
+            registry = body.get(TOOLS_KEY)
+            if charged_hosted(registry, price.hosted_tool_per_1k):
+                cost += hosted_worst_case(registry, price.hosted_tool_per_1k, calls_cap(registry, True) or 0)
         return cost
 
     def build_upstream(self, body: dict, client_fmt: str, cand: Candidate, sid: str, decision: Decision | None = None,
