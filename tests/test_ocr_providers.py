@@ -70,9 +70,9 @@ async def test_blocks_carry_bboxes(client):
 
 async def test_an_option_a_model_cant_do_is_refused_by_name(client):
     r = await client.post("/v1/ocr", headers=auth(), json=doc("reader-plain", include_blocks=True))
-    assert r.status_code == 400 and "no include_blocks" in r.text and "reader-plain" in r.text
+    assert r.status_code == 400 and "include_blocks isn't among this model's features" in r.text and "reader-plain" in r.text
     r = await client.post("/v1/ocr", headers=auth(), json=doc("reader-plain", include_words=True))
-    assert r.status_code == 400 and "no include_words" in r.text  # Mistral gives no word boxes
+    assert r.status_code == 400 and "include_words isn't among this model's features" in r.text and "No other model configured here can" in r.text  # Mistral gives no word boxes
     assert (await client.post("/v1/ocr", headers=auth(), json=doc("reader-plain", table_format="html"))).status_code == 200
 
 
@@ -151,7 +151,7 @@ async def test_document_intelligence(monkeypatch):
         assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(0.01)
         # Read has no tables or headers: asked for, it's refused by name, not sent and left out.
         r = await client.post("/v1/ocr", headers={"authorization": f"Bearer {TEST_KEY}"}, json={**doc("read"), "table_format": "html"})
-        assert r.status_code == 400 and "no table_format on azure-di" in r.text
+        assert r.status_code == 400 and "table_format isn't offered by Azure Document Intelligence's read model" in r.text
 
 
 def test_the_poll_stays_on_the_providers_host():
@@ -196,7 +196,7 @@ async def test_a_vision_model_as_ocr(monkeypatch):
         assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx((3000 * 1 + 40 * 5) / 1e6)
         assert r.headers["x-meritorder-pages"] == "2"
         r = await client.post("/v1/ocr", headers={"authorization": f"Bearer {TEST_KEY}"}, json=doc("eyes", include_blocks=True))
-        assert r.status_code == 400 and "no include_blocks on vision" in r.text
+        assert r.status_code == 400 and "include_blocks isn't offered by a chat model reading the pages" in r.text
         url = {"model": "eyes", "document": {"type": "document_url", "document_url": "https://example.com/a.pdf"}}
         r = await client.post("/v1/ocr", headers={"authorization": f"Bearer {TEST_KEY}"}, json=url)
         assert r.status_code == 400 and "from the request itself" in r.text

@@ -552,7 +552,14 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
 
 **What the gateway checks.**
 
-* **Who may use what.** Tools a team may not use are left out of its tool lists, and calls to them are refused.
+* **Who may use what.** Tools a team may not use are left out of its tool lists, and calls to them are refused. An
+  exclusion (`!linear/delete_*`) matches whatever the case of the name a call sends.
+* **Only tools the server lists.** A call is sent on only when it names a tool exactly as the server lists it: the
+  allow-list and the pins are checked against that name, and a server that matches names loosely would otherwise run
+  a tool under a spelling nothing was checked for. The gateway keeps the names from the tool lists it passes to
+  clients (for a day, in Redis); when it holds none, it asks the server for its list itself before the call, as the
+  caller. A name that isn't listed is refused (`not_listed` in the call log), and so is a call when the list can't
+  be read (`list_unavailable`).
 * **Pinned tool definitions.** The first time a tool is listed, its name, title, description, schemas and annotations
   are hashed and kept. A server that later changes a tool (the "rug pull", where a description is rewritten to steer
   the agent) is recorded as `changed`. With `pinning: enforce` the changed tool is hidden, and calls to it refused, until
@@ -580,7 +587,8 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
   message or its `params` that is `jsonrpc`, `id`, `method`, `params`, `result`, `error`, `name` or `arguments` in
   another case (`Method`, `Name`). Some servers match names without case or take the first of two keys, and would run
   a call the checks never saw. A tool's own arguments may use any names.
-* **A per-person limit** on tool calls a minute.
+* **A per-person limit** on tool calls a minute, and limits on particular tools. A call the gateway refused before
+  it reached these (a tool the team may not use, a key in its arguments) counts against none of them.
 * **Sessions.** A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.
 
 A refused call comes back as a tool result with `isError: true` and the reason, so the agent can read it and tell the
@@ -762,6 +770,11 @@ handles this as far as it safely can, by the email address the two records share
 - Deactivating or deleting the person in Entra disables every record with their email address, revokes the
   other records' keys and ends their sessions. Reactivating them in Entra enables only the record SCIM knows;
   an admin enables the other on the People page.
+- Someone deactivated before they ever signed in has no sign-in record to disable. Their first sign-in is then
+  refused (403, naming the disabled record): no new record is made for an id whose email address, as the
+  directory gives it, is a disabled record's. This holds for any disabled record with that address, whoever
+  disabled it. A record sign-in made earlier is not refused by this; it was disabled with the other, and an admin
+  who enabled it since meant to.
 - A group change that lowers their role lowers it on the other record too. It never raises a role or moves a
   team there: a match by email address must not give anyone access. Their next sign-in sets team and role from
   their own token's groups.
@@ -1253,7 +1266,7 @@ at the most it can cost:
   worst case.
 - **The output**, at `max_tokens` (or the allowance) × the output price, for each of `n` choices.
 - **OpenAI's hosted tools** on a Responses backend, where the route prices them: 50 calls (the cap the gateway sends
-  as `max_tool_calls`) at the dearest tool's price.
+  as `max_tool_calls`; the request's own `max_tool_calls` when that's lower) at the dearest tool's price.
 - **Price-raising options** (`inference_geo`, `speed`): every token price above times the route's multiplier.
 
 A long-prompt tier applies as it would be billed. The token counts are the gateway's estimates before the request is
@@ -1269,7 +1282,7 @@ Not in the bound: Claude's own web searches, which have no cap unless the client
 | Embeddings | The reply's token count at the route's input price; on a GPU, its time (the row below), whether or not the route has a price. A reply that reports no usage is counted by the gateway, never recorded as free |
 | Self-hosted | Chargeback: the GPU time the request's tokens take at `capacity_tokens_per_second`, at the replica's hourly price (SkyPilot's catalog price for the running replicas, or on Kubernetes their node type's configured price, else `gpu_cost_per_hour`), so it's not $0. Idle GPU time isn't charged to anyone; the GPU budget covers all GPU time |
 | Server-side tools | Anthropic web search at $10 per 1,000 searches (`price.web_search_per_1k`), on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled |
-| OpenAI's hosted tools | On a backend with `api: responses`: each call in the reply (`web_search`, `file_search`, `code_interpreter`, `image_generation`, `computer_use`...) at the route's `price.hosted_tool_per_1k` for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in `x-meritorder-dropped-tools`. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. No prices are shipped: OpenAI's differ by tool and change, so an admin writes them (below) |
+| OpenAI's hosted tools | On a backend with `api: responses`: each call in the reply (`web_search`, `file_search`, `code_interpreter`, `image_generation`, `computer_use`...) at the route's `price.hosted_tool_per_1k` for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in `x-meritorder-dropped-tools`. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped `openai` routes carry OpenAI's published prices for web search ($10 per 1,000 calls) and file search ($2.50), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Code interpreter is charged by the container's size and time, and image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own `max_tool_calls` is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (`web_search_call`...) as OpenAI wrote them |
 | Price-raising options | Claude's `inference_geo` (other than `global`) and `speed` (other than `standard`) raise every token price at Anthropic. A request with one goes only to a route that says what it multiplies the price by (`price.option_multipliers`), is charged and limited at that, and is refused (400, naming the option) when no route does. In a batch they're refused |
 | A reply with no usage | A reply or stream that finishes without saying what it used (some OpenAI-compatible servers) is charged at the gateway's estimate, tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)). A batch result with no usage is charged what was reserved for it |
 | Batch requests | The route's batch price: the live list's batch price, else the provider's published discount (half; Moonshot 40%, xAI 20%), or the route's `price.batch`. On a GPU, the GPU time it took, like live GPU work |

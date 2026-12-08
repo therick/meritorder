@@ -297,7 +297,8 @@ class HTTPBackend(Backend):
                     found = error_in(d, self.format)
                     if found:
                         status, message = found
-                        raise BackendError(status, f"{self.name}: {message}", retryable=status >= 500 or status in (408, 429))
+                        raise BackendError(status, f"{self.name}: {message}", retryable=status >= 500 or status in (408, 429),
+                                           said=message)
                     events.append(d)
             except httpx.HTTPError as e:
                 raise BackendError(502, f"{self.name}: the stream broke off: {type(e).__name__}: {e}", retryable=True)

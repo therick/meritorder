@@ -65,6 +65,12 @@ Kubernetes, build and push them to your own registry). From then on, tag `v0.0.1
 **Redis 6.2 or newer.** The gateways use `GETEX` (added in 6.2), and Compose runs Redis 7. An older server answers
 those commands with an error, and model-based compression's stored decisions fail on it.
 
+**A worker needs Redis for its alerts to reach the console.** Alerts are kept in Redis (the last 100, and the ones
+the webhook hasn't taken yet), and the console's attention list reads them there. A worker and a gateway that share
+only Postgres each keep their own in memory: the worker's alerts (budgets, prices, bills, digests) go to the log and
+the webhook, and never show in the console. Set `MERITORDER_REDIS_URL` on both as soon as a worker runs. Compose and
+the chart do.
+
 **Redis keeps nothing on disk.** The compose file starts it with `--save "" --appendonly no`. The spend counters that
 budgets read live in Redis, but the ledger in Postgres is the source of truth. A Redis that restarts empty seeds each
 counter from the ledger on the next request. A Redis restored from an old snapshot (an RDB file, a replica that was
@@ -474,7 +480,10 @@ streams open, some of them minutes long. A gateway told to stop (SIGTERM) does t
    until that turn ends and is closed then. A `response.create` sent on it meanwhile, or waiting behind the running
    turn, gets an error event (503, code `gateway_stopping`): the client reconnects and sends it again.
 3. Cuts the streams and WebSocket turns still open then. Each is written to the ledger as broken off: status 499, with
-   what it used so far (the provider bills that much), as when a client disconnects.
+   what it used so far (the provider bills that much), as when a client disconnects. A stream's row says
+   `gateway stopping` where a client's own disconnect says `client disconnected`. A request that had no answer yet
+   gets a 503 (`this gateway is stopping; send the request again`). The server logs one line with the number of
+   requests it cut, not a traceback for each.
 4. Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
    again ([06](06-auth-and-spend.md#budgets)).
 

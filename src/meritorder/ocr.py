@@ -396,7 +396,9 @@ async def build(gw, request, headers: dict, team):
         if missing == ["urls"]:
             return "it can read a document only from the request itself: send the file (a base64 data URI, or a multipart upload)"
         if missing:
-            return f"no {', '.join(OPTION_OF[f] for f in missing)} on {ocr_providers.dialect(backend, route)}"
+            from .capabilities import not_offered  # noqa: PLC0415 (capabilities imports this package's dialects)
+
+            return not_offered("ocr", missing, model, ocr_providers.dialect(backend, route))
         if ocr_providers.dialect(backend, route).startswith("azure-di"):
             # An add-on Document Intelligence charges for goes only to a route that says what it costs a page.
             unpriced = [a for a in addons if a not in route.cost_price().per_page_addons]

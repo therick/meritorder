@@ -200,10 +200,13 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
         why_not = {r.backend: no for r in usable if (no := route_ok(model, gw.backends[r.backend], r))}
         usable = [r for r in usable if r.backend not in why_not]
         if why_not and not usable:
-            reasons = "; ".join(f"{b}: {no}" for b, no in why_not.items())
-            others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name] if job.asks else []
-            hint = f". Models that can: {', '.join(others)}" if others else ""
-            return gw.reject(fmt, 400, f"'{model.name}' can't take this request as asked ({reasons}){hint}", "invalid_request_error")
+            # Each route with its reason: the option by the name the request uses, and whose API it is that lacks it.
+            reasons = "; ".join(f"on backend '{b}', {no}" for b, no in why_not.items())
+            hint = ""
+            if job.asks:
+                others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name]
+                hint = f". Models that can: {', '.join(others)}" if others else ". No other model configured here can"
+            return gw.reject(fmt, 400, f"'{model.name}' can't take this request as asked: {reasons}{hint}", "invalid_request_error")
     if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
         why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
         usable = [r for r in usable if r.backend not in why]

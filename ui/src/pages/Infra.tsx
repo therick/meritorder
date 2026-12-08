@@ -57,6 +57,24 @@ export function WhatIfPanel({ api }: { api: Api }) {
   );
 }
 
+/** What a route charges on top of its token prices, each as a line and its explanation: hosted tools by the call, and
+ *  request options that multiply every token price. */
+export function priceExtras(p: Price): [string, string][] {
+  const out: [string, string][] = [];
+  const hosted = Object.entries(p.hosted_tool_per_1k ?? {});
+  if (hosted.length) {
+    out.push([`+ hosted tools, $ per 1,000 calls: ${hosted.map(([tool, v]) => `${tool} ${Number(v.toFixed(4))}`).join(", ")}`,
+      "The provider charges each call of these tools on top of tokens. A hosted tool with no price here isn't sent to this route."]);
+  }
+  const options = Object.entries(p.option_multipliers ?? {}).flatMap(([option, values]) =>
+    Object.entries(values).map(([value, factor]) => `${option}=${value} ×${Number(factor.toFixed(4))}`));
+  if (options.length) {
+    out.push([`× token prices: ${options.join(", ")}`,
+      "A request with one of these options is charged every token price times the factor. A value not listed here isn't sent to this route."]);
+  }
+  return out;
+}
+
 export function Backends({ api }: { api: Api }) {
   const res = useData(() => api.backends(), [api], 10_000);
   const [showOff, setShowOff] = useState(false);
@@ -581,7 +599,8 @@ export function Models({ api, me }: { api: Api; me: Me }) {
                   })()}</Table.Td>
                   <Table.Td className="num">{i === 0 && <>{m.context_window ? `${Math.round(m.context_window / 1000)}k` : ""}
                     {(m.kind ?? "chat") === "chat" && <TokenRatio t={m.tokens} />}</>}</Table.Td>
-                  <Table.Td>{r.backend} <Text span size="xs" c="dimmed">{r.model}</Text></Table.Td>
+                  <Table.Td>{r.backend} <Text span size="xs" c="dimmed">{r.model}</Text>
+                    {r.price && priceExtras(r.price).map(([what, hint]) => <Text key={what} size="xs" c="dimmed" title={hint}>{what}</Text>)}</Table.Td>
                   {r.price && isMedia(m.kind) ? <>
                     <Table.Td className="num" colSpan={3} title={`Dollars per ${MEDIA[m.kind].unit}, and per million tokens where the provider bills tokens`}>
                       {mediaPrice(m.kind, r.price as unknown as Record<string, number | null>)}</Table.Td>

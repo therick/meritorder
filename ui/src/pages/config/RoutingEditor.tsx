@@ -124,6 +124,8 @@ export function RoutingEditor({ api, draft, setDraft, modelNames, levelDefaults 
           <Num label="Expected output tokens per turn" value={r.est_output_tokens} onChange={(v) => set(["routing", "est_output_tokens"], v)} min={1} placeholder="600" help={H.est_output_tokens} />
           <Num label="Expected new input tokens per turn" value={r.est_new_tokens_per_turn} onChange={(v) => set(["routing", "est_new_tokens_per_turn"], v)} min={1} placeholder="2,000" help={H.est_new_tokens_per_turn} />
           <Num label="Max backends to try per request" value={r.max_attempts} onChange={(v) => set(["routing", "max_attempts"], v)} min={1} placeholder="3" help={H.max_attempts} />
+          <Num label="Skip a backend after this many 403s or 404s in a row" value={r.breaker_soft_failures} onChange={(v) => set(["routing", "breaker_soft_failures"], v)}
+            min={0} step={1} placeholder="10" help={H.breaker_soft_failures} />
           <Num label="Assume at least this many turns left" value={r.min_expected_turns} onChange={(v) => set(["routing", "min_expected_turns"], v)} min={1} placeholder="3" help={H.min_expected_turns} />
           <Num label="…and at most" value={r.max_expected_turns} onChange={(v) => set(["routing", "max_expected_turns"], v)} min={1} placeholder="30" help={H.max_expected_turns} />
         </SimpleGrid>
@@ -181,6 +183,12 @@ export function RoutingEditor({ api, draft, setDraft, modelNames, levelDefaults 
             placeholder="20,000" help={H.learned_train_requests} />
           <Num label="Keep request features for (days)" value={lr.keep_days} onChange={(v) => setLearned("keep_days", v)} min={1} step={1}
             placeholder="90" help={H.learned_keep_days} />
+          <Num label="One person's share of a training run, at most (0–1)" value={lr.max_user_share} onChange={(v) => setLearned("max_user_share", v)}
+            min={0.01} max={1} step={0.01} placeholder="0.05" help={H.learned_user_share} />
+          <Num label="One team's share, at most (0–1)" value={lr.max_team_share} onChange={(v) => setLearned("max_team_share", v)}
+            min={0.01} max={1} step={0.05} placeholder="0.5" help={H.learned_team_share} />
+          <Num label="Trained models to keep" value={lr.keep_models} onChange={(v) => setLearned("keep_models", v)} min={1} step={1}
+            placeholder="20" help={H.learned_keep_models} />
         </SimpleGrid>
       </Paper>
       <JudgedLabelsEditor api={api} draft={draft} setDraft={setDraft} modelNames={modelNames} />

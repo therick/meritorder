@@ -193,7 +193,9 @@ tiers:
 ```
 
 `GET /v1/routes` lists each tier's candidate models and where each can send a request: provider, price, and the data
-facts in [06](06-auth-and-spend.md#data-policy).
+facts in [06](06-auth-and-spend.md#data-policy). Where a route prices what a provider charges on top of tokens, it
+lists that too (`hosted_tool_per_1k`, `option_multipliers`, [06](06-auth-and-spend.md#what-gets-charged)); the
+console's Models page shows both under the route.
 
 ## The cost function
 
@@ -1602,8 +1604,12 @@ what it contains: `x-meritorder-ocr-provider` and `x-meritorder-ocr-features`.
 
 A model can declare otherwise (`features` in its config: `mistral-ocr-3` ships with its own list, since it has no blocks
 or confidence scores). A request asking for an option the model it names can't honor isn't sent there: with another
-route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
-models that can (`/v1/capabilities` lists each OCR model's features under `ocr_route.features`). Nothing asked for is
+route of the same model that can, it goes there; with none, it's refused with a 400 that names the option, whose
+API lacks it, and the models that can (`/v1/capabilities` lists each OCR model's features under
+`ocr_route.features`): `'ocr-di' can't take this request as asked: on backend 'azure-di', table_format isn't offered
+by Azure Document Intelligence's read model. Models that can: mistral-ocr`. A rerank model on OpenRouter, Jina or
+vLLM asked for `max_tokens_per_doc` is told that the Cohere-style API those providers serve has no such option, and
+that Cohere's own does. Nothing asked for is
 dropped. A provider's own options beyond these go in `provider_options` (an object, passed as it is: Mistral's request
 fields; Document Intelligence's `locale`, `features` such as `barcodes`, `queryFields`; a chat model's
 `temperature`), and the request is tagged `provider_options`. They add to the request and can't replace part of it: one

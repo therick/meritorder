@@ -161,4 +161,4 @@ async def test_gemini_images(monkeypatch):
         assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(2 * (10 * 1.5 + 1120 * 30 + 1000 * 7.5) / 1e6)
         r = await client.post("/v1/images/generations", headers={"authorization": f"Bearer {TEST_KEY}"},
                               json={"model": "banana", "prompt": "x", "output_format": "jpeg"})
-        assert r.status_code == 400 and "no output_format=jpeg on gemini" in r.text
+        assert r.status_code == 400 and "output_format=jpeg isn't offered by Gemini's API" in r.text

@@ -118,7 +118,8 @@ def check_body(resp: UpstreamResponse, fmt: str, backend: str) -> None:
     found = error_in(resp.body, fmt)
     if found:
         status, message = found
-        raise BackendError(status, f"{backend}: {message}", body=resp.body, retryable=status >= 500 or status in (408, 429))
+        raise BackendError(status, f"{backend}: {message}", body=resp.body, retryable=status >= 500 or status in (408, 429),
+                           said=message)
 
 
 async def start_stream(resp: UpstreamResponse, fmt: str, backend: str, first_event_timeout: float | None,
@@ -159,7 +160,7 @@ async def start_stream(resp: UpstreamResponse, fmt: str, backend: str, first_eve
             found = error_in(ev.json(), fmt)
             if found:
                 status, message = found
-                raise BackendError(status, f"{backend}: {message}", retryable=status >= 500 or status in (408, 429))
+                raise BackendError(status, f"{backend}: {message}", retryable=status >= 500 or status in (408, 429), said=message)
             if _started(ev, fmt):
                 started = True
                 break

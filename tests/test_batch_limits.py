@@ -185,3 +185,25 @@ async def test_files_pages_on_either_store(store):
     await store.drop_batch_file("file-4")  # a deleted file isn't listed, and still works as the cursor a client holds
     assert await ids(team="default", purpose="batch") == ["file-5", "file-1", "file-0"]
     assert await ids(team="default", purpose="batch", after="file-4") == ["file-1", "file-0"]
+
+
+async def test_a_batch_cancelled_while_its_rows_are_built_reserves_nothing(setup, monkeypatch):  # noqa: F811
+    """The rows were put together after the reservation, with a turn for other tasks between them: a request cancelled
+    at one of those turns (the client went away) kept its reservation, and no batch was there to give it back."""
+    import pytest
+
+    gw, _, _ = setup()
+    monkeypatch.setattr(service, "SLICE", 0.0)  # a turn after every request, as on a batch that takes long enough
+    parsed = parse_openai_file(b"".join(openai_line(i) for i in range(5)), "/v1/chat/completions")
+    real, task = gw.batches._line_row, None
+
+    def line_row(ln):
+        task.cancel()  # delivered at the next await
+        return real(ln)
+
+    monkeypatch.setattr(gw.batches, "_line_row", line_row)
+    task = asyncio.create_task(gw.batches.create(Principal(user_id="alice", team="default", role="user"), {}, "openai", parsed, "/v1/chat/completions"))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert gw.state._spend.get(f"{service.month_key()}:user:alice", 0.0) == pytest.approx(0)
+    assert gw.state._spend.get(f"{service.month_key()}:team:default", 0.0) == pytest.approx(0)

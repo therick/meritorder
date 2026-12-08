@@ -232,7 +232,8 @@ async def test_gpu_report_with_api_route_and_paused_fleet(client, gateway):
 
 async def test_gpu_candidates_and_whatif(client, gateway):
     add_gpu_backend(gateway, with_api_route=True)
-    cands = (await client.get("/v1/reports/gpu/candidates", headers=auth(TEST_KEY))).json()["models"]
+    assert (await client.get("/v1/reports/gpu/candidates", headers=auth(TEST_KEY))).status_code == 403  # as the what-if it fills in
+    cands = (await client.get("/v1/reports/gpu/candidates", headers=auth(LEAD_KEY))).json()["models"]
     assert [c["id"] for c in cands] == ["open-coder"] and cands[0]["hf_id"] == "org/open-coder"
     for _ in range(3):
         await gateway.store.record(ledger_row(served_model="big", floor="coding:3", served_api_cost=2.0, input_tokens=5000,

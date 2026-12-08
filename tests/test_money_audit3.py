@@ -991,3 +991,90 @@ async def test_a_stream_whose_last_event_has_no_output_still_counts_the_calls_it
     assert (
         usage["hosted_tool_calls"] == {"web_search": 3} and usage["prompt_tokens"] == 5
     )
+
+
+# ---------------------------------------------------------------- hosted calls in the client's reply, and its own cap
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_client_gets_the_hosted_call_items_it_was_charged_for(
+    monkeypatch, stream
+):
+    """The reply went through Chat Completions' shape, which has nothing for a web_search_call: the client was charged
+    for 20 searches and saw none of them."""
+    seen: list[dict] = []
+    gw = hosted_gateway(
+        monkeypatch, seen, hosted_tool_per_1k={"web_search": 10, "code_interpreter": 30}
+    )
+    body = {
+        "model": "g",
+        "input": "research this",
+        "tools": TOOLS,
+        "max_output_tokens": 200,
+        "stream": stream,
+    }
+    r = await client(gw).post("/v1/responses", headers=BEARER, json=body)
+    assert r.status_code == 200, r.text
+    await gw.drain()
+    if stream:
+        events = [
+            json.loads(line[6:])
+            for line in r.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        done = [e for e in events if e["type"] == "response.output_item.done"]
+        added = [e for e in events if e["type"] == "response.output_item.added"]
+        output = next(e for e in events if e["type"] == "response.completed")[
+            "response"
+        ]["output"]
+        assert [e["item"] for e in done] == output
+        assert [e["output_index"] for e in done] == list(range(len(output)))
+        assert [e["item"]["id"] for e in added] == [e["item"]["id"] for e in done]
+    else:
+        output = r.json()["output"]
+    kinds = [item["type"] for item in output]
+    assert kinds == ["web_search_call"] * 20 + ["code_interpreter_call"] * 2 + [
+        "message"
+    ]
+    assert output[0] == CALLS[0] and output[20]["container_id"] == "cntr_1"
+    assert output[-1]["content"][0]["text"] == "done"
+    assert gw.store.ledger[-1]["actual_cost"] == pytest.approx(
+        TOKENS_ONLY + (20 * 10 + 30) / 1000
+    )
+
+
+async def test_a_clients_own_max_tool_calls_is_sent_and_never_above_the_gateways_cap(
+    monkeypatch,
+):
+    seen: list[dict] = []
+    gw = hosted_gateway(monkeypatch, seen, hosted_tool_per_1k={"web_search": 10})
+    body = {
+        "model": "g",
+        "input": "research this",
+        "tools": TOOLS,
+        "max_output_tokens": 200,
+    }
+    for asked, sent in (
+        (3, 3),
+        (HOSTED_CALLS_CAP + 100, HOSTED_CALLS_CAP),
+        (None, HOSTED_CALLS_CAP),
+    ):
+        r = await client(gw).post(
+            "/v1/responses",
+            headers=BEARER,
+            json={**body, **({"max_tool_calls": asked} if asked else {})},
+        )
+        assert r.status_code == 200 and seen[-1]["max_tool_calls"] == sent, r.text
+    r = await client(gw).post(
+        "/v1/responses", headers=BEARER, json={**body, "max_tool_calls": "many"}
+    )
+    assert r.status_code == 400 and "max_tool_calls" in r.text
+    # The cost limit counts the client's lower cap: 3 searches at most, not 50.
+    from meritorder.formats.responses import responses_to_chat
+    from meritorder.formats.responses_tools import TOOLS_KEY, calls_cap
+
+    chat = responses_to_chat({**body, "max_tool_calls": 3})
+    assert (
+        calls_cap(chat[TOOLS_KEY], True) == 3 and calls_cap(chat[TOOLS_KEY], False) == 3
+    )
+    assert calls_cap(responses_to_chat(body)[TOOLS_KEY], False) is None

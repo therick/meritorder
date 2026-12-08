@@ -19,8 +19,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .responses_tools import (DEFAULT_NAMESPACE, HOSTED_CALLS_KEY, INPUT, LOCAL_SHELL, TOOL_SEARCH, TOOLS_KEY, custom_input, dumps,
-                              entry_for, history_call, hosted_calls, local_shell_action)
+from .responses_tools import (DEFAULT_NAMESPACE, HOSTED_CALLS_KEY, HOSTED_ITEMS_KEY, INPUT, LOCAL_SHELL, TOOL_SEARCH, TOOLS_KEY,
+                              custom_input, dumps, entry_for, history_call, hosted_calls, hosted_item, local_shell_action)
 from .sse import SSEEvent, event
 from .translate import FILE_ID_URL
 
@@ -227,6 +227,7 @@ def _finish(resp: dict, has_calls: bool) -> str:
 
 def responses_to_chat_completion(resp: dict) -> dict:
     text, refusal, calls = "", "", []
+    hosted = [item for item in resp.get("output") or [] if hosted_item(item)]
     for item in resp.get("output") or []:
         if item.get("type") == "message":
             for part in item.get("content") or []:
@@ -243,6 +244,8 @@ def responses_to_chat_completion(resp: dict) -> dict:
         msg["refusal"] = refusal
     if calls:
         msg["tool_calls"] = calls
+    if hosted:
+        msg[HOSTED_ITEMS_KEY] = hosted  # for a Responses client: the calls the provider made, and charged for
     out = {"id": resp.get("id", ""), "object": "chat.completion", "created": resp.get("created_at") or 0,
            "model": resp.get("model", ""), "choices": [{"index": 0, "message": msg, "finish_reason": _finish(resp, bool(calls))}]}
     usage = chat_usage(resp.get("usage"), resp.get("output"))
@@ -291,6 +294,8 @@ class ResponsesToChatStream:
         item = d.get("item") or {}
         if t == "response.output_item.done" and isinstance(item, dict):
             self.items.append(item)
+            if hosted_item(item):
+                return [self._chunk({HOSTED_ITEMS_KEY: [item]})]  # nothing a chat client reads; a Responses client gets the item
         if t == "response.output_item.added" and item.get("type") in _CALLS:
             key = item.get("id") or str(d.get("output_index"))
             i = self.calls.setdefault(key, len(self.calls))
