@@ -621,6 +621,8 @@ export type AdminConfig = {
     quality_detail?: Record<string, QualityDetail>; context_window: number | null; hf_id: string | null; tokens?: TokenCalibration;
     /** What a chat model reads (text, image, pdf, audio, video); empty: unknown. Requests with more go only to models that read it. */
     inputs?: string[];
+    /** A chat model's structured output: schema (holds the reply to a JSON schema), json (JSON mode only), none; null: unknown. */
+    structured_output?: "schema" | "json" | "none" | null;
     /** A model of another kind than chat: which of its kind's standard options it honors (blocks, words, timestamps, ...). */
     features?: string[];
     /** Per task type, the chance of solving work at each level 1–5, used when routing by cost per success. */

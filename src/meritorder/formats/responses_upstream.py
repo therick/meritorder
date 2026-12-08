@@ -180,11 +180,11 @@ def chat_to_responses_request(body: dict) -> dict:
             else:
                 out["tool_choice"] = {"type": "function", "name": name}
     rf = body.get("response_format") or {}
-    if rf.get("type") == "json_schema":
-        js = rf.get("json_schema") or {}
-        out["text"] = {"format": {"type": "json_schema", "name": js.get("name", "output"), "schema": js.get("schema") or {},
+    if rf.get("type") == "json_schema" and isinstance((rf.get("json_schema") or {}).get("schema"), dict):
+        js = rf["json_schema"]
+        out["text"] = {"format": {"type": "json_schema", "name": js.get("name", "output"), "schema": js["schema"],
                                   "strict": bool(js.get("strict", False))}}
-    elif rf.get("type") == "json_object":
+    elif rf.get("type") in ("json_object", "json_schema"):  # a json_schema that gives no schema is JSON mode
         out["text"] = {"format": {"type": "json_object"}}
     if body.get("stream"):
         out["stream"] = True

@@ -692,6 +692,11 @@ class ModelConfig(BaseModel):
     # supported_parameters, LiteLLM's supports_function_calling), else unknown. `auto` sends a request that has tools
     # only to models not known to lack them; an unknown model isn't ruled out.
     tools: bool | None = None
+    # What a chat model does with a request for structured output (capabilities.STRUCTURED): schema (holds the reply to
+    # a JSON schema, and does JSON mode), json (JSON mode only) or none. Unset: from prices.json's `structured_output`
+    # (OpenRouter's supported_parameters, LiteLLM's supports_response_schema), else unknown. `auto` sends a request with a
+    # schema only to models not known to lack it; a model named that's known to lack it is refused by name, 400.
+    structured_output: Literal["schema", "json", "none"] | None = None
     # A model of a kind other than chat: which of the kind's standard options it can honor (capabilities.py: OCR's blocks,
     # words and tables, transcription's timestamps and speakers, ...); empty: what its provider's API offers. A request
     # asking for one a model can't honor skips it, and is refused by name when no model can (decision 88).
@@ -2466,6 +2471,8 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
             m.inputs = [k for k in (catalog.get("inputs") or {}).get(m.name) or [] if k in ("text", "image", "pdf", "audio", "video")]
         if m.tools is None and m.kind == "chat" and isinstance((catalog.get("tools") or {}).get(m.name), bool):
             m.tools = catalog["tools"][m.name]
+        if m.structured_output is None and m.kind == "chat" and (catalog.get("structured_output") or {}).get(m.name) in ("schema", "json", "none"):
+            m.structured_output = catalog["structured_output"][m.name]
         for r in m.routes:
             if r.price is not None and r.price.model_fields_set and r.price.model_fields_set <= EXTRA_PRICE_FIELDS:
                 # Only the prices of extras are written (OCR add-ons, hosted tools, options that multiply the price): the

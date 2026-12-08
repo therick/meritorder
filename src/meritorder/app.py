@@ -265,7 +265,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         data = [{"id": cfg.routing.auto_model, "object": "model", "created": 0, "owned_by": "meritorder", "context_window": auto_ctx}]
         data += [{"id": m.name, "object": "model", "created": 0, "owned_by": "meritorder", "context_window": m.context_window,
                   "quality": m.quality, "type": m.kind, "self_hostable": bool(m.hf_id),
-                  **({"inputs": m.inputs} if m.inputs else {})} for m in usable]
+                  **({"inputs": m.inputs} if m.inputs else {}),
+                  **({"structured_output": m.structured_output} if m.kind == "chat" and m.structured_output else {})} for m in usable]
         return {"object": "list", "data": data}
 
     @app.get("/v1/routes")
@@ -303,6 +304,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
         def model_row(m) -> dict:
             return {"model": m.name, "kind": m.kind, "quality": m.quality, **({"inputs": m.inputs} if m.inputs else {}),
+                    **({"structured_output": m.structured_output} if m.kind == "chat" and m.structured_output else {}),
                     **({"features": ocr_api.model_features(m, gw.backends) if m.kind == "ocr"
                         else feature_registry.model_features(m.kind, m, gw.backends)} if m.kind != "chat" and m.kind != "embedding" else {}),
                     "routes": [x for r in m.routes if (x := route_row(r))]}
@@ -372,6 +374,12 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 # Every kind's standard options (feature -> request option): a model lists the features it honors; a
                 # request for one it can't is refused by name, never served without it (decision 88).
                 "standard_options": feature_registry.describe(),
+                # Chat: what each model does with a request for structured output (schema, json or none; a model not listed
+                # isn't known). A request asking for more than a model gives goes to one that does, or is refused by name.
+                "structured_output": {"levels": {"schema": "a JSON schema for the reply, and JSON mode", "json": "JSON mode only",
+                                                 "none": "neither"},
+                                      "models": {m.name: m.structured_output for m in gw.cfg.models if m.kind == "chat"
+                                                 and m.structured_output and any(r.backend in gw.backends for r in m.routes)}},
                 "provider_options": "a provider's own options, in `provider_options`, are passed to it as they are",
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
                                             "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},

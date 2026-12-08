@@ -575,6 +575,9 @@ export function Models({ api, me }: { api: Api; me: Me }) {
                     {(m.kind ?? "chat") === "chat" && m.inputs?.length ? <Text span size="xs" c="dimmed" fw={400} ml={6}
                       title="What it reads: a request with images, PDFs, audio or video goes only to models that read them">
                       {m.inputs.filter((k) => k !== "text").join(", ") || "text only"}</Text> : null}
+                    {(m.kind ?? "chat") === "chat" && m.structured_output ? <Text span size="xs" c="dimmed" fw={400} ml={6}
+                      title="Structured output: a request with a JSON schema (or for JSON mode) goes only to models that give it, or is refused by name">
+                      {{ schema: "JSON schema", json: "JSON mode only", none: "no JSON output" }[m.structured_output]}</Text> : null}
                     {(m.kind === "ocr" || isMedia(m.kind)) && m.features ? <Text span size="xs" c="dimmed" fw={400} ml={6}
                       title="The standard options it honors; a request asking for another one goes to a model that does, or is refused by name">
                       {m.features.length ? m.features.map((f) => f.replace("format:", "")).join(", ") : "text only"}</Text> : null}</Text>}</Table.Td>

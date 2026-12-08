@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import Request
@@ -60,6 +61,7 @@ from .formats.translate import (
     check_file_ids,
     anthropic_to_openai_response,
     openai_to_anthropic_request,
+    modern_output_format,
     openai_to_anthropic_response,
     server_tools,
     usage_from_anthropic,
@@ -68,6 +70,7 @@ from .formats.translate import (
 from .metrics import Metrics, cost_kind
 from .telemetry import record_span
 from .pricing import Costs, Usage, attribute, chargeback, prompt_ceiling, removed_cost
+from .capabilities import structured_asked
 from .router import FIT_SHARE, Candidate, Decision, Router, RoutingError
 from .sessions import (SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, prefix_hash, session_id, session_key, thread_suffix,
                        warm_key)
@@ -142,6 +145,12 @@ PRICED_SERVICE_TIERS = {"auto", "default", "standard", "standard_only", "flex"}
 def one_reply(backend: Backend) -> bool:
     """A backend whose API writes one reply a request, whatever ``n`` asks for: Claude's, Gemini's, the Responses API."""
     return backend.format == "anthropic" or getattr(backend.cfg, "api", "chat") in ("gemini", "responses")
+
+
+def is_openrouter(cfg) -> bool:
+    """A backend at OpenRouter, which picks one of several providers for a model on each request."""
+    host = (urlparse(cfg.base_url or "").hostname or "").lower()
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
 
 
 def choices(body: dict, strict: bool = True) -> int:
@@ -2013,6 +2022,13 @@ class Gateway:
             raise GatewayError(400, f"the request couldn't be read: a field isn't the shape its API gives it ({type(e).__name__}: {e})",
                                "invalid_request_error") from e
         up["model"] = model
+        if backend.format == "anthropic":
+            up = modern_output_format(up)  # the deprecated output_format, where every Claude platform takes it
+        elif structured_asked(up) and is_openrouter(backend.cfg):
+            # OpenRouter's list says some provider of the model gives structured output, not that each does: only those
+            # that take every parameter sent may answer, or one could ignore the schema. A client's own choice stands.
+            prefs = up.get("provider") if isinstance(up.get("provider"), dict) else {}
+            up["provider"] = {"require_parameters": True, **prefs}
         dropped = fit_upstream(up, body, backend.format, backend.cfg.api, backend.cfg.base_url,  # a Responses turn's tools
                                cand.route.cost_price().hosted_tool_per_1k)
         if client_fmt == "anthropic" and backend.format != "anthropic":

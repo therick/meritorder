@@ -1296,7 +1296,8 @@ def cmd_config_check(args) -> None:
     print("\nModels (usable routes):")
     for m in cfg.models:
         usable = [r.backend for r in m.routes if r.backend in backends]
-        print(f"  {m.name:22} quality={m.quality}  routes: {', '.join(usable) or '(none available)'}")
+        so = f"  structured_output={m.structured_output}" if m.kind == "chat" and m.structured_output else ""
+        print(f"  {m.name:22} quality={m.quality}{so}  routes: {', '.join(usable) or '(none available)'}")
     oidc = cfg.auth.oidc
     if oidc:
         print(f"\nSign-in: {oidc.provider}, {oidc.issuer}")

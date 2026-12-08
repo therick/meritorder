@@ -353,6 +353,7 @@ def build_router(gateway) -> APIRouter:
         return {m.name: {"name": m.name, "kind": m.kind, "quality": m.quality, "quality_sources": m.quality_sources,
                          "chances": m.chances, "context_window": m.context_window, "hf_id": m.hf_id,
                          "max_output_tokens": m.max_output_tokens, "effort_levels": m.effort_levels, "inputs": m.inputs,
+                         **({"structured_output": m.structured_output} if m.kind == "chat" else {}),
                          **({"features": features_of(m)} if m.kind not in ("chat", "embedding") else {}),
                          "routes": [{"backend": r.backend, "model": r.model, "format": formats.get(r.backend),
                                      "live": r.backend in gateway.backends and gateway.backends[r.backend].available,
