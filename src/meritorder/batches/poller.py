@@ -195,7 +195,8 @@ class BatchPoller:
             # The backend was switched off or removed since: keep the job until it's back, and say so.
             if await alerts._once(self.ctx.state, f"alert:batch-backend:{job['id']}", 6 * 3600):
                 await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) is on {job['backend']}, which isn't enabled now: its results "
-                                    "can't be read until it is.", state=self.ctx.state, title="Batch job can't be checked", page="reports")
+                                    "can't be read until it is.", state=self.ctx.state, title="Batch job can't be checked", page="reports",
+                                    team=b.get("team"))
             await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + 1,
                                          next_poll_at=self._later(job["failures"] + 1))
             return
@@ -222,7 +223,7 @@ class BatchPoller:
                 if not gone:
                     if job["failures"] + 1 >= 5 and await alerts._once(self.ctx.state, f"alert:batch-poll:{job['id']}", 6 * 3600):
                         await alerts.notify(f"Batch job {job['id']} on {job['backend']} can't be checked ({e.message}); the worker keeps trying.",
-                                            state=self.ctx.state, title="Batch job can't be checked", page="reports")
+                                            state=self.ctx.state, title="Batch job can't be checked", page="reports", team=b.get("team"))
                     await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + 1,
                                                  cancel_sent=job["cancel_sent"],
                                                  next_poll_at=self._later(job["failures"] + 1, e.retry_after, b, job))

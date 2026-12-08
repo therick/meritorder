@@ -42,13 +42,19 @@ SPIKE_MIN_USD = 5.0
 
 
 async def notify(text: str, url: str | None = None, state=None, title: str | None = None, level: str = "warning",
-                 page: str | None = None, team: str | None = None) -> bool:
-    """Log, show in the console's "needs attention" list, and send to the webhook if one is set."""
+                 page: str | None = None, team: str | None = None, shared: bool = False) -> bool:
+    """Log, show in the console's "needs attention" list, and send to the webhook if one is set.
+
+    Who sees it in the console: admins and finance see every alert. A team lead sees the alerts raised with their
+    ``team``, and the ones marked ``shared``: news about what every team uses (a backend failing, prices that changed),
+    with no person's or team's or the organization's money in it. An alert with neither is the organization's (its
+    budget and digest, providers' bills, a spend spike of someone whose team isn't known): admins and finance only.
+    """
     url = url or os.environ.get("MERITORDER_ALERT_WEBHOOK_URL")
     log.warning("ALERT: %s", text)
     if state is not None:
         await state.push_alert({"ts": datetime.now(UTC).isoformat(), "level": level, "title": title or text[:80],
-                                "text": text, "page": page, "team": team})
+                                "text": text, "page": page, "team": team, "shared": bool(shared and team is None)})
     if not url:
         return False
     try:
@@ -71,7 +77,7 @@ async def outage(state, backend: str, model: str | None, why: str, seconds: floa
     await state.set_json(f"outage:open:{backend}:{model or '*'}", True, 86400)
     where = f"Requests go to {', '.join(alternatives)} meanwhile." if alternatives else "No other live backend serves it."
     await notify(f"{what} is failing: {why}. Skipping it for {seconds:.0f}s, then trying again. {where}", state=state,
-                 title=f"{what} is failing", level="warning" if model else "critical", page="backends")
+                 title=f"{what} is failing", level="warning" if model else "critical", page="backends", shared=True)
     return True
 
 
@@ -81,7 +87,7 @@ async def recovered(state, backend: str, model: str | None) -> bool:
         return False
     await state.set_json(key, False, 60)
     what = f"{backend} ({model})" if model else backend
-    await notify(f"{what} is working again.", state=state, title=f"{what} recovered", level="info", page="backends")
+    await notify(f"{what} is working again.", state=state, title=f"{what} recovered", level="info", page="backends", shared=True)
     return True
 
 
@@ -206,7 +212,11 @@ async def check_spikes(store, state, now: datetime | None = None) -> list[str]:
             if await _once(state, f"alert:spike:{user}:{now:%Y%m%d%H}", 2 * 3600):
                 msg = (f"Spend spike: {user} spent ${spent:,.2f} in the last hour vs a usual ${usual:,.2f}/hour. "
                        f"An agent may be stuck in a loop.")
-                await notify(msg, state=state, title=f"Spend spike: {user}", level="critical", page="reports")
+                # The alert names a person and their spend: it's for the team that spend is on (most of it, when their keys
+                # are on several), whose lead sees it. With no team to name, it's the organization's: admins and finance.
+                teams = await store.summary(now - timedelta(hours=1), now, "team", user_id=user)
+                team = max(teams, key=lambda r: r["actual_cost"])["key"] if teams else None
+                await notify(msg, state=state, title=f"Spend spike: {user}", level="critical", page="reports", team=team or None)
                 sent.append(msg)
     return sent
 

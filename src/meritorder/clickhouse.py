@@ -676,16 +676,23 @@ class Copier:
         return res
 
     async def run_once(self, now: datetime | None = None) -> CopyResult:
-        """One worker cycle: everything since the copy was last complete, and always the last 3 hours, a day at a time.
-        Progress is saved after each day, so a long catch-up after an outage keeps what it did."""
+        """One worker cycle: everything from 3 hours before the copy was last complete (the last 3 hours, when it runs
+        every cycle), a day at a time, then the older hours that got a ledger row late (the store's ``late_hours``: a
+        gateway's retry queue after a Postgres outage). Progress is saved after each day, so a long catch-up after an
+        outage keeps what it did."""
         now = now or datetime.now(UTC)
         total = CopyResult()
         try:
             await self.reporting.ensure_schema()  # first: an empty ClickHouse starts the progress over
             state = await self.store.get_setting(STATE_KEY) or {}
             through = parse_time(state.get("through"))
-            start = floor_hour(min(through, now - RECHECK) if through else now - RECHECK)
-            covered = (await self.covered(parse_time(state.get("from")) or start)).isoformat()  # a first copy: from where it starts
+            # 3 hours before `through`, not from it: a row written while the copy was stopped may be that much older
+            # than its write without its hour being noted as late (store.LATE_AFTER).
+            start = floor_hour((min(through, now) if through else now) - RECHECK)
+            first = start
+            covered_from = await self.covered(parse_time(state.get("from")) or start)  # a first copy: from where it starts
+            covered = covered_from.isoformat()
+            late = await self.store.late_hours("clickhouse")  # read before comparing: what's noted later stays noted
             while start < now:
                 chunk_end = min(start + timedelta(days=1), now)
                 res = await self.sync(start, chunk_end)
@@ -698,12 +705,33 @@ class Copier:
                 if res.busy:
                     break
                 start = chunk_end
+            else:
+                done = await self._late(late, covered_from, first, total)
+                await self.store.clear_late_hours("clickhouse", done)
+                if any(covered_from <= h < first for h, _ in done):
+                    await self.store.patch_setting(STATE_KEY, {"copied": total.copied, "repaired": total.repaired[-24:],
+                                                               "ahead": total.ahead[-24:], "busy": total.busy})
         except Exception as e:
             self.reporting.schema_unknown()  # it may have lost its tables (a restart without its volume): check again next time
             await self.store.patch_setting(STATE_KEY, {"error": str(e)[:500], "error_at": now.isoformat()})
             raise
         self.reporting.forget_state()
         return total
+
+    async def _late(self, late: list[tuple[datetime, datetime]], covered: datetime, first: datetime,
+                    total: CopyResult) -> list[tuple[datetime, datetime]]:
+        """Compare the hours noted as late that this cycle didn't reach, and return the notes that are done with: those,
+        the ones the cycle compared anyway (from `first` on), and the ones before what ClickHouse covers (no report
+        reads them there; a backfill of that range compares every hour). An hour another copy holds keeps its note."""
+        done = []
+        for hour, at in late:
+            if covered <= hour < first:
+                res = await self.sync(hour, hour + timedelta(hours=1))
+                total.add(res)
+                if res.busy:
+                    continue
+            done.append((hour, at))
+        return done
 
     async def backfill(self, start: datetime, end: datetime, progress=None) -> tuple[CopyResult, str | None]:
         """Copy [start, end) whole days at a time, waiting for hours the worker is copying. Idempotent: what's already in

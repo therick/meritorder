@@ -2869,3 +2869,27 @@ forget a field).
 
 **Revisit if:** a provider really does cut a price tenfold and a day's wait matters (set the route's `price:` to
 apply it at once), or a list's legitimate changes are often out of bounds.
+
+## 101. Late ledger rows say which hour to recompute; the rollup remembers where it stopped
+
+**Why:** the hourly rollup recomputed the last 3 hours each cycle and nothing else, and the ClickHouse copy compared
+the last 3 hours and what it hadn't finished. Two things fell outside. A worker that was down for a night came back
+and rolled up 3 hours of it. And a gateway that can't reach Postgres keeps its ledger rows and writes them when it can,
+with their own time: hours late, they landed in hours nobody looked at again. Reports over more than 7 days read the
+rollup, so they stayed short, while budgets and short reports (which read the rows) counted everything.
+
+**How:** two small things, both in Postgres. The rollup saves when its last cycle started (the `rollup` setting) and
+recomputes from 3 hours before that, a month at a time if that's long. And the statement that writes a ledger row
+also notes the row's hour in `ledger_late_hours` when the row is more than an hour older than the database's clock,
+once for the rollup and once for the ClickHouse copy. Each of them recomputes (or compares) the hours noted for it and
+then removes the notes it read, unless an hour was noted again meanwhile. A row that's already there (a retried write)
+notes nothing. On time, a write costs what it did and the worker's cycle is the same one statement.
+
+**Not chosen:** a wider window (any fixed number of hours is wrong for a longer outage, and recomputing days every
+minute costs the most when nothing is wrong); noting every write's hour (a second write per request to save a
+comparison the window already makes); having the gateway's retry queue tell the worker through Redis (it's Redis that
+may be down with Postgres, and a note that isn't in the same transaction as the row can be lost on its own);
+recomputing everything nightly (hours of load on a large ledger, and wrong reports until it runs).
+
+**Revisit if:** something other than the gateways writes old rows into the ledger in bulk (an import): it should note
+the hours once per hour, not per row, or run the full rollup after.

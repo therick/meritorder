@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import secrets
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -55,6 +56,26 @@ SPENDING_LIMIT = {"x-meritorder-limit": "budget"}
 OUTCOME_STATUS = {"succeeded": 200, "canceled": 499, "expired": 504}
 EXPIRED = "This request could not be executed before the completion window expired."
 CANCELLED = "This request was not executed because the batch was cancelled."
+
+
+# The most requests one batch carries when batches.max_requests doesn't say: the limit of the API the client speaks
+# (OpenAI's Batch API takes 50,000 a batch, Anthropic's Message Batches 100,000).
+MAX_REQUESTS = {"openai": 50_000, "anthropic": 100_000}
+SLICE = 0.005  # seconds of planning before the event loop gets a turn (Turns)
+
+
+class Turns:
+    """Planning a batch is work on the event loop: routing, estimating and shaping every request, thousands of them. Awaited
+    between requests, this lets everything else the gateway is doing run once whenever SLICE seconds have passed, so a
+    large batch slows other requests by milliseconds instead of stopping them for as long as it takes."""
+
+    def __init__(self):
+        self.at = time.monotonic()
+
+    async def __call__(self) -> None:
+        if time.monotonic() - self.at >= SLICE:
+            await asyncio.sleep(0)
+            self.at = time.monotonic()
 
 
 class BatchError(Exception):
@@ -219,8 +240,13 @@ class Line:
         return self.cands[0] if self.cands else None
 
 
-def parse_openai_file(data: bytes, endpoint: str) -> list[Line]:
-    """The lines of an OpenAI batch input file, checked as OpenAI checks them before it accepts a batch."""
+def too_many(limit: int) -> BatchError:
+    return BatchError(400, f"a batch takes at most {limit:,} requests (batches.max_requests): split it into several batches")
+
+
+def parse_openai_file(data: bytes, endpoint: str, limit: int | None = None) -> list[Line]:
+    """The lines of an OpenAI batch input file, checked as OpenAI checks them before it accepts a batch. Called in a
+    thread (api.py): it only reads its arguments, and a large file takes seconds to parse."""
     kind = ENDPOINTS.get(endpoint)
     if kind is None:
         raise BatchError(400, f"endpoint must be one of {', '.join(ENDPOINTS)} (got {endpoint!r})")
@@ -256,15 +282,19 @@ def parse_openai_file(data: bytes, endpoint: str) -> list[Line]:
             raise BatchError(400, f"line {n}: a chat completion needs a messages list")
         elif kind == "embeddings" and "input" not in body:
             raise BatchError(400, f"line {n}: an embeddings request needs input")
+        if limit is not None and len(lines) >= limit:
+            raise too_many(limit)
         lines.append(Line(len(lines), cid, kind, "openai", body, str(body.get("model") or "")))
     if not lines:
         raise BatchError(400, "the input file has no requests")
     return lines
 
 
-def parse_anthropic(requests) -> list[Line]:
+def parse_anthropic(requests, limit: int | None = None) -> list[Line]:
     if not isinstance(requests, list) or not requests:
         raise BatchError(400, "requests must be a non-empty list")
+    if limit is not None and len(requests) > limit:
+        raise too_many(limit)
     lines, seen = [], set()
     for n, r in enumerate(requests):
         if not isinstance(r, dict) or not isinstance(r.get("params"), dict):
@@ -298,6 +328,15 @@ class Batches:
     def settings(self):
         return self.gw.cfg.batches
 
+    def max_requests(self, client_fmt: str) -> int:
+        return self.settings.max_requests or MAX_REQUESTS[client_fmt]
+
+    def check_file_size(self, size: int) -> None:
+        limit = self.settings.max_file_mb
+        if size > limit * 1024 * 1024:
+            raise BatchError(400, f"a batch's input file can be at most {limit:g} MB (batches.max_file_mb), and this one is "
+                                  f"{size / 1024 / 1024:,.1f} MB: split it into several batches")
+
     async def content(self) -> Content:
         """What the gateway holds for batches, sealed, and where (content.py); its keyring read again each time."""
         self._content = await self.contents.get(self.gw.cfg, self.gw.store)
@@ -323,6 +362,7 @@ class Batches:
             raise BatchError(400, f"purpose must be batch (the gateway takes files for batches only), not {purpose!r}")
         if not self.settings.enabled:
             raise BatchError(403, "batches are turned off (batches.enabled)", "permission_error")
+        self.check_file_size(len(data))
         content = await self.content()
         if content.ring.key is None:
             raise BatchError(503, "uploaded batch files are held encrypted until they're submitted: set MERITORDER_BATCH_KEY (any long "
@@ -463,9 +503,10 @@ class Batches:
                 groups.setdefault((ln.cand.backend.name, ln.up["model"] if api.one_model else "", ln.kind == "embeddings"), []).append(ln)
         return groups
 
-    def _jobs(self, batch_id: str, lines: list[Line]) -> list[dict]:
+    async def _jobs(self, batch_id: str, lines: list[Line], turn: Turns | None = None) -> list[dict]:
         """Group routed requests into provider jobs: per backend (and model, for providers that take one a job), within each
         provider's limits. A group below a provider's minimum (Bedrock: 100) moves to its requests' next routes."""
+        turn = turn or Turns()
         groups = self._groups(lines)
         for _ in range(4):
             small = [(k, g) for k, g in groups.items() if len(g) < self.api(k[0]).min_requests]
@@ -474,6 +515,7 @@ class Batches:
             for (backend, _, _), g in small:
                 api = self.api(backend)
                 for ln in g:
+                    await turn()
                     ln.tried.append(f"{backend}: a {api.name} batch job takes at least {api.min_requests} requests")
                     ln.cands = [c for c in ln.cands if c.backend.name != backend]
                     if ln.cands:
@@ -491,29 +533,33 @@ class Batches:
             chunk: list[Line] = []
             size = 0
             for ln in group:
+                await turn()
                 n = api.size(f"r{ln.idx}", ln.up)
                 if chunk and ((api.max_requests and len(chunk) >= api.max_requests) or (api.max_bytes and size + n > api.max_bytes)):
-                    jobs.append(self._job(batch_id, backend, api, model, embeddings, chunk))
+                    jobs.append(await self._job(batch_id, backend, api, model, embeddings, chunk, turn))
                     chunk, size = [], 0
                 chunk.append(ln)
                 size += n
             if chunk:
-                jobs.append(self._job(batch_id, backend, api, model, embeddings, chunk))
+                jobs.append(await self._job(batch_id, backend, api, model, embeddings, chunk, turn))
         return jobs
 
-    def _job(self, batch_id: str, backend: str, api: BatchAPI, model: str, embeddings: bool, lines: list[Line]) -> dict:
+    async def _job(self, batch_id: str, backend: str, api: BatchAPI, model: str, embeddings: bool, lines: list[Line],
+                   turn: Turns) -> dict:
         jid = new_id("bj_")
         prices = {}
         fallback = {}
         for ln in lines:
+            await turn()
             ln.job = jid
             c = ln.cand
+            key = f"{c.model.name}|{ln.up['model']}"
             if api.name == "gpu":
                 # Priced as live GPU work is (by the GPU time it takes, when it runs), against the model's API price, and
                 # the batch price a provider would have charged: the fallback's, else the API price at the usual discount.
                 standard = self.gw.api_price(c.model)
                 batch = ln.fallback.route.batch_price(ln.fallback.backend.cfg) if ln.fallback else api_batch_price(self.gw.cfg, c.model)
-                prices[f"{c.model.name}|{ln.up['model']}"] = {"standard": standard.model_dump(), "batch": batch.model_dump(), "gpu": True}
+                prices[key] = {"standard": standard.model_dump(), "batch": batch.model_dump(), "gpu": True}
                 if ln.fallback is not None:
                     fb = ln.fallback
                     fallback[f"r{ln.idx}"] = {"backend": fb.backend.name, "model": fb.model.name, "upstream_model": ln.fallback_up["model"],
@@ -521,8 +567,8 @@ class Batches:
                                               "prices": {"standard": fb.route.cost_price().model_dump(),
                                                          "batch": fb.route.batch_price(fb.backend.cfg).model_dump()}}
                 continue
-            prices[f"{c.model.name}|{ln.up['model']}"] = {"standard": c.route.cost_price().model_dump(),
-                                                          "batch": c.route.batch_price(c.backend.cfg).model_dump()}
+            if key not in prices:  # once a model, not once a request: a job's requests share the backend, so the route too
+                prices[key] = {"standard": c.route.cost_price().model_dump(), "batch": c.route.batch_price(c.backend.cfg).model_dump()}
         return {"id": jid, "batch_id": batch_id, "backend": backend, "api": api.name, "model": model or None,
                 "endpoint": "embeddings" if embeddings else "chat", "status": "submitting", "request_count": len(lines),
                 "estimated_cost": sum(ln.estimate for ln in lines), "prices": prices,
@@ -556,12 +602,16 @@ class Batches:
         if not self.settings.enabled:
             raise BatchError(403, "batches are turned off (batches.enabled)", "permission_error")
         team = gw.cfg.team(p.team)
+        if len(lines) > self.max_requests(client_fmt):
+            raise too_many(self.max_requests(client_fmt))
         bid = new_id("msgbatch_" if client_fmt == "anthropic" else "batch_")
         now = datetime.now(UTC)
         clock = now.timestamp()
         await self.content()
         util = await self.gw.gpu_utilization() if self.settings.gpu.enabled else {}
+        turn = Turns()  # between requests, from here to the batch's row: nothing below holds the event loop for long
         for ln in lines:
+            await turn()
             if team.screening.secrets != "off":  # as a live request would be (redact.py, decision 79)
                 from .. import redact
 
@@ -573,7 +623,7 @@ class Batches:
             self._route(ln, team, headers, clock, util)
             if ln.error is None:
                 self._shape(ln, bid)
-        jobs = self._jobs(bid, lines)
+        jobs = await self._jobs(bid, lines, turn)
         planned = sum(ln.estimate for ln in lines if ln.error is None)
         if not jobs:
             first = next((ln.error for ln in lines if ln.error), (400, "invalid_request_error", "no request could be routed"))
@@ -593,8 +643,12 @@ class Batches:
         except BatchError:
             await self._reserve(b, -planned)
             raise
+        rows = []
+        for ln in lines:
+            await turn()
+            rows.append(self._line_row(ln))
         try:
-            await gw.store.create_batch(b, [self._line_row(ln) for ln in lines], [_public_job(j) for j in jobs])
+            await gw.store.create_batch(b, rows, [_public_job(j) for j in jobs])
         except BaseException:
             # No batch row, so nothing would ever release the reservation: take it back now. (A gateway that dies right
             # here leaves it to the worker, which corrects spend counters to the ledger and reservations each cycle.)
@@ -614,7 +668,7 @@ class Batches:
                     self._shape(ln, bid)
                 else:
                     ln.error = (502, "api_error", "every route that could take it failed: " + "; ".join(ln.tried))
-            again = self._jobs(bid, [ln for j in failed for ln in j["_lines"]])
+            again = await self._jobs(bid, [ln for j in failed for ln in j["_lines"]])
             await gw.store.add_batch_jobs([_public_job(j) for j in again])
             for j in await self._submit(again):
                 for ln in j["_lines"]:

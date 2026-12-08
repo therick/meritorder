@@ -159,6 +159,23 @@ def sso_code(value: str) -> str:
     return re.sub(r"[^a-z_]", "", (value or "").lower())[:40] or "unknown_error"
 
 
+# Why an SSO sign-in failed, as the console is told: one of these codes in the link back (/ui/#sso-error=<code>), never a
+# sentence. The console holds the sentences (ui/src/App.tsx) and shows a general one for anything else, so a link
+# someone crafts (/ui/#sso-error=Your account is locked, call ...) can't put its own words on the sign-in page. The
+# full reason is in the gateway's log.
+SSO_ERRORS = ("not_set_up", "provider_unreachable", "expired", "other_browser", "no_code", "provider_refused", "invalid_token",
+              "email_unverified", "wrong_domain", "account_disabled", "refused")
+
+
+def sso_error(message: str) -> str:
+    """The code for a sign-in the gateway itself refused (an AuthError from checking the token or the account)."""
+    for part, code in (("disabled", "account_disabled"), ("isn't verified", "email_unverified"), ("limited to accounts in", "wrong_domain"),
+                       ("hosted_domains", "not_set_up"), ("identity token", "invalid_token")):
+        if part in message:
+            return code
+    return "refused"
+
+
 SSO_COOKIE = "mo_sso"  # ties the identity provider's answer to the browser that asked (SameSite=Lax: it comes back by redirect)
 SSO_SECONDS = 600
 
@@ -381,9 +398,11 @@ def build_router(gateway) -> APIRouter:
 
     # ------------------------------------------------------------------ SSO in the browser
 
-    def sso_failed(message: str) -> RedirectResponse:
-        log.info("console SSO sign-in refused: %s", message)
-        resp = RedirectResponse(f"/ui/#sso-error={quote(message)}", status_code=303)
+    def sso_failed(code: str, why: str = "", detail: str = "") -> RedirectResponse:
+        """Back to the sign-in page with a code from SSO_ERRORS (and, for a provider's refusal, its OAuth error code)."""
+        assert code in SSO_ERRORS, code
+        log.info("console SSO sign-in refused: %s%s", code, f": {why or detail}" if why or detail else "")
+        resp = RedirectResponse(f"/ui/#sso-error={quote(code + ('.' + detail if detail else ''))}", status_code=303)
         resp.delete_cookie(SSO_COOKIE, path="/auth/sso")
         return resp
 
@@ -393,12 +412,12 @@ def build_router(gateway) -> APIRouter:
         cookie ties the answer to this browser, so a link someone else started can't sign you in as them."""
         o = gateway.cfg.auth.oidc
         if not sso_ready(gateway):
-            return sso_failed("single sign-on isn't set up on this gateway")
+            return sso_failed("not_set_up")
         try:
             disc = await gateway.authn.oidc.discovery()
         except Exception as e:  # noqa: BLE001 (the provider's discovery document: unreachable, or not JSON)
             log.warning("console SSO: the identity provider's discovery document: %s", e)
-            return sso_failed("couldn't reach the identity provider")
+            return sso_failed("provider_unreachable")
         state, nonce, verifier, binding = (secrets.token_urlsafe(32) for _ in range(4))
         redirect_uri = o.redirect_uri or f"{public_base(request)}/auth/sso/callback"
         await gateway.state.set_json(f"sso:{hash_key(state)}", {"verifier": verifier, "nonce": nonce, "binding": hash_key(binding),
@@ -417,19 +436,19 @@ def build_router(gateway) -> APIRouter:
     async def sso_callback(request: Request, state: str = "", code: str = "", error: str = "", error_description: str = ""):
         o = gateway.cfg.auth.oidc
         if not sso_ready(gateway):
-            return sso_failed("single sign-on isn't set up on this gateway")
+            return sso_failed("not_set_up")
         if error:
-            return sso_failed(f"the identity provider refused the sign-in ({sso_code(error)})")
+            return sso_failed("provider_refused", detail=sso_code(error))
         key = f"sso:{hash_key(state)}"
         pending = await gateway.state.get_json(key) if state else None
         if not pending or pending.get("used"):
-            return sso_failed("that sign-in expired or was already used; try again")
+            return sso_failed("expired")
         await gateway.state.set_json(key, {"used": True}, ttl=SSO_SECONDS)
         binding = request.cookies.get(SSO_COOKIE)
         if not binding or not hmac.compare_digest(hash_key(binding), pending["binding"]):
-            return sso_failed("that sign-in was started in another browser; start it again here")
+            return sso_failed("other_browser")
         if not code:
-            return sso_failed("the identity provider sent no authorization code")
+            return sso_failed("no_code")
         client_id = o.browser_client_id or o.client_id
         form = {"grant_type": "authorization_code", "code": code, "redirect_uri": pending["redirect_uri"], "client_id": client_id,
                 "code_verifier": pending["verifier"]}
@@ -441,17 +460,17 @@ def build_router(gateway) -> APIRouter:
                 tok = (await c.post(disc["token_endpoint"], data=form, headers={"accept": "application/json"})).json()
         except Exception as e:  # noqa: BLE001
             log.warning("console SSO: the identity provider's token endpoint: %s", e)
-            return sso_failed("couldn't reach the identity provider")
+            return sso_failed("provider_unreachable")
         if "id_token" not in tok:
             log.warning("console SSO: the token endpoint answered without an ID token: %s %s", tok.get("error"), tok.get("error_description"))
-            return sso_failed(f"the identity provider refused the sign-in ({sso_code(tok.get('error') or 'no_id_token')})")
+            return sso_failed("provider_refused", detail=sso_code(tok.get("error") or "no_id_token"))
         try:
             claims = await gateway.authn.oidc.verify(tok["id_token"], audience=client_id)
             if not hmac.compare_digest(str(claims.get("nonce") or ""), pending["nonce"]):
                 raise AuthError(401, "the identity token wasn't issued for this sign-in (nonce)")
             principal, _ = await gateway.authn.sign_in(claims)
         except AuthError as e:
-            return sso_failed(e.message)
+            return sso_failed(sso_error(e.message), e.message)
         resp = RedirectResponse("/ui/", status_code=303)
         resp.delete_cookie(SSO_COOKIE, path="/auth/sso")
         await open_session(gateway, request, resp, principal.user_id, "sso")

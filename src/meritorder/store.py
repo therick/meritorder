@@ -146,6 +146,21 @@ def complete_row(row: dict) -> dict:
     return {**row, **out}
 
 
+# Ledger rows written late. The hourly rollup and the ClickHouse copy each look again at the hours since they last
+# finished, less ROLLUP_RECHECK. A row written more than LATE_AFTER after its own time (the gateway's retry queue after a
+# Postgres outage, ledgerqueue.py) may be older than that, so its hour is noted in ledger_late_hours, once for each
+# reader, and each reader recomputes the hours noted for it. LATE_AFTER is well inside ROLLUP_RECHECK: the two hours
+# between them cover a gateway's clock that differs from the database's.
+ROLLUP_KEY = "rollup"  # the setting: {"through": when the last rollup started}
+ROLLUP_RECHECK = timedelta(hours=3)
+LATE_AFTER = timedelta(hours=1)
+LATE_READERS = ("rollup", "clickhouse")
+
+
+def floor_hour(t: datetime) -> datetime:
+    return t.replace(minute=0, second=0, microsecond=0)
+
+
 BILL_FIELDS = ["source", "day", "line", "model", "kind", "deployment", "cost", "tokens", "detail"]
 LEDGER_COST_FIELDS = ["requests", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "actual_cost"]
 
@@ -1017,8 +1032,23 @@ class MemoryStore(MemoryBatches, MemoryStored):
             g["tokens"] += sum(r.get(f) or 0 for f in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"))
         return list(groups.values())
 
-    async def rollup(self, full: bool = False) -> int:
+    async def rollup(self, full: bool = False, now: datetime | None = None) -> int:
         return 0
+
+    # Hours with ledger rows written late (PostgresStore.record notes them; here a test does).
+    async def mark_late_hour(self, hour: datetime, readers: Sequence[str] = LATE_READERS) -> None:
+        marks = self.__dict__.setdefault("late", {})
+        for reader in readers:
+            marks[(reader, floor_hour(hour))] = datetime.now(UTC)
+
+    async def late_hours(self, reader: str) -> list[tuple[datetime, datetime]]:
+        return sorted((h, at) for (r, h), at in self.__dict__.setdefault("late", {}).items() if r == reader)
+
+    async def clear_late_hours(self, reader: str, marks: Sequence[tuple[datetime, datetime]]) -> None:
+        late = self.__dict__.setdefault("late", {})
+        for hour, at in marks:
+            if late.get((reader, hour)) == at:
+                del late[(reader, hour)]
 
     # --- config versions (the in-memory store keeps them for the life of the process)
     async def save_config(self, body: dict, author: str, comment: str | None, base_version: object = ANY_VERSION) -> int:
@@ -1617,11 +1647,19 @@ SCHEMA_V29 = """
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS units double precision NOT NULL DEFAULT 0;
 ALTER TABLE usage_hourly ADD COLUMN IF NOT EXISTS units double precision NOT NULL DEFAULT 0;
 """
+SCHEMA_V30 = """
+CREATE TABLE IF NOT EXISTS ledger_late_hours (
+    consumer text NOT NULL,
+    hour timestamptz NOT NULL,
+    marked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (consumer, hour)
+);
+"""
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
-              (28, SCHEMA_V28), (29, SCHEMA_V29)]
+              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)
@@ -2056,7 +2094,16 @@ class PostgresStore(PostgresBatches, PostgresStored):
             row = complete_row(row)
             # A row is its request (ts, id: the primary key). Writing it again (the gateway's retry after a write whose
             # outcome it never learned, ledgerqueue.py) leaves the one that's there.
-            await c.execute(f"INSERT INTO requests ({cols}) VALUES ({params}) ON CONFLICT DO NOTHING", *[row[f] for f in LEDGER_FIELDS])
+            # A row written long after its own time has its hour noted for the rollup and the ClickHouse copy, in the same
+            # statement (LATE_AFTER above). Only when it's written: a second write of a row that's there notes nothing.
+            n = len(LEDGER_FIELDS)
+            await c.execute(
+                f"WITH ins AS (INSERT INTO requests ({cols}) VALUES ({params}) ON CONFLICT DO NOTHING RETURNING ts) "
+                f"INSERT INTO ledger_late_hours (consumer, hour, marked_at) "
+                f"SELECT r, date_trunc('hour', ins.ts), clock_timestamp() FROM ins CROSS JOIN unnest(${n + 1}::text[]) AS r "
+                f"WHERE ins.ts < now() - ${n + 2}::interval "
+                f"ON CONFLICT (consumer, hour) DO UPDATE SET marked_at = EXCLUDED.marked_at",
+                *[row[f] for f in LEDGER_FIELDS], list(LATE_READERS), LATE_AFTER)
 
     async def spend_since(self, field: str, value: str, since: datetime) -> float:
         if field not in ("user_id", "team"):
@@ -2681,13 +2728,40 @@ class PostgresStore(PostgresBatches, PostgresStored):
                 "AND executor='worker' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *")
         return dict(row) if row else None
 
-    async def rollup(self, full: bool = False) -> int:
-        """Recompute hourly rollups from the raw ledger.
+    async def mark_late_hour(self, hour: datetime, readers: Sequence[str] = LATE_READERS) -> None:
+        async with self.pool.acquire() as c:
+            await c.execute("INSERT INTO ledger_late_hours (consumer, hour, marked_at) SELECT r, $1, clock_timestamp() "
+                            "FROM unnest($2::text[]) AS r ON CONFLICT (consumer, hour) DO UPDATE SET marked_at = EXCLUDED.marked_at",
+                            floor_hour(hour), list(readers))
 
-        Normally the last 3 hours (late rows land within that window). With ``full``,
-        or when the rollup table is empty, everything is recomputed, a month at a time: one statement over a
-        year of a large ledger aggregates millions of groups at once and spills them to disk again and again (measured
-        on 20M rows: over 17 minutes and not done, against under 5 a month at a time; docs/08-reporting.md).
+    async def late_hours(self, reader: str) -> list[tuple[datetime, datetime]]:
+        """The hours that got a ledger row long after its time and that `reader` hasn't looked at since, oldest first,
+        each with when it was last noted."""
+        async with self.pool.acquire() as c:
+            rows = await c.fetch("SELECT hour, marked_at FROM ledger_late_hours WHERE consumer=$1 ORDER BY hour", reader)
+        return [(r["hour"], r["marked_at"]) for r in rows]
+
+    async def clear_late_hours(self, reader: str, marks: Sequence[tuple[datetime, datetime]]) -> None:
+        """Done with these hours, unless one was noted again meanwhile (another late row: it stays for the next cycle)."""
+        if not marks:
+            return
+        async with self.pool.acquire() as c:
+            await c.execute("DELETE FROM ledger_late_hours l USING unnest($2::timestamptz[], $3::timestamptz[]) AS m(hour, marked_at) "
+                            "WHERE l.consumer=$1 AND l.hour=m.hour AND l.marked_at=m.marked_at",
+                            reader, [h for h, _ in marks], [at for _, at in marks])
+
+    async def rollup(self, full: bool = False, now: datetime | None = None) -> int:
+        """Recompute hourly rollups from the raw ledger, so that every hour with ledger rows gets there.
+
+        Each cycle recomputes from 3 hours before the last cycle started (the ``rollup`` setting): 3 hours when the
+        worker runs every minute, and everything it missed after it was down. Rows written later than that after their
+        own time (a gateway's retry queue after a Postgres outage) have their hour in ``ledger_late_hours``, and those
+        hours are recomputed too. Recomputing an hour replaces its sums, so doing it twice changes nothing.
+
+        With ``full``, or the first time (an empty rollup table), everything is recomputed. Anything over a month runs a
+        month at a time: one statement over a year of a large ledger aggregates millions of groups at once and spills
+        them to disk again and again (measured on 20M rows: over 17 minutes and not done, against under 5 a month at a
+        time; docs/08-reporting.md).
         """
         sums = ", ".join(f"coalesce(sum({f}),0)" for f in SUM_FIELDS)
         cols = ", ".join(SUM_FIELDS)
@@ -2700,19 +2774,43 @@ class PostgresStore(PostgresBatches, PostgresStored):
             GROUP BY 1,2,3,4,5
             ON CONFLICT (hour, user_id, team, served_model, backend) DO UPDATE SET {updates}"""
         never = datetime(9999, 1, 1, tzinfo=UTC)
+        now = now or datetime.now(UTC)
+        rows = 0
+
+        async def run(c, start: datetime, end: datetime) -> None:
+            nonlocal rows
+            res = await c.execute(sql, start, end)
+            rows += int(res.split()[-1]) if res else 0
+
+        # Read before anything is computed: a row whose hour is in this list is one the statements below can see, and an
+        # hour noted again after this is kept by clear_late_hours for the next cycle.
+        late = await self.late_hours("rollup")
         async with self.pool.acquire() as c:
-            if not full and await c.fetchval("SELECT EXISTS (SELECT 1 FROM usage_hourly)"):
-                since = (datetime.now(UTC) - timedelta(hours=3)).replace(minute=0, second=0, microsecond=0)
-                res = await c.execute(sql, since, never)
-                return int(res.split()[-1]) if res else 0
-            first = await c.fetchval("SELECT min(ts) FROM requests")
-            month, rows = (month_start(first) if first else never), 0
-            while month < never:
-                nxt = (month + timedelta(days=32)).replace(day=1)
-                last = nxt > datetime.now(UTC)  # the last month takes everything after it too, rows ahead of this clock included
-                res = await c.execute(sql, month, never if last else nxt)
-                rows += int(res.split()[-1]) if res else 0
-                month = never if last else nxt
+            since = None
+            if not full:
+                state = await c.fetchval("SELECT value FROM settings WHERE key=$1", ROLLUP_KEY)
+                through = state.get("through") if isinstance(state, dict) else None
+                # Before this setting was kept (an upgrade): the newest hour rolled up is about when the worker last ran.
+                last = datetime.fromisoformat(through) if through else await c.fetchval("SELECT max(hour) FROM usage_hourly")
+                since = floor_hour(min(last, now) - ROLLUP_RECHECK) if last else None
+            if since is None:  # everything
+                first = await c.fetchval("SELECT min(ts) FROM requests")
+                since = month_start(first) if first else never
+            else:
+                for hour, _ in late:
+                    if hour < since:
+                        await run(c, hour, hour + timedelta(hours=1))
+            while since < never:
+                nxt = (since + timedelta(days=32)).replace(day=1, hour=0)
+                last_one = nxt > now  # the last month takes everything after it too, rows ahead of this clock included
+                await run(c, since, never if last_one else nxt)
+                since = never if last_one else nxt
+        await self.clear_late_hours("rollup", late)
+        if self.clickhouse is None:
+            # Nothing copies the ledger to ClickHouse: its notes have no reader. A copy set up later starts from its own
+            # first hour, or from a backfill, which compares every hour it's given.
+            await self.clear_late_hours("clickhouse", await self.late_hours("clickhouse"))
+        await self.patch_setting(ROLLUP_KEY, {"through": now.isoformat()})
         return rows
 
 

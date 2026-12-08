@@ -24,6 +24,19 @@ _TEXT = ("user_id", "team", "key_id", "session_id", "client_format", "requested_
 _COSTS = ("actual_cost", "served_api_cost", "baseline_cost", "list_cost", *SAVINGS_FIELDS)
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value):
+    """A text cell a spreadsheet would read as a formula (it starts with = + - @, a tab or a carriage return) gets a
+    leading apostrophe, so a client-chosen value (a session id, a tag, a model name) can't run as one when an admin
+    opens the CSV. Numbers are left as they are. Every CSV goes through this: the reports API's (reports.py) and the
+    CLI's export below."""
+    if isinstance(value, str) and value.startswith(_FORMULA_START):
+        return "'" + value
+    return value
+
+
 def need_pyarrow():
     try:
         import pyarrow  # noqa: F401
@@ -81,7 +94,7 @@ class LedgerWriter:
                 self._csv = csv.DictWriter(self._file, fieldnames=list(row))
                 self._csv.writeheader()
             row["tags"] = json.dumps(row.get("tags") or {})
-            self._csv.writerow(row)
+            self._csv.writerow({k: csv_cell(v) for k, v in row.items()})
         else:
             self._add(json.loads(line))
         self.rows += 1

@@ -295,6 +295,11 @@ domains, with exceptions pinned on the People page.
   state changes, every admin GPU action, provider outages and recoveries, changed live prices
   or quality scores, a day's bill that differs from the ledger, a bill that can't be fetched, a model that becomes the
   cheapest at a level, and a level recommendation from the outcome report.
+  In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
+  about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
+  about what every team uses: a backend failing or recovering, changed prices and quality scores. Alerts about the
+  organization (its budget and digest, providers' bills, GPU actions) and about other teams aren't shown to a lead.
+  A spend spike goes to the team most of that hour's spend was on.
 - **Metrics:** Prometheus `/metrics` and OpenTelemetry traces, with a ready-made Grafana dashboard
   (below).
 
@@ -303,8 +308,10 @@ domains, with exceptions pinned on the People page.
 `meritorder export` downloads one row per request (metadata only) for a date range. Team leads get
 their team's rows; admins get everyone's. Finance sees aggregates only, so it uses `summary.csv`.
 
-In every CSV the gateway writes (`requests.csv`, `summary.csv`, `bills.csv`), a text cell that starts with `=`, `+`,
-`-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet doesn't run it as a formula. Session ids
+In every CSV the gateway writes (`requests.csv`, `summary.csv`, `bills.csv`) and in `meritorder export --format csv`,
+a text cell that starts with `=`, `+`,
+`-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet doesn't run it as a formula. JSON lines and
+Parquet keep the values as they are. Session ids
 from headers keep to letters, digits and `._:/@+-` (others become `_`) before they reach the ledger.
 
 ```bash
@@ -698,6 +705,13 @@ Merit Order.
 - The worker keeps an hourly summary table (`usage_hourly`, by user, team, model, and backend)
   current. Report ranges longer than 7 days read it; shorter ranges and tag breakdowns read the
   ledger.
+- Every hour with ledger rows gets into that table. Each cycle the worker recomputes from 3 hours before its last cycle
+  started (kept in the `rollup` setting): the last 3 hours when it runs every minute, and everything it missed after it
+  was down. A row written more than an hour after its own time (a gateway that couldn't reach Postgres keeps its rows
+  and writes them when it can, however late) has its hour noted in `ledger_late_hours` by the same statement that
+  writes it, and the next cycle recomputes the hours noted. Recomputing an hour replaces its sums, so nothing is counted
+  twice. The first cycle after an upgrade from a version without the setting starts from the newest hour in the table.
+  Hours missed before that upgrade stay missing until `meritorder worker --backfill` rebuilds the table once.
 - Postgres comfortably handles the millions of requests per month a $100k+/month organization
   generates. For far more, ClickHouse can hold a copy of the ledger that the big reports read (below).
 - We don't build a general-purpose BI tool. Ad-hoc analysis goes through the exports, or with ClickHouse set up, straight
@@ -722,10 +736,15 @@ reporting:
     # rollup_ttl_days: 1825                    # the same for the hourly rollup
 ```
 
-**The copy.** Every `copy_seconds` (30), the worker compares the last 3 hours (and everything since the copy was last
-complete) on both sides, minute by minute: Postgres's row count against ClickHouse's rows and distinct ids. It sends what's
+**The copy.** Every `copy_seconds` (30), the worker compares everything from 3 hours before the copy was last complete
+(the last 3 hours, when it runs every cycle) on both sides, minute by minute: Postgres's row count against ClickHouse's
+rows and distinct ids. It sends what's
 missing in batches of `batch_rows` (50,000) per insert, in ClickHouse's binary row format (`RowBinary`, so every cost
-arrives as the exact number Postgres holds), and a row that lands late is copied on the next pass. An hour that
+arrives as the exact number Postgres holds), and a row that lands late is copied on the next pass. A row written more
+than an hour after its own time may be older than those 3 hours: its hour is noted in Postgres (`ledger_late_hours`, as
+for the hourly rollup), and the next pass compares that hour too, if ClickHouse covers it. A row is never sent twice:
+Postgres keeps one row per request however often a gateway retries the write, and the copy sends only the rows of a
+minute that ClickHouse doesn't have yet. An hour that
 holds a row twice (an insert that timed out but landed) or whose rollup disagrees with its rows is deleted in ClickHouse
 and copied again whole. An hour where ClickHouse has rows Postgres no longer has is left alone and reported. Each hour is
 copied under a Postgres lock on that hour, so two workers, or a worker and a backfill, never send the same rows. The

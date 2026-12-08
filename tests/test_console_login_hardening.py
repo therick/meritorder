@@ -129,7 +129,7 @@ async def test_sso_errors_show_codes_not_the_providers_text(client, gateway):
     gateway.cfg.auth.oidc = OIDCConfig(issuer=ISSUER, client_id=CLIENT)
     r = await client.get("/auth/sso/callback", params={"error": "access_denied<b>", "error_description": "Call 555-0100 to restore"})
     message = unquote(r.headers["location"].split("=", 1)[1])
-    assert message == "the identity provider refused the sign-in (access_deniedb)" and "555" not in message
+    assert message == "provider_refused.access_deniedb" and "555" not in message  # a code; the console holds the sentences
     assert accounts.sso_code("") == "unknown_error"
 
 

@@ -287,7 +287,9 @@ def build_router(gateway) -> APIRouter:
                 ts = datetime.fromisoformat(a["ts"])
             except (KeyError, ValueError):
                 continue
-            if ts >= cutoff and (team is None or a.get("team") in (None, team)):
+            # A team lead: their team's alerts, and the ones marked as everyone's (alerts.notify). An alert with no team
+            # isn't everyone's by default: it may carry another team's person's spend, or the organization's bills.
+            if ts >= cutoff and (team is None or a.get("team") == team or (a.get("team") is None and a.get("shared") is True)):
                 items.append({"level": a.get("level", "info"), "title": a.get("title", "Alert"), "detail": a.get("text", ""), "page": a.get("page"), "ts": a["ts"]})
         order = {"critical": 0, "warning": 1, "info": 2}
         items.sort(key=lambda i: order.get(i["level"], 3))

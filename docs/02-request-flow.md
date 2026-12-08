@@ -306,6 +306,14 @@ providers and GPUs, and joins the results back.
 | Anthropic SDK (Message Batches) | `POST /v1/messages/batches`, `GET /v1/messages/batches`, `GET /v1/messages/batches/{id}`, `POST .../{id}/cancel`, `GET .../{id}/results`, `DELETE .../{id}` |
 | CLI | `meritorder batch submit FILE [--endpoint URL] [--watch]`, `watch ID`, `list [--limit N]`, `results ID [--out FILE] [--errors-only]`, `cancel ID`, `storage` (admins) |
 
+A batch takes at most 50,000 requests through the OpenAI endpoints and 100,000 through Anthropic's, and an input file
+of at most 200 MB: the two APIs' own limits (`batches.max_requests`, `batches.max_file_mb`). A longer batch or a larger
+file gets a 400 that says so, before anything is routed. Planning a batch is work in the gateway process (every request
+is routed and estimated): the file is parsed and each provider's upload written in a thread, and the planning gives
+other requests their turn every few milliseconds, so a large batch slows the gateway a little and never stops it.
+`GET /v1/files` pages as OpenAI's does: `limit`, `after` (the last id of the page before), `order` (`desc` by default,
+or `asc`), `purpose`, and `has_more` in the answer.
+
 Both SDKs work unchanged (the tests drive them). Batch objects carry an extra `meritorder` field: the estimated cost,
 what's still reserved, what the results cost and saved (the batch discount, and what GPUs took off the batch price), and
 how many requests went to each provider or GPU; the create call's response also has `x-meritorder-estimated-cost-usd`.
@@ -572,6 +580,8 @@ Anthropic objects are made from that. A batch whose jobs all end with nothing le
 ```yaml
 batches:
   retention_days: 7               # then results at the providers, in buckets and held for GPUs are deleted, and unused uploads
+  # max_requests: 50000           # the most requests in one batch; default: 50,000 (OpenAI endpoints), 100,000 (Anthropic's)
+  max_file_mb: 200                # the largest input file a batch is made from (OpenAI's limit)
   key_env: MERITORDER_BATCH_KEY   # seals uploads and GPU work while they're held (or key_file)
   previous_key_env: MERITORDER_BATCH_KEY_PREVIOUS   # after a rotation, read for key_grace_days (or previous_key_file)
   key_grace_days: 9               # default: retention_days + 2

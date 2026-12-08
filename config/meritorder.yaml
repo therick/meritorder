@@ -461,6 +461,8 @@ reporting:
 # retention_days after a batch ends. To rotate the key, move the old one to MERITORDER_BATCH_KEY_PREVIOUS.
 # batches:
 #   retention_days: 7
+#   max_requests: 50000         # the most requests in one batch (default: 50,000 through OpenAI's endpoints, 100,000 Anthropic's)
+#   max_file_mb: 200            # the largest input file a batch is made from
 #   poll_seconds: 60            # the worker's first check on a provider job; the wait doubles while nothing changes
 #   max_poll_seconds: 1800
 #   key_grace_days: 9           # how long the previous key is read after a rotation (default: retention_days + 2)

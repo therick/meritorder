@@ -438,7 +438,7 @@ Connection pools, all per process:
 Request bodies are capped at 32 MB (`MERITORDER_MAX_BODY_MB`; Anthropic's own limit), 64 KB for
 sign-in and the OAuth endpoints agents register and get tokens at (`/auth/*`, `/oauth/*`: they answer without a key),
 and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on `/v1/files`, 256 MB on
-`/v1/messages/batches`). Larger ones get a 413 before the handler reads them (at once when the
+`/v1/messages/batches`; a batch's input file itself is held to `batches.max_file_mb`, 200 MB). Larger ones get a 413 before the handler reads them (at once when the
 `Content-Length` says so, or as soon as a body sent without one passes the limit). The admin API (`/v1/admin/*`)
 checks who is asking before it reads a body: without a valid key or console session the answer is 401 from the
 headers alone, and the body is never read or parsed. An ingress in front needs room for those too
@@ -490,6 +490,11 @@ and traffic totals, not prompts or users, but set `MERITORDER_METRICS_TOKEN` (an
 `metrics.tokenKey`) to require a token. The console is served with a strict Content-Security-Policy
 and refuses to be framed. It loads nothing from elsewhere: its fonts (Geist and Geist Mono) are bundled with it, so it
 works offline.
+
+FastAPI's interactive API pages (`/docs` and `/redoc`) are off. They load their scripts from a CDN, on the same origin
+as the console and outside its Content-Security-Policy, so a script from there could act with the session of an admin
+who opened the page. `MERITORDER_API_DOCS=on` serves them, for development on a gateway nobody signs in to.
+`/openapi.json`, the API's description as JSON, is always served.
 
 Behind a proxy, have it pass the `Host` header through. The links the gateway writes into its own answers (a batch's
 `results_url`) use the request's `Host` and scheme. It never reads `X-Forwarded-Host`, which any client can send;

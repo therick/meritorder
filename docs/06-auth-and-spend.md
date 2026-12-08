@@ -113,7 +113,10 @@ flow with PKCE: the gateway sends the browser to your identity provider, takes t
 `/auth/sso/callback`, checks the ID token (signature, issuer, audience, expiry, the nonce it sent, and for Google the
 Workspace domain), and opens a session for the person, created or updated from the same sign-in mappings as
 `meritorder login`. A disabled person is refused. The answer is tied to the browser that asked (a short-lived
-`mo_sso` cookie) and each sign-in attempt works once, within ten minutes.
+`mo_sso` cookie) and each sign-in attempt works once, within ten minutes. When a sign-in fails, the gateway sends the
+browser back to the sign-in page with a short code (`/ui/#sso-error=expired`), and the console shows its own sentence
+for that code, or a general one for anything it doesn't know. No text from the link or from the identity provider is
+shown, so a crafted link can't put a message of its own on the sign-in page. The full reason is in the gateway's log.
 
 | Provider | What to register |
 |---|---|

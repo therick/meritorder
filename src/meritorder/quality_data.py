@@ -313,7 +313,7 @@ async def refresh_quality_once(cfg: Config, store, state, fetch=refresh_quality)
         if moved:
             shown = "; ".join(moved[:10]) + (f"; and {len(moved) - 10} more" if len(moved) > 10 else "")
             await alerts.notify(f"Quality scores changed ({len(moved)}): {shown}", state=state, title="Quality scores changed",
-                                level="info", page="models")
+                                level="info", page="models", shared=True)
     return {**q["status"], "stored": True, "changed": moved, "missing": q.get("missing", []), "scored": len(q.get("scores") or {})}
 
 
