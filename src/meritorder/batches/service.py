@@ -44,7 +44,7 @@ from ..router import Candidate, Decision, RoutingError
 from ..sessions import Session
 from ..tokens import Estimate, count, estimate
 from .content import Content, ContentCache, SealError
-from .providers import APIS, BatchAPI, Outcome, batch_api_for
+from .providers import APIS, BatchAPI, Outcome, batch_api_for, submit_within
 
 log = logging.getLogger("meritorder.batches")
 
@@ -729,7 +729,7 @@ class Batches:
                 # provider gets SUBMIT_LIMIT (well inside STUCK) to take it: the worker and this can't both decide.
                 await self.gw.store.update_batch_job(j["id"], created_at=datetime.now(UTC))
                 try:
-                    sub = await asyncio.wait_for(api.submit(j, [(f"r{ln.idx}", ln.up) for ln in j["_lines"]]), SUBMIT_LIMIT.total_seconds())
+                    sub = await submit_within(api, j, [(f"r{ln.idx}", ln.up) for ln in j["_lines"]], SUBMIT_LIMIT.total_seconds())
                 except (BackendError, TimeoutError) as e:
                     why = e.message if isinstance(e, BackendError) else (
                         f"{j['backend']}: the provider didn't take the job within {SUBMIT_LIMIT.total_seconds() / 60:g} minutes")

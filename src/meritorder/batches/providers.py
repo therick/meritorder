@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -43,6 +44,7 @@ from ..formats import gemini_upstream as gemini
 from ..formats.responses_upstream import chat_to_responses_request, responses_to_chat_completion
 from .buckets import Bucket, GCSBucket, S3Bucket, _AwsSigner, call, json_lines, split_bucket  # noqa: F401 (split_bucket: re-exported)
 
+log = logging.getLogger("meritorder.batches")
 MB = 1024 * 1024
 KEY = re.compile(r"^r\d+$")
 
@@ -117,6 +119,10 @@ def _chat_outcome(key: str, body: dict | None) -> Outcome:
     return Outcome(key, "succeeded", body)
 
 
+class LostLease(Exception):
+    """Another worker holds this job now: stop working on it, and leave its row alone."""
+
+
 class BatchAPI:
     """One backend's batch API. ``one_model``: a job may hold one model's requests only."""
 
@@ -174,6 +180,14 @@ class BatchAPI:
     async def submit(self, job: dict, requests: list[tuple[str, dict]]) -> Submitted:
         raise NotImplementedError
 
+    async def made(self, job: dict, sub: Submitted) -> Submitted:
+        """The provider has the job from here on: its id is on the job's row before anything else happens, so a submission
+        that's cut short after this (a time limit, a restart) leaves a job the gateway can still find and stop."""
+        job["_made"] = sub.provider_id
+        if self.store is not None and sub.provider_id:
+            await self.store.update_batch_job(job["id"], provider_id=sub.provider_id, provider={**(job.get("provider") or {}), **sub.provider})
+        return sub
+
     async def poll(self, job: dict) -> Polled:
         raise NotImplementedError
 
@@ -208,7 +222,7 @@ class AnthropicBatches(BatchAPI):
         reqs = [{"custom_id": key, "params": {k: v for k, v in body.items() if k != "stream"}} for key, body in requests]
         d = await self._json("POST", f"{self._base()}/v1/messages/batches", body={"requests": reqs}, headers=self._headers(),
                              what="creating a message batch")
-        return Submitted(str(d.get("id")), {"results_url": d.get("results_url")})
+        return await self.made(job, Submitted(str(d.get("id")), {"results_url": d.get("results_url")}))
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/v1/messages/batches/{job['provider_id']}", headers=self._headers(), what="checking a batch")
@@ -343,13 +357,13 @@ class OpenAIBatches(BatchAPI):
         file_id = await self.upload(job, await asyncio.to_thread(lambda: _jsonl([self.line(job, key, body) for key, body in requests])))
         try:
             b = await self._json("POST", self.create_url(), what="creating a batch", body=self.create_body(job, file_id))
-        except BackendError:
+        except BaseException:  # a refusal, and a submission cut short (its time limit, a shutdown): the upload isn't left behind
             try:
                 await self._request("DELETE", f"{self._base()}/files/{file_id}", what="deleting a batch file")
             except BackendError:
                 pass
             raise
-        return Submitted(str(b.get("id")), {"input_file_id": file_id})
+        return await self.made(job, Submitted(str(b.get("id")), {"input_file_id": file_id}))
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -494,7 +508,7 @@ class OpenRouterBatches(BatchAPI):
         reqs = [{"custom_id": key, "body": {k: v for k, v in body.items() if k not in ("stream", "stream_options")}} for key, body in requests]
         d = await self._json("POST", f"{self._base()}/batches", what="creating a batch", body={
             "endpoint": self.path(job), "model": job.get("model"), "completion_window": "24h", "requests": reqs})
-        return Submitted(str(d.get("id")), {})
+        return await self.made(job, Submitted(str(d.get("id")), {}))
 
     async def _batch(self, job: dict) -> dict:
         return await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -556,13 +570,13 @@ class XaiBatches(BatchAPI):
                 rows = [{"batch_request_id": key, "batch_request": {"chat_get_completion": {k: v for k, v in body.items() if k != "stream"}}}
                         for key, body in requests[i:i + self.PIECE]]
                 await self._json("POST", f"{self._base()}/batches/{bid}/requests", body={"batch_requests": rows}, what="adding batch requests")
-        except BackendError:
+        except BaseException:  # a refusal, and a submission cut short: a half-filled batch isn't left to run
             try:
                 await self._request("POST", f"{self._base()}/batches/{bid}:cancel", body={}, what="cancelling a batch")
             except BackendError:
                 pass
             raise
-        return Submitted(bid, {})
+        return await self.made(job, Submitted(bid, {}))
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -644,7 +658,7 @@ class GeminiBatches(BatchAPI):
         name = str((up.get("file") or {}).get("name") or "")
         op = await self._json("POST", f"{self._base()}/models/{gemini.model_id(job['model'])}:{method}", what="creating a batch",
                               body={"batch": {"display_name": job["id"], "input_config": {"file_name": name}}})
-        return Submitted(str(op.get("name") or (op.get("metadata") or {}).get("name")), {"input_file": name})
+        return await self.made(job, Submitted(str(op.get("name") or (op.get("metadata") or {}).get("name")), {"input_file": name}))
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/{job['provider_id']}", what="checking a batch")
@@ -807,7 +821,7 @@ class BedrockBatches(BucketBatches):
             "inputDataConfig": {"s3InputDataConfig": {"s3Uri": f"s3://{self.bucket()}/{folder}/input.jsonl", "s3InputFormat": "JSONL"}},
             "outputDataConfig": {"s3OutputDataConfig": {"s3Uri": f"s3://{self.bucket()}/{folder}/output/"}},
             "timeoutDurationInHours": 24})
-        return Submitted(str(d.get("jobArn")), {"folder": folder})
+        return await self.made(job, Submitted(str(d.get("jobArn")), {"folder": folder}))
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._control()}/model-invocation-job/{quote(job['provider_id'], safe='')}", auth=self.signer("bedrock"),
@@ -882,7 +896,7 @@ class VertexBatches(BucketBatches):
             "displayName": job["id"], "model": self._model(job["model"]),
             "inputConfig": {"instancesFormat": "jsonl", "gcsSource": {"uris": [f"gs://{self.bucket()}/{folder}/input.jsonl"]}},
             "outputConfig": {"predictionsFormat": "jsonl", "gcsDestination": {"outputUriPrefix": f"gs://{self.bucket()}/{folder}/output"}}})
-        return Submitted(str(d.get("name")), {"folder": folder})
+        return await self.made(job, Submitted(str(d.get("name")), {"folder": folder}))
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._host()}/v1/{job['provider_id']}", what="checking a batch prediction job")
@@ -952,7 +966,7 @@ class MockBatches(BatchAPI):
                 resp = await self.backend.send({k: v for k, v in body.items() if k != "stream"}, False, {})
             out.append({"key": key, "body": resp.body})
         await self.store.set_setting(f"mockbatch:{pid}", {"results": out, "at": time.time()})
-        return Submitted(pid, {})
+        return await self.made(job, Submitted(pid, {}))
 
     async def poll(self, job):
         held = await self.store.get_setting(self._key(job))
@@ -975,6 +989,23 @@ class MockBatches(BatchAPI):
 APIS: dict[str, type[BatchAPI]] = {"anthropic": AnthropicBatches, "openai": OpenAIBatches, "azure": AzureBatches, "moonshot": MoonshotBatches,
                                    "mistral": MistralBatches, "openrouter": OpenRouterBatches, "xai": XaiBatches, "gemini": GeminiBatches,
                                    "bedrock": BedrockBatches, "vertex": VertexBatches, "mock": MockBatches}
+
+
+async def submit_within(api: BatchAPI, job: dict, requests: list[tuple[str, dict]], seconds: float) -> Submitted:
+    """``api.submit`` with a time limit (TimeoutError past it). A submission that doesn't finish after the provider made the
+    job (the limit, a cancelled task) cancels the provider's job, where the API can: nothing is left running untracked."""
+    job.pop("_made", None)
+    try:
+        return await asyncio.wait_for(api.submit(job, requests), seconds)
+    except BaseException as e:
+        made = job.get("_made")
+        if made and not isinstance(e, BackendError) and api.cancels:
+            try:
+                await api.cancel({**job, "provider_id": made})
+            except Exception as err:  # noqa: BLE001 (reported; the job's row has the provider's id for whoever looks)
+                log.warning("batch job %s on %s was made (%s) but its submission didn't finish, and it couldn't be cancelled: %s",
+                            job["id"], job.get("backend"), made, err)
+        raise
 
 
 def batch_api_for(backend: Backend, settings: BatchesConfig, store=None, content=None) -> BatchAPI | None:

@@ -189,7 +189,7 @@ async def test_a_failed_job_whose_settling_was_interrupted_is_settled_on_the_nex
     if how == "lost":
         fake.poll_status = 404
     elif how == "stuck":
-        gw.store._jobs[job["id"]].update(status="submitting", created_at=datetime.now(UTC) - timedelta(hours=1))
+        gw.store._jobs[job["id"]].update(status="submitting", provider_id=None, created_at=datetime.now(UTC) - timedelta(hours=1))
     else:
         await gw.store.set_setting(f"mockbatch:{job['provider_id']}", {})  # the mock provider says the job failed
     settle = gw.store.settle_batch_lines

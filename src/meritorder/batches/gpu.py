@@ -38,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 
 from ..backends import BackendError
 from ..pricing import chargeback
-from .providers import BatchAPI, Outcome, Polled, Submitted, _jsonl
+from .providers import BatchAPI, LostLease, Outcome, Polled, Submitted, _jsonl, submit_within
 
 log = logging.getLogger("meritorder.batches")
 
@@ -224,7 +224,7 @@ class GpuRunner:
 
         deadline = time.monotonic() + SLICE_SECONDS
         next_check = 0.0
-        while queue and time.monotonic() < deadline:
+        while queue and time.monotonic() < deadline and job["id"] not in self.poller.lost:  # lost: another worker runs it now
             if time.monotonic() >= next_check:
                 free, load = await self.headroom(backend)
                 await self.publish(backend)
@@ -286,6 +286,8 @@ class GpuRunner:
                 stay.append(ln)
             else:
                 groups.setdefault((fb["backend"], fb["upstream_model"] if api.one_model else ""), []).append((ln, fb))
+        from .service import SUBMIT_LIMIT
+
         moved: dict[str, int] = {}
         for (backend, model), group in groups.items():
             api = self.poller.api(backend)
@@ -295,23 +297,36 @@ class GpuRunner:
                        "status": "submitting", "request_count": len(chunk), "estimated_cost": sum(fb.get("estimate") or 0 for _, fb in chunk),
                        "prices": {f"{fb['model']}|{fb['upstream_model']}": fb["prices"] for _, fb in chunk},
                        "provider": {"format": fb_format(chunk), "handed_from": job["id"]}}
-                await self.ctx.store.add_batch_jobs([new])
+                # The requests move to the new job in the write that makes it, and only while this worker holds the GPU job:
+                # another worker that takes the GPU job from here on (this one's lease ran out, or it died) finds nothing on
+                # it to hand on, so no request reaches a provider twice. If the provider then refuses, they fail where they are.
+                await self.poller.owned(job)
+                took = await self.ctx.store.hand_on_batch_lines(b["id"], job["id"], self.poller.owner, new, [
+                    {"idx": ln["idx"], "backend": backend, "model": fb["model"], "upstream_model": fb["upstream_model"],
+                     "estimated_cost": fb.get("estimate") or 0,
+                     "route_reason": f"{ln.get('route_reason') or ''}; handed from {job['backend']} to {backend} ({why})"[:1000]}
+                    for ln, fb in chunk])
+                if took is None:
+                    raise LostLease(job["id"])
+                chunk = [(ln, fb) for ln, fb in chunk if ln["idx"] in set(took)]  # the rest were settled meanwhile
+                if not chunk:
+                    continue
                 try:
-                    sub = await api.submit(new, [(f"r{ln['idx']}", fb["body"]) for ln, fb in chunk])
-                except BackendError as e:
-                    log.warning("batch job %s: handing %d requests from %s to %s failed: %s", job["id"], len(chunk), job["backend"], backend, e.message)
-                    await self.ctx.store.update_batch_job(jid, status="failed", error=e.message[:500], ended_at=datetime.now(UTC))
+                    # The time the gateway's own submission gets (service.SUBMIT_LIMIT): inside poller.STUCK, after which a
+                    # worker takes a job still "submitting" for one whose submitter stopped.
+                    sub = await submit_within(api, new, [(f"r{ln['idx']}", fb["body"]) for ln, fb in chunk], SUBMIT_LIMIT.total_seconds())
+                except (BackendError, TimeoutError) as e:
+                    message = e.message if isinstance(e, BackendError) else (
+                        f"{backend}: the provider didn't take the job within {SUBMIT_LIMIT.total_seconds() / 60:g} minutes")
+                    log.warning("batch job %s: handing %d requests from %s to %s failed: %s", job["id"], len(chunk), job["backend"], backend, message)
+                    await self.ctx.store.update_batch_job(jid, status="failed", error=message[:500], ended_at=datetime.now(UTC))
                     for ln, _ in chunk:
-                        ln["error"] = f"{job['backend']}: {ln.get('error') or why}; {backend} refused the batch job: {e.message}"[:500]
-                        ln["error_code"] = e.status
+                        ln["error"] = f"{job['backend']}: {ln.get('error') or why}; {backend} refused the batch job: {message}"[:500]
+                        ln["error_code"] = e.status if isinstance(e, BackendError) else 504
                     refused += [ln for ln, _ in chunk]
                     continue
                 await self.ctx.store.update_batch_job(jid, status="running", provider_id=sub.provider_id, provider={**new["provider"], **sub.provider},
                                                       next_poll_at=datetime.now(UTC) + timedelta(seconds=self.cfg.batches.poll_seconds))
-                await self.ctx.store.update_batch_lines(b["id"], [{"idx": ln["idx"], "job_id": jid, "backend": backend, "model": fb["model"],
-                                                                   "upstream_model": fb["upstream_model"], "estimated_cost": fb.get("estimate") or 0,
-                                                                   "route_reason": f"{ln.get('route_reason') or ''}; handed from {job['backend']} "
-                                                                                   f"to {backend} ({why})"[:1000]} for ln, fb in chunk])
                 moved[backend] = moved.get(backend, 0) + len(chunk)
                 self._metric("meritorder_batch_handoffs_total", {"backend": job["backend"], "why": why}, len(chunk))
         if moved:
