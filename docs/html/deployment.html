@@ -840,8 +840,10 @@ ClickHouse copy of the ledger answers the long ranges and tag breakdowns (<a hre
 <p>Request bodies are capped at 32 MB (<code>MERITORDER_MAX_BODY_MB</code>; Anthropic's own limit), 64 KB for
 sign-in and the OAuth endpoints agents register and get tokens at (<code>/auth/*</code>, <code>/oauth/*</code>: they answer without a key),
 and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on <code>/v1/files</code>, 256 MB on
-<code>/v1/messages/batches</code>). Larger ones get a 413 before the handler reads them (at once when the
-<code>Content-Length</code> says so, or as soon as a body sent without one passes the limit). An ingress in front needs room for those too
+<code>/v1/messages/batches</code>; a batch's input file itself is held to <code>batches.max_file_mb</code>, 200 MB). Larger ones get a 413 before the handler reads them (at once when the
+<code>Content-Length</code> says so, or as soon as a body sent without one passes the limit). The admin API (<code>/v1/admin/*</code>)
+checks who is asking before it reads a body: without a valid key or console session the answer is 401 from the
+headers alone, and the body is never read or parsed. An ingress in front needs room for those too
 (nginx: <code>nginx.ingress.kubernetes.io/proxy-body-size</code>). A backend's answer is capped the same way, at the largest of
 those (512 MB once decompressed, whole or as a stream): past it the gateway drops the connection and treats it as a
 broken one, so a backend at a <code>base_url</code> an admin set can't make a gateway hold more.</p>
@@ -850,9 +852,13 @@ broken one, so a backend at a <code>base_url</code> an admin set can't make a ga
 streams open, some of them minutes long. A gateway told to stop (SIGTERM) does this:</p>
 <ol>
 <li>Refuses new connections and closes idle ones.</li>
-<li>Lets open requests finish, for <code>MERITORDER_SHUTDOWN_SECONDS</code> (570; <code>meritorder serve --shutdown-seconds</code>).</li>
-<li>Cuts the streams still open then. Each is written to the ledger as broken off: status 499, with what it used so far
-   (the provider bills that much), as when a client disconnects.</li>
+<li>Lets open requests finish, for <code>MERITORDER_SHUTDOWN_SECONDS</code> (570; 60 in <code>compose.yaml</code>;
+   <code>meritorder serve --shutdown-seconds</code>). A Responses WebSocket (Codex) is a connection that stays open between
+   turns, so it's handled by turn: one with nothing running is closed (code 1012), one with a turn running stays open
+   until that turn ends and is closed then. A <code>response.create</code> sent on it meanwhile, or waiting behind the running
+   turn, gets an error event (503, code <code>gateway_stopping</code>): the client reconnects and sends it again.</li>
+<li>Cuts the streams and WebSocket turns still open then. Each is written to the ledger as broken off: status 499, with
+   what it used so far (the provider bills that much), as when a client disconnects.</li>
 <li>Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
    again (<a href="auth-and-spend.html#budgets">06</a>).</li>
 </ol>
@@ -875,7 +881,7 @@ their ledger rows with them:</p>
 <tr>
 <td>Compose</td>
 <td><code>stop_grace_period</code> on the gateway (<code>MERITORDER_STOP_GRACE_PERIOD</code>)</td>
-<td>10m. Docker's own default is 10 seconds</td>
+<td>90s, with <code>MERITORDER_SHUTDOWN_SECONDS</code> 60. Docker's own default is 10 seconds</td>
 </tr>
 <tr>
 <td>Anything else (systemd, ECS, Nomad)</td>
@@ -889,9 +895,23 @@ proxies take a moment to notice. So the chart's <code>preStop</code> hook sleeps
 accepting requests until nothing sends it any. With nothing open a gateway stops at once; the grace period is only how
 long the longest stream may still run. A lower <code>terminationGracePeriodSeconds</code> makes rollouts faster and cuts more
 streams.</p>
-<p>Checked with a real <code>meritorder serve</code> process and a real SIGTERM in the middle of a stream
-(<code>tests/test_shutdown.py</code>): the stream is cut after the shutdown time and its row is in the ledger. Not checked on a
-cluster: the preStop hook and the endpoint timing.</p>
+<p><strong>One gateway (Compose).</strong> A stopping gateway takes no new requests: its listener is closed first. With several
+gateways behind a Service or a load balancer that costs nothing, the others serve. <code>compose.yaml</code> runs one, and
+<code>docker compose up</code> starts the new container only when the old one has gone. So for as long as one stream is open, up
+to the shutdown time, every new request is refused. With the chart's 570 seconds that was up to ten minutes of nothing
+served for one long stream, so <code>compose.yaml</code> sets 60 seconds (and Docker's kill at 90): a restart refuses requests for
+a minute at most, and cuts the streams that had more than a minute to go (each recorded, status 499; the client sends
+the request again). To let longer streams finish and accept the longer gap, set both in <code>.env</code>, the grace period half a
+minute above the shutdown time: <code>MERITORDER_SHUTDOWN_SECONDS=570</code>, <code>MERITORDER_STOP_GRACE_PERIOD=10m</code>. To have neither,
+run two gateways behind a load balancer and stop them one at a time, which is what the chart does.</p>
+<p>The WebSocket turns are held open by the gateway, not the server: uvicorn closes every WebSocket the moment it's told
+to stop, and has no hook for an application, so the gateway reaches the server through the signal handler it
+installed (<code>responses_ws.py</code>). Under another ASGI server, or if uvicorn changes that, WebSocket turns are cut at once
+as before (recorded, status 499) and everything else here still holds.</p>
+<p>Checked with a real <code>meritorder serve</code> process and a real SIGTERM (<code>tests/test_shutdown.py</code>): in the middle of a
+stream, the stream is cut after the shutdown time and its row is in the ledger; with WebSocket turns running, one that
+ends in time is finished and its connection closed, a turn sent meanwhile is turned down, and one still running at the
+end is cut and recorded. Not checked on a cluster: the preStop hook and the endpoint timing.</p>
 <h2 id="ingress-and-tls">Ingress and TLS</h2>
 <p>Merit Order is a plain HTTP service. It runs behind whatever the organization already uses: a cloud
 load balancer, an existing ingress controller, NGINX, Envoy. Nothing requires a proxy in front of
@@ -903,6 +923,10 @@ and traffic totals, not prompts or users, but set <code>MERITORDER_METRICS_TOKEN
 <code>metrics.tokenKey</code>) to require a token. The console is served with a strict Content-Security-Policy
 and refuses to be framed. It loads nothing from elsewhere: its fonts (Geist and Geist Mono) are bundled with it, so it
 works offline.</p>
+<p>FastAPI's interactive API pages (<code>/docs</code> and <code>/redoc</code>) are off. They load their scripts from a CDN, on the same origin
+as the console and outside its Content-Security-Policy, so a script from there could act with the session of an admin
+who opened the page. <code>MERITORDER_API_DOCS=on</code> serves them, for development on a gateway nobody signs in to.
+<code>/openapi.json</code>, the API's description as JSON, is always served.</p>
 <p>Behind a proxy, have it pass the <code>Host</code> header through. The links the gateway writes into its own answers (a batch's
 <code>results_url</code>) use the request's <code>Host</code> and scheme. It never reads <code>X-Forwarded-Host</code>, which any client can send;
 <code>meritorder serve</code> applies <code>X-Forwarded-Proto</code> and <code>X-Forwarded-For</code> only from the proxies uvicorn trusts
@@ -970,7 +994,7 @@ teams:
 </tr>
 <tr>
 <td><code>meritorder prices refresh</code></td>
-<td>Write the live prices, context windows, output limits, and quality scores to <code>prices.json</code> (the worker keeps the stored ones current on its own)</td>
+<td>Write the live prices, context windows, output limits, and quality scores to <code>prices.json</code> (the worker keeps the stored ones current on its own). As the worker does, it keeps a route's price when its list can't be fetched, and holds back a price below a tenth or above ten times the one in the file, saying which</td>
 </tr>
 <tr>
 <td><code>meritorder models discover</code></td>

@@ -413,7 +413,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.</p>
 <tr>
 <td><strong>Models</strong></td>
 <td>Admins</td>
-<td>Routes, live prices (cache prices a route doesn't list shown at the defaults it's billed at) and where each came from, quality scores and their source, how each model's prompt tokens compare with the gateway's estimate, eval results (Evals tab)</td>
+<td>Routes, live prices (cache prices a route doesn't list shown at the defaults it's billed at) and where each came from, price changes held back by the sanity check (the price in use, what the list says, when it would apply), quality scores and their source, how each model's prompt tokens compare with the gateway's estimate, eval results (Evals tab)</td>
 </tr>
 <tr>
 <td><strong>Teams</strong></td>
@@ -635,15 +635,23 @@ domains, with exceptions pinned on the People page.</p>
   <strong>spend spikes</strong> (a person suddenly at 5× normal usually means an agent stuck in a loop), GPU
   state changes, every admin GPU action, provider outages and recoveries, changed live prices
   or quality scores, a day's bill that differs from the ledger, a bill that can't be fetched, a model that becomes the
-  cheapest at a level, and a level recommendation from the outcome report.</li>
+  cheapest at a level, and a level recommendation from the outcome report.
+  In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
+  about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
+  about what every team uses: a backend failing or recovering, changed or held prices, quality scores and GPU tier
+  changes. Alerts about the organization (its budget and digest, providers' bills, admins' GPU actions) and about
+  other teams aren't shown to a lead.
+  A spend spike goes to the team most of that hour's spend was on.</li>
 <li><strong>Metrics:</strong> Prometheus <code>/metrics</code> and OpenTelemetry traces, with a ready-made Grafana dashboard
   (below).</li>
 </ul>
 <h2 id="exporting-the-ledger">Exporting the ledger</h2>
 <p><code>meritorder export</code> downloads one row per request (metadata only) for a date range. Team leads get
 their team's rows; admins get everyone's. Finance sees aggregates only, so it uses <code>summary.csv</code>.</p>
-<p>In every CSV the gateway writes (<code>requests.csv</code>, <code>summary.csv</code>, <code>bills.csv</code>), a text cell that starts with <code>=</code>, <code>+</code>,
-<code>-</code>, <code>@</code>, a tab or a carriage return gets a leading <code>'</code>, so a spreadsheet doesn't run it as a formula. Session ids
+<p>In every CSV the gateway writes (<code>requests.csv</code>, <code>summary.csv</code>, <code>bills.csv</code>) and in <code>meritorder export --format csv</code>,
+a text cell that starts with <code>=</code>, <code>+</code>,
+<code>-</code>, <code>@</code>, a tab or a carriage return gets a leading <code>'</code>, so a spreadsheet doesn't run it as a formula. JSON lines and
+Parquet keep the values as they are. Session ids
 from headers keep to letters, digits and <code>._:/@+-</code> (others become <code>_</code>) before they reach the ledger.</p>
 <pre><code class="language-bash">meritorder export --out ledger.jsonl                                   # this month so far, JSON lines
 meritorder export --format csv --start 2026-10-01 --end 2026-11-01 --out october.csv
@@ -1140,7 +1148,7 @@ reservation's fee or purchase is an adjustment); and other users of the same acc
 <tr>
 <td><code>meritorder_ledger_rows_dropped_total</code></td>
 <td>counter</td>
-<td>reason: full, refused, shutdown (ledger rows lost: requests in no report)</td>
+<td>reason: full, refused, failed, shutdown (ledger rows lost: requests in no report)</td>
 </tr>
 <tr>
 <td><code>meritorder_tokens_total</code></td>
@@ -1367,6 +1375,13 @@ Merit Order.</p>
 <li>The worker keeps an hourly summary table (<code>usage_hourly</code>, by user, team, model, and backend)
   current. Report ranges longer than 7 days read it; shorter ranges and tag breakdowns read the
   ledger.</li>
+<li>Every hour with ledger rows gets into that table. Each cycle the worker recomputes from 3 hours before its last cycle
+  started (kept in the <code>rollup</code> setting): the last 3 hours when it runs every minute, and everything it missed after it
+  was down. A row written more than an hour after its own time (a gateway that couldn't reach Postgres keeps its rows
+  and writes them when it can, however late) has its hour noted in <code>ledger_late_hours</code> by the same statement that
+  writes it, and the next cycle recomputes the hours noted. Recomputing an hour replaces its sums, so nothing is counted
+  twice. The first cycle after an upgrade from a version without the setting starts from the newest hour in the table.
+  Hours missed before that upgrade stay missing until <code>meritorder worker --backfill</code> rebuilds the table once.</li>
 <li>Postgres comfortably handles the millions of requests per month a $100k+/month organization
   generates. For far more, ClickHouse can hold a copy of the ledger that the big reports read (below).</li>
 <li>We don't build a general-purpose BI tool. Ad-hoc analysis goes through the exports, or with ClickHouse set up, straight
@@ -1387,10 +1402,15 @@ the ledger to ClickHouse, and the reports that scan the most rows read the copy.
     # ttl_days: 400                            # drop ledger rows in ClickHouse after this many days (default: keep)
     # rollup_ttl_days: 1825                    # the same for the hourly rollup
 </code></pre>
-<p><strong>The copy.</strong> Every <code>copy_seconds</code> (30), the worker compares the last 3 hours (and everything since the copy was last
-complete) on both sides, minute by minute: Postgres's row count against ClickHouse's rows and distinct ids. It sends what's
+<p><strong>The copy.</strong> Every <code>copy_seconds</code> (30), the worker compares everything from 3 hours before the copy was last complete
+(the last 3 hours, when it runs every cycle) on both sides, minute by minute: Postgres's row count against ClickHouse's
+rows and distinct ids. It sends what's
 missing in batches of <code>batch_rows</code> (50,000) per insert, in ClickHouse's binary row format (<code>RowBinary</code>, so every cost
-arrives as the exact number Postgres holds), and a row that lands late is copied on the next pass. An hour that
+arrives as the exact number Postgres holds), and a row that lands late is copied on the next pass. A row written more
+than an hour after its own time may be older than those 3 hours: its hour is noted in Postgres (<code>ledger_late_hours</code>, as
+for the hourly rollup), and the next pass compares that hour too, if ClickHouse covers it. A row is never sent twice:
+Postgres keeps one row per request however often a gateway retries the write, and the copy sends only the rows of a
+minute that ClickHouse doesn't have yet. An hour that
 holds a row twice (an insert that timed out but landed) or whose rollup disagrees with its rows is deleted in ClickHouse
 and copied again whole. An hour where ClickHouse has rows Postgres no longer has is left alone and reported. Each hour is
 copied under a Postgres lock on that hour, so two workers, or a worker and a backfill, never send the same rows. The

@@ -136,7 +136,8 @@ async def refresh_once(cfg: Config, store, state, fetch=refresh_prices) -> dict:
         await alerts.notify(f"Price changes held back ({len(newly_held)}): {shown}. A price that drops below a tenth or rises above ten "
                             "times its last value is usually a mistake in the price list, so routing keeps the previous price. "
                             "If the list still says the same in 24 hours the new price is applied; to apply or refuse it now, "
-                            "set the route's price in the config.", state=state, title="Price changes held back", level="warning", page="models")
+                            "set the route's price in the config.", state=state, title="Price changes held back", level="warning", page="models",
+                            shared=True)
     for tier, pinned, cheapest in moved:
         if await alerts._once(state, f"alert:tier-pin:{tier}:{pinned}:{cheapest}", 7 * 86400):
             await alerts.notify(f"The '{tier}' route stays on {pinned}, though {cheapest} is now the cheapest embedding model that can "

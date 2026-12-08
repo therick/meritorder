@@ -408,6 +408,7 @@ async def test_a_refreshed_price_far_from_the_last_one_is_held_and_reported(cfg)
     assert stored["held"]["or:x/plain"]["listed"] == {"input": 0.01, "output": 2.0} and "or:x/plain" in status["held"]
     alerts_ = [a for a in await state.recent_alerts() if a["title"] == "Price changes held back"]
     assert len(alerts_) == 1 and "or:x/plain: $1/$2 -> $0.01/$2" in alerts_[0]["text"]
+    assert alerts_[0]["shared"] is True  # team leads see it too: their routes' prices are held
     await live_prices.refresh_once(cfg, store, state, fetch)
     assert len([a for a in await state.recent_alerts() if a["title"] == "Price changes held back"]) == 1  # said once
     # The list still says so a day later: it's the price.

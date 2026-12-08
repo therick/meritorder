@@ -622,6 +622,11 @@ next attempt    = min over e of E(e | m failed), from a cold cache, while escala
    on the learned router's rows, trained with it (<code>meritorder router train</code>, the worker, or <em>Train now</em>):</li>
 </ol>
 <p><code>logit P = prior logit + a + (b − 1) × prior logit + ability(model) + team + repository + project + opening prompt</code></p>
+<p>Like the learned router's model, it goes stale: once the feature key changes (its triage buckets and repository
+   hashes are another key's), the level rules change (its calibration is of the prior at the levels the old rules
+   gave), or it's older than <code>routing.learned.max_age_days</code> (30). Then the benchmark prior decides and the reason says
+   so: <code>chance 71% (benchmark; the fitted layer v3 is stale (fitted 41 days ago, more than the 30 allowed), so the
+   benchmark decides)</code>. A layer fitted before this was recorded is checked on its key and age only.</p>
 <p><code>a</code> and <code>b</code> calibrate the prior to what your outcomes count as success (most answers get no failure signal, so it's
    usually above the benchmark's chance). <code>ability</code> is each model's own record on your work: exploration's task starts a
    level down or up (decision 59) are what show a model off its level. The repository is the working directory Claude
@@ -1016,9 +1021,9 @@ after upgrading.</p>
 <tbody>
 <tr>
 <td>A raised floor</td>
-<td>The next request of the conversation sends a higher <code>X-Route-Floor</code> (or <code>X-Route-Hint: smart</code>)</td>
+<td>The next request of the conversation sends a higher <code>X-Route-Floor</code>, or an <code>X-Route-Hint: smart</code> the task didn't start with</td>
 <td>1.0</td>
-<td>The client said the level was too low. Few clients send it</td>
+<td>The client said the level was too low. Few clients send it. A client that sends the hint on every request raised nothing: it only counts when it's new</td>
 </tr>
 <tr>
 <td>Sent again</td>
@@ -1036,7 +1041,7 @@ after upgrading.</p>
 <td>Asked again elsewhere</td>
 <td>The conversation's last answer, then the same person's first request in a new session within 15 minutes shares at least half its hashed words</td>
 <td>0.3</td>
-<td>Inferred, not seen; subagents and side requests are left out (their conversations end by design)</td>
+<td>Inferred, not seen; subagents and side requests are left out (their conversations end by design), and so are sessions the client didn't name (no session header: the gateway makes the id from the first prompt, so every stateless call of a service filling one template would look like someone asking again)</td>
 </tr>
 <tr>
 <td>Corrected</td>
@@ -1201,6 +1206,12 @@ spend this month is the cap's: no sample starts once it's spent (its row says <c
 at its cap), and a sample that started finishes, so a month can go over by what the samples running at that moment cost.
 The worker alerts at 80% and 100% of the cap. Replays and judging are never recorded for training: the learned router
 doesn't learn from its own requests.</p>
+<p><strong>The request's data policy goes with its prompt.</strong> A sampled request that carried <code>X-MeritOrder-Allowed-Providers</code> or
+<code>X-MeritOrder-Zero-Retention</code> (<a href="auth-and-spend.html#data-policy">06</a>) has both sent on with its replay and its
+judging, so the prompt reaches no provider the caller ruled out. When no judge the team can use has a route that
+meets the policy, the sample is <code>skipped</code> before the replay is paid for; when no stronger model has one, the replay
+is refused and the sample <code>skipped</code>. Both say why on the row and count in
+<code>meritorder_judged_labels_total{outcome="skipped"}</code>.</p>
 <p><strong>The replay</strong> is the request as the client sent it, in its own API format, not streamed, with the response cache off, in
 a session of its own. For <code>auto</code> it goes with <code>X-Route-Floor: &lt;task&gt;:&lt;stronger_level&gt;</code>, so the cheapest model at that
 level the team may use takes it; a named stronger model gets it on its cheapest route. No output limit is added.</p>
@@ -1245,23 +1256,48 @@ router → <em>Train now</em> (an admin asks; the worker trains within a minute)
     CMP -- &quot;no&quot; --&gt; KEPT[&quot;New version saved,&lt;br/&gt;not active&quot;]
     ACT -- &quot;next configuration reload&quot; --&gt; G</pre></figure>
 <ol>
-<li>Read the last <code>train_days</code> (30) of rows hashed with the current key, at most the newest <code>train_requests</code> (20,000).</li>
+<li>Read the last <code>train_days</code> (30) of rows hashed with the current key, at most the newest <code>train_requests</code> (20,000),
+   with each user's and each team's share of them limited first (<a href="#one-callers-share-of-a-training-run">one caller's share</a>).</li>
 <li>Need at least 200 requests with an outcome, and at least one signal.</li>
 <li>Fit on the oldest four fifths, six times on different halves, and the rules alone (just the slope and intercept).
    Judged labels from those requests join the six fits at their weight, worked out on those requests only; the rules
    alone don't use them.</li>
 <li>Compare them on the newest fifth, held out: each model's cross-entropy after one shift per task type (so neither wins
-   by guessing how often failures would be noticed in the newest requests), paired request by request. The learned model
+   by guessing how often failures would be noticed in the newest requests), paired request by request. The same shares
+   hold within that fifth. The learned model
    is <strong>used only if it's better by more than twice the standard error</strong>. It also counts how many of those requests it
    would raise or lower at the confidence it needs.</li>
 <li>Fit the six on all of it and save them as a new version in <code>router_models</code>, active if step 4 passed. Gateways load
    the active version on their next configuration reload (within seconds). <code>meritorder router use &lt;version|none&gt;</code> or the
-   console's <em>Use this one</em> goes back to another.</li>
+   console's <em>Use this one</em> goes back to another. Each version is about 2 MB of weights, so after a training the
+   store keeps the one in use and the newest <code>keep_models</code> (20) and deletes the rest.</li>
 </ol>
 <p>The fit is pure Python: AdaGrad for the weights, Newton's method for each task type's slope and intercept, a normal
 prior at zero on every weight. On a laptop it trains 6,000 short synthetic requests in about 4 seconds, and requests
 with long prompts (1,000 hashed words each) at about 20 seconds per thousand, so 20,000 of them take about 7 minutes.
 <code>train_requests</code> bounds that; it's the newest requests, since work and clients drift.</p>
+<h4 id="one-callers-share-of-a-training-run">One caller's share of a training run</h4>
+<p>The labels are things a client does: send a request again, raise the floor, stop an answer. Whoever sends the most
+requests writes the most labels, and the model is one for the whole organization. Without a limit, one user's
+requests, each followed by a raised floor, moved another team's ordinary "fix the bug in X" from level 3 to 5 at full
+confidence, and passed the held-out check because the newest fifth was mostly theirs too. So (decision 101):</p>
+<ul>
+<li>No user's requests are more than <code>max_user_share</code> (5%) of a training run, and no team's more than <code>max_team_share</code>
+  (50%). The same shares hold among the requests that carry a failure label (an outcome signal or a refusal): a caller
+  well within its share of the requests can still be most of the failures.</li>
+<li>The limit applies before the <code>train_requests</code> cut (in the query that reads the rows), so a caller that sends 20,000
+  requests can't push everyone else's out of the window: older rows from other callers take their place.</li>
+<li>It applies again within the newest fifth, the held-out check.</li>
+<li>A caller over a limit keeps that many of its requests, spread evenly over the period, labelled and unlabelled in the
+  proportion it had them: how often its own requests fail isn't changed by the cut.</li>
+<li>With few callers a small share can't be met by anyone (two users can't each be under 5%), so the limit is never under
+  twice an equal share: one or two users (or teams) aren't limited, five users may have 40% each, and the configured
+  share is what binds from 40 users up. A small organization still trains; the limit is worth less there, and one
+  person in a team of five can still move the levels. Shadow mode and the held-out check are what's left.</li>
+<li>The success predictor's fitted layer trains on the same rows within the same shares.</li>
+</ul>
+<p>A training run's metrics say what the limits took out (<code>shares</code>: rows read, rows dropped, the most one user and one
+team kept). Set either share to 1 to turn it off.</p>
 <p>The worker also deletes rows older than <code>keep_days</code> (90), whatever the mode. Each row's words are stored as 2-byte
 bucket numbers, so a row with a long prompt takes about 2 KB. Claude Code's side requests that are capped at level 1 aren't recorded
 (nothing would change for them), nor is eval traffic (a run repeats the same prompts in new sessions).</p>
@@ -1348,6 +1384,8 @@ changes a decision, and that every fallback works. What they can't show:</p>
   for the slope to be learned rather than taken from Epoch's scale;</li>
 <li>whether the rules are right on average, which the model assumes;</li>
 <li>whether "asked again elsewhere" (15 minutes, half the words) means giving up;</li>
+<li>whether 5% a user and 50% a team are the right shares for your traffic: how much of a real training window they
+  take out, and how much one caller within them can still move a level;</li>
 <li>how well judges' verdicts agree with what people did, what samples really cost against the estimate, and whether the
   default stronger side (<code>auto</code> at level 5) is the right one to compare with (the tests mock every model call);</li>
 <li>training time and the size of <code>route_features</code> at real volume, and inference time on production machines (about
@@ -2361,7 +2399,7 @@ or confidence scores). A request asking for an option the model it names can't h
 route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
 models that can (<code>/v1/capabilities</code> lists each OCR model's features under <code>ocr_route.features</code>). Nothing asked for is
 dropped. A provider's own options beyond these go in <code>provider_options</code> (an object, passed as it is: Mistral's request
-fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>ocrHighResolution</code>, <code>queryFields</code>; a chat model's
+fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>barcodes</code>, <code>queryFields</code>; a chat model's
 <code>temperature</code>), and the request is tagged <code>provider_options</code>. They add to the request and can't replace part of it: one
 that names a standard option (<code>document</code>, <code>pages</code>, an annotation format), Document Intelligence's own name for the
 document (<code>base64Source</code>, <code>urlSource</code>), or what the gateway writes for a chat model (<code>model</code>, <code>messages</code>, <code>system</code>,
@@ -2385,11 +2423,28 @@ only from the request, so a document given by URL skips them.</p>
 <p><strong>Prices</strong> are per page (<code>per_page</code>, and <code>per_annotated_page</code> for a request asking for annotations), from LiteLLM's list
 like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, an
 inline PDF's page objects, a TIFF's pages), and the per-request cost limit applies to that. What the file is comes from
-its own bytes, not from what the request calls it: a PDF sent as an <code>image_url</code> is counted as a PDF. A document whose
+its own bytes, not from what the request calls it: a PDF sent as an <code>image_url</code> is counted as a PDF, and sent to each
+provider as one (Mistral refuses a PDF in an <code>image_url</code>, so it goes there as a <code>document_url</code>; Document Intelligence
+gets its bytes; a chat model gets it as a PDF file). A document whose
 pages can't be counted (at a URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request
 names its <code>pages</code>. What's charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
 <code>client_format</code> <code>ocr</code>, and <code>ocr_annotated</code> as a tag. The data-policy headers, budgets, rate limits and the opt-in
 response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
+<p><strong>Document Intelligence's add-ons.</strong> Some of the add-ons <code>features</code> turns on cost extra a page, on top of the model's
+price. Microsoft lists <code>barcodes</code>, <code>languages</code> and <code>keyValuePairs</code> as free; <code>ocrHighResolution</code>, <code>formulas</code>,
+<code>styleFont</code> and <code>queryFields</code> (also turned on by giving <code>queryFields</code> a list of fields) are charged. The gateway ships
+no price for them: the published price depends on the region and the agreement. A route says what each costs a page:</p>
+<pre><code class="language-yaml">models:
+  azure-layout:
+    routes:
+      - backend: azure-docintel
+        model: prebuilt-layout
+        price: {per_page_addons: {ocrHighResolution: 0.006, queryFields: 0.01}}   # your prices, dollars a page
+</code></pre>
+<p>A <code>price</code> that sets only <code>per_page_addons</code> keeps the live list's page price. A request asking for a charged add-on
+goes only to a route that declares its price, and that price is in both the most the request can cost (the
+per-request limit) and what's charged. With no such route the request is refused with a 400 naming the add-on. A name
+the gateway doesn't know to be free is treated as charged.</p>
 <p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
 untrusted content, like a web fetch (<a href="auth-and-spend.html#request-screening">06</a>).</p>
 <h2 id="media-endpoints">Media endpoints</h2>

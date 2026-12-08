@@ -297,8 +297,9 @@ domains, with exceptions pinned on the People page.
   cheapest at a level, and a level recommendation from the outcome report.
   In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
   about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
-  about what every team uses: a backend failing or recovering, changed prices and quality scores. Alerts about the
-  organization (its budget and digest, providers' bills, GPU actions) and about other teams aren't shown to a lead.
+  about what every team uses: a backend failing or recovering, changed or held prices, quality scores and GPU tier
+  changes. Alerts about the organization (its budget and digest, providers' bills, admins' GPU actions) and about
+  other teams aren't shown to a lead.
   A spend spike goes to the team most of that hour's spend was on.
 - **Metrics:** Prometheus `/metrics` and OpenTelemetry traces, with a ready-made Grafana dashboard
   (below).

@@ -1066,7 +1066,7 @@ backend stays pinned. Only the first decision explores or escalates.</p>
 </tr>
 <tr>
 <td>Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know)</td>
-<td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, with no request succeeding there in between: the backend (403) or that model on it (404)</td>
+<td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (<code>routing.breaker_soft_failures</code>), with no request succeeding there in between: the backend (403) or that model on it (404)</td>
 <td>Then as the two rows above</td>
 </tr>
 <tr>
@@ -1077,8 +1077,13 @@ backend stays pinned. Only the first decision explores or escalates.</p>
 </tbody>
 </table></div>
 <p>A 403 or a 404 can be about one request's content rather than the backend, so one of them must not stop everyone's
-traffic: that's the last row. One caller alone never opens it, however often their request fails, and any request
-that works on the backend (for a 404, on that model) starts the count again. The counts are each gateway's own.</p>
+traffic: that's the last row. One caller's few failed requests don't open it, and any request that works on the
+backend (for a 404, on that model) starts the counts again. Ten of them in a row with nothing working in between do
+open it, whoever sent them: where one key or one person makes every request there is never a second caller, and a
+revoked key answered in words the gateway doesn't know would otherwise be tried first forever, with no alert. Set
+<code>routing.breaker_soft_failures</code> to another number, or to 0 so that only several callers open it. A failure whose
+caller isn't known counts, but not as another caller. Whose fault a 403 or 404 is, is read from the provider's own
+words: one with no body at all is the backend's. The counts are each gateway's own.</p>
 <p>When something starts being skipped, an alert goes to the console's "needs attention" list, the log,
 and <code>MERITORDER_ALERT_WEBHOOK_URL</code>. It says why and where its traffic goes meanwhile. That's at most once
 per backend and model every 30 minutes, with a second alert when it works again. The Backends page shows
@@ -1360,6 +1365,10 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>With <code>max_tokens</code> set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit. A request for several choices (<code>n</code>) counts each one</td>
 </tr>
 <tr>
+<td><strong>A request's <code>reasoning</code> or <code>output_config</code> isn't an object</strong></td>
+<td>Refused with a 400 naming the field, on chat completions, messages and responses</td>
+</tr>
+<tr>
 <td><strong>A request asks for <code>service_tier: priority</code></strong> (or another tier billed above the list price)</td>
 <td>Refused with a 400: the gateway has no price for it. <code>auto</code>, <code>default</code>, <code>standard_only</code> and <code>flex</code> pass</td>
 </tr>
@@ -1409,7 +1418,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td><strong>A provider refuses one request's content (another 403), or doesn't know a file or response it names (404)</strong></td>
-<td>Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same (<a href="#when-a-backend-fails-or-a-model-refuses">how long</a>)</td>
+<td>Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same, or ten such requests in a row fail there with none working (<a href="#when-a-backend-fails-or-a-model-refuses">how long</a>)</td>
 </tr>
 <tr>
 <td><strong>A model refuses</strong> (<code>stop_reason: refusal</code>, <code>content_filter</code>)</td>
@@ -1488,7 +1497,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td>The success predictor's fitted layer</td>
-<td>off (<code>shadow</code>: trained and recorded; <code>route</code>: used once it beat the benchmark prior on the newest fifth by more than twice the standard error); needs 200 task starts with an outcome</td>
+<td>off (<code>shadow</code>: trained and recorded; <code>route</code>: used once it beat the benchmark prior on the newest fifth by more than twice the standard error); needs 200 task starts with an outcome; stale, and the benchmark prior decides, once the feature key or the level rules change or it's older than the learned router's <code>max_age_days</code></td>
 <td><code>routing.success.mode</code></td>
 </tr>
 <tr>
@@ -1515,6 +1524,16 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Training the learned router</td>
 <td>when asked (<code>meritorder router train</code>, Reports → Learned router → Train now); on the last 30 days, at most the newest 20,000 requests</td>
 <td><code>routing.learned.retrain_hours</code>, <code>train_days</code>, <code>train_requests</code></td>
+</tr>
+<tr>
+<td>One caller's share of a training run</td>
+<td>5% a user, 50% a team, of the requests and of those with a failure label; never under twice an equal share (one or two callers aren't limited); 1: off</td>
+<td><code>routing.learned.max_user_share</code>, <code>max_team_share</code></td>
+</tr>
+<tr>
+<td>Trained models kept</td>
+<td>the one in use and the newest 20</td>
+<td><code>routing.learned.keep_models</code></td>
 </tr>
 <tr>
 <td>Training needs; a model is used if</td>
@@ -1693,8 +1712,8 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td>Following vLLM's KV events</td>
-<td>off (port 5557)</td>
-<td><code>serve.kv_events</code>, <code>serve.kv_events_port</code></td>
+<td>off (through the gate on SkyPilot; port 5557 elsewhere, and on Kubernetes only with <code>kv_events_private_network</code>)</td>
+<td><code>serve.kv_events</code>, <code>serve.kv_events_port</code>, <code>serve.kv_events_private_network</code></td>
 </tr>
 <tr>
 <td>A session counts as warm on a replica</td>
@@ -1710,6 +1729,11 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Skipping a failing backend or model</td>
 <td>See <a href="#when-a-backend-fails-or-a-model-refuses">When a backend fails</a></td>
 <td>fixed; <code>Retry-After</code> from the provider</td>
+</tr>
+<tr>
+<td>403s or 404s that may be about one request, in a row with no success, before the backend or model is skipped</td>
+<td>10 (0: only when several callers see them)</td>
+<td><code>routing.breaker_soft_failures</code></td>
 </tr>
 <tr>
 <td>Waiting for a stream to start</td>

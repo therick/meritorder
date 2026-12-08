@@ -379,8 +379,8 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 </thead>
 <tbody>
 <tr>
-<td>3,113 tests (2,424 run anywhere; the other 689, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
-<td>The smoke test on Bedrock, Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
+<td>3,309 tests (2,570 run anywhere; the other 739, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
+<td>The smoke test on Bedrock (blocked: the account's applied Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
 </tr>
 <tr>
 <td>Provider HTTP and streaming parsed from real wire bytes; retries, failover, circuit breaker</td>
@@ -449,6 +449,14 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 <tr>
 <td>Mistral, Gemini on Vertex AI (Vertex's OpenAI-compatible endpoint) and Azure OpenAI (a GPT-5 nano deployment): the smoke test, every check passing (19 Nov)</td>
 <td></td>
+</tr>
+<tr>
+<td>The media endpoints, by hand (7 Dec): speech to text (GPT Transcribe, Voxtral), text to speech (Voxtral), images (GPT Image, Nano Banana, FLUX, and in a chat), rerank (OpenRouter), OCR (Mistral, Gemini on Vertex)</td>
+<td>Media on Azure Document Intelligence, Cohere, Voyage and Jina</td>
+</tr>
+<tr>
+<td>Claude Code signing in to the MCP gateway (7 Dec): <code>claude mcp login</code> with Entra SSO, approval in the console, tool calls under the agent's key, <code>claude mcp logout</code> revoking it</td>
+<td>A token refresh; a deployed gateway over HTTPS</td>
 </tr>
 <tr>
 <td>The MCP gateway, by hand: a real Claude Code session (its model calls and its MCP tools both through the gateway) against DeepWiki's public server over Streamable HTTP event streams: tools pinned, calls logged, the session marked untrusted after a tool result (22 Nov)</td>
@@ -2196,11 +2204,14 @@ connection. So the wait is limited:</p>
   gateway commits to the stream. The client gets the response headers and whatever the backend sent so far (the role
   chunk, <code>message_start</code>), and a keepalive. From then on a failure can't go to another backend: the client has the
   start of this reply. It's reported in the stream, as an error in the client's API format, and the ledger records
-  it. <code>null</code> waits for content however long it takes, as before.</li>
-<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15): whenever the backend sends nothing for this long, before the first
-  content or between two events later on, the client gets a keepalive: an SSE comment (<code>: keepalive</code>), which no
-  client reads as an event, or <code>ping</code> on <code>/v1/messages</code> once the message has started, as Anthropic's own API sends.
-  <code>null</code> sends none.</li>
+  it. The backend is counted as failing for it, as for a failure before the commit, and as working only once content
+  starts. <code>null</code> waits for content however long it takes, as before.</li>
+<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15): whenever the client has been sent nothing for this long, before the
+  first content or later on, it gets a keepalive: an SSE comment (<code>: keepalive</code>), which no client reads as an event,
+  or <code>ping</code> on <code>/v1/messages</code> once the message has started, as Anthropic's own API sends. The time is counted from
+  the last bytes the client got, not from the backend's last event: a backend can be sending events that don't reach
+  the client (reasoning, which <code>/v1/responses</code> has no event for here; a tool call the response guard holds until
+  it's whole). <code>null</code> sends none.</li>
 </ul>
 <p>A backend that answers <code>200</code> and then sends nothing at all is still given up on after its
 <code>first_byte_timeout_seconds</code> (120): before the commit by going to the next backend, after it with an error in the
@@ -2587,6 +2598,13 @@ providers and GPUs, and joins the results back.</p>
 </tr>
 </tbody>
 </table></div>
+<p>A batch takes at most 50,000 requests through the OpenAI endpoints and 100,000 through Anthropic's, and an input file
+of at most 200 MB: the two APIs' own limits (<code>batches.max_requests</code>, <code>batches.max_file_mb</code>). A longer batch or a larger
+file gets a 400 that says so, before anything is routed. Planning a batch is work in the gateway process (every request
+is routed and estimated): the file is parsed and each provider's upload written in a thread, and the planning gives
+other requests their turn every few milliseconds, so a large batch slows the gateway a little and never stops it.
+<code>GET /v1/files</code> pages as OpenAI's does: <code>limit</code>, <code>after</code> (the last id of the page before), <code>order</code> (<code>desc</code> by default,
+or <code>asc</code>), <code>purpose</code>, and <code>has_more</code> in the answer.</p>
 <p>Both SDKs work unchanged (the tests drive them). Batch objects carry an extra <code>meritorder</code> field: the estimated cost,
 what's still reserved, what the results cost and saved (the batch discount, and what GPUs took off the batch price), and
 how many requests went to each provider or GPU; the create call's response also has <code>x-meritorder-estimated-cost-usd</code>.
@@ -2954,6 +2972,8 @@ Anthropic objects are made from that. A batch whose jobs all end with nothing le
 <h4 id="request-flow-configuration">Configuration</h4>
 <pre><code class="language-yaml">batches:
   retention_days: 7               # then results at the providers, in buckets and held for GPUs are deleted, and unused uploads
+  # max_requests: 50000           # the most requests in one batch; default: 50,000 (OpenAI endpoints), 100,000 (Anthropic's)
+  max_file_mb: 200                # the largest input file a batch is made from (OpenAI's limit)
   key_env: MERITORDER_BATCH_KEY   # seals uploads and GPU work while they're held (or key_file)
   previous_key_env: MERITORDER_BATCH_KEY_PREVIOUS   # after a rotation, read for key_grace_days (or previous_key_file)
   key_grace_days: 9               # default: retention_days + 2
@@ -3490,6 +3510,11 @@ next attempt    = min over e of E(e | m failed), from a cold cache, while escala
    on the learned router's rows, trained with it (<code>meritorder router train</code>, the worker, or <em>Train now</em>):</li>
 </ol>
 <p><code>logit P = prior logit + a + (b − 1) × prior logit + ability(model) + team + repository + project + opening prompt</code></p>
+<p>Like the learned router's model, it goes stale: once the feature key changes (its triage buckets and repository
+   hashes are another key's), the level rules change (its calibration is of the prior at the levels the old rules
+   gave), or it's older than <code>routing.learned.max_age_days</code> (30). Then the benchmark prior decides and the reason says
+   so: <code>chance 71% (benchmark; the fitted layer v3 is stale (fitted 41 days ago, more than the 30 allowed), so the
+   benchmark decides)</code>. A layer fitted before this was recorded is checked on its key and age only.</p>
 <p><code>a</code> and <code>b</code> calibrate the prior to what your outcomes count as success (most answers get no failure signal, so it's
    usually above the benchmark's chance). <code>ability</code> is each model's own record on your work: exploration's task starts a
    level down or up (decision 59) are what show a model off its level. The repository is the working directory Claude
@@ -3884,9 +3909,9 @@ after upgrading.</p>
 <tbody>
 <tr>
 <td>A raised floor</td>
-<td>The next request of the conversation sends a higher <code>X-Route-Floor</code> (or <code>X-Route-Hint: smart</code>)</td>
+<td>The next request of the conversation sends a higher <code>X-Route-Floor</code>, or an <code>X-Route-Hint: smart</code> the task didn't start with</td>
 <td>1.0</td>
-<td>The client said the level was too low. Few clients send it</td>
+<td>The client said the level was too low. Few clients send it. A client that sends the hint on every request raised nothing: it only counts when it's new</td>
 </tr>
 <tr>
 <td>Sent again</td>
@@ -3904,7 +3929,7 @@ after upgrading.</p>
 <td>Asked again elsewhere</td>
 <td>The conversation's last answer, then the same person's first request in a new session within 15 minutes shares at least half its hashed words</td>
 <td>0.3</td>
-<td>Inferred, not seen; subagents and side requests are left out (their conversations end by design)</td>
+<td>Inferred, not seen; subagents and side requests are left out (their conversations end by design), and so are sessions the client didn't name (no session header: the gateway makes the id from the first prompt, so every stateless call of a service filling one template would look like someone asking again)</td>
 </tr>
 <tr>
 <td>Corrected</td>
@@ -4069,6 +4094,12 @@ spend this month is the cap's: no sample starts once it's spent (its row says <c
 at its cap), and a sample that started finishes, so a month can go over by what the samples running at that moment cost.
 The worker alerts at 80% and 100% of the cap. Replays and judging are never recorded for training: the learned router
 doesn't learn from its own requests.</p>
+<p><strong>The request's data policy goes with its prompt.</strong> A sampled request that carried <code>X-MeritOrder-Allowed-Providers</code> or
+<code>X-MeritOrder-Zero-Retention</code> (<a href="#auth-and-spend-data-policy">06</a>) has both sent on with its replay and its
+judging, so the prompt reaches no provider the caller ruled out. When no judge the team can use has a route that
+meets the policy, the sample is <code>skipped</code> before the replay is paid for; when no stronger model has one, the replay
+is refused and the sample <code>skipped</code>. Both say why on the row and count in
+<code>meritorder_judged_labels_total{outcome="skipped"}</code>.</p>
 <p><strong>The replay</strong> is the request as the client sent it, in its own API format, not streamed, with the response cache off, in
 a session of its own. For <code>auto</code> it goes with <code>X-Route-Floor: &lt;task&gt;:&lt;stronger_level&gt;</code>, so the cheapest model at that
 level the team may use takes it; a named stronger model gets it on its cheapest route. No output limit is added.</p>
@@ -4113,23 +4144,48 @@ router → <em>Train now</em> (an admin asks; the worker trains within a minute)
     CMP -- &quot;no&quot; --&gt; KEPT[&quot;New version saved,&lt;br/&gt;not active&quot;]
     ACT -- &quot;next configuration reload&quot; --&gt; G</pre></figure>
 <ol>
-<li>Read the last <code>train_days</code> (30) of rows hashed with the current key, at most the newest <code>train_requests</code> (20,000).</li>
+<li>Read the last <code>train_days</code> (30) of rows hashed with the current key, at most the newest <code>train_requests</code> (20,000),
+   with each user's and each team's share of them limited first (<a href="#routing-one-callers-share-of-a-training-run">one caller's share</a>).</li>
 <li>Need at least 200 requests with an outcome, and at least one signal.</li>
 <li>Fit on the oldest four fifths, six times on different halves, and the rules alone (just the slope and intercept).
    Judged labels from those requests join the six fits at their weight, worked out on those requests only; the rules
    alone don't use them.</li>
 <li>Compare them on the newest fifth, held out: each model's cross-entropy after one shift per task type (so neither wins
-   by guessing how often failures would be noticed in the newest requests), paired request by request. The learned model
+   by guessing how often failures would be noticed in the newest requests), paired request by request. The same shares
+   hold within that fifth. The learned model
    is <strong>used only if it's better by more than twice the standard error</strong>. It also counts how many of those requests it
    would raise or lower at the confidence it needs.</li>
 <li>Fit the six on all of it and save them as a new version in <code>router_models</code>, active if step 4 passed. Gateways load
    the active version on their next configuration reload (within seconds). <code>meritorder router use &lt;version|none&gt;</code> or the
-   console's <em>Use this one</em> goes back to another.</li>
+   console's <em>Use this one</em> goes back to another. Each version is about 2 MB of weights, so after a training the
+   store keeps the one in use and the newest <code>keep_models</code> (20) and deletes the rest.</li>
 </ol>
 <p>The fit is pure Python: AdaGrad for the weights, Newton's method for each task type's slope and intercept, a normal
 prior at zero on every weight. On a laptop it trains 6,000 short synthetic requests in about 4 seconds, and requests
 with long prompts (1,000 hashed words each) at about 20 seconds per thousand, so 20,000 of them take about 7 minutes.
 <code>train_requests</code> bounds that; it's the newest requests, since work and clients drift.</p>
+<h4 id="routing-one-callers-share-of-a-training-run">One caller's share of a training run</h4>
+<p>The labels are things a client does: send a request again, raise the floor, stop an answer. Whoever sends the most
+requests writes the most labels, and the model is one for the whole organization. Without a limit, one user's
+requests, each followed by a raised floor, moved another team's ordinary "fix the bug in X" from level 3 to 5 at full
+confidence, and passed the held-out check because the newest fifth was mostly theirs too. So (decision 101):</p>
+<ul>
+<li>No user's requests are more than <code>max_user_share</code> (5%) of a training run, and no team's more than <code>max_team_share</code>
+  (50%). The same shares hold among the requests that carry a failure label (an outcome signal or a refusal): a caller
+  well within its share of the requests can still be most of the failures.</li>
+<li>The limit applies before the <code>train_requests</code> cut (in the query that reads the rows), so a caller that sends 20,000
+  requests can't push everyone else's out of the window: older rows from other callers take their place.</li>
+<li>It applies again within the newest fifth, the held-out check.</li>
+<li>A caller over a limit keeps that many of its requests, spread evenly over the period, labelled and unlabelled in the
+  proportion it had them: how often its own requests fail isn't changed by the cut.</li>
+<li>With few callers a small share can't be met by anyone (two users can't each be under 5%), so the limit is never under
+  twice an equal share: one or two users (or teams) aren't limited, five users may have 40% each, and the configured
+  share is what binds from 40 users up. A small organization still trains; the limit is worth less there, and one
+  person in a team of five can still move the levels. Shadow mode and the held-out check are what's left.</li>
+<li>The success predictor's fitted layer trains on the same rows within the same shares.</li>
+</ul>
+<p>A training run's metrics say what the limits took out (<code>shares</code>: rows read, rows dropped, the most one user and one
+team kept). Set either share to 1 to turn it off.</p>
 <p>The worker also deletes rows older than <code>keep_days</code> (90), whatever the mode. Each row's words are stored as 2-byte
 bucket numbers, so a row with a long prompt takes about 2 KB. Claude Code's side requests that are capped at level 1 aren't recorded
 (nothing would change for them), nor is eval traffic (a run repeats the same prompts in new sessions).</p>
@@ -4216,6 +4272,8 @@ changes a decision, and that every fallback works. What they can't show:</p>
   for the slope to be learned rather than taken from Epoch's scale;</li>
 <li>whether the rules are right on average, which the model assumes;</li>
 <li>whether "asked again elsewhere" (15 minutes, half the words) means giving up;</li>
+<li>whether 5% a user and 50% a team are the right shares for your traffic: how much of a real training window they
+  take out, and how much one caller within them can still move a level;</li>
 <li>how well judges' verdicts agree with what people did, what samples really cost against the estimate, and whether the
   default stronger side (<code>auto</code> at level 5) is the right one to compare with (the tests mock every model call);</li>
 <li>training time and the size of <code>route_features</code> at real volume, and inference time on production machines (about
@@ -5229,7 +5287,7 @@ or confidence scores). A request asking for an option the model it names can't h
 route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
 models that can (<code>/v1/capabilities</code> lists each OCR model's features under <code>ocr_route.features</code>). Nothing asked for is
 dropped. A provider's own options beyond these go in <code>provider_options</code> (an object, passed as it is: Mistral's request
-fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>ocrHighResolution</code>, <code>queryFields</code>; a chat model's
+fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>barcodes</code>, <code>queryFields</code>; a chat model's
 <code>temperature</code>), and the request is tagged <code>provider_options</code>. They add to the request and can't replace part of it: one
 that names a standard option (<code>document</code>, <code>pages</code>, an annotation format), Document Intelligence's own name for the
 document (<code>base64Source</code>, <code>urlSource</code>), or what the gateway writes for a chat model (<code>model</code>, <code>messages</code>, <code>system</code>,
@@ -5253,11 +5311,28 @@ only from the request, so a document given by URL skips them.</p>
 <p><strong>Prices</strong> are per page (<code>per_page</code>, and <code>per_annotated_page</code> for a request asking for annotations), from LiteLLM's list
 like other direct-API prices; a chat model's are its token prices. Before a request is sent, its pages are counted where they can be (<code>pages</code>, an image, an
 inline PDF's page objects, a TIFF's pages), and the per-request cost limit applies to that. What the file is comes from
-its own bytes, not from what the request calls it: a PDF sent as an <code>image_url</code> is counted as a PDF. A document whose
+its own bytes, not from what the request calls it: a PDF sent as an <code>image_url</code> is counted as a PDF, and sent to each
+provider as one (Mistral refuses a PDF in an <code>image_url</code>, so it goes there as a <code>document_url</code>; Document Intelligence
+gets its bytes; a chat model gets it as a PDF file). A document whose
 pages can't be counted (at a URL, or an Office file) is taken as the provider's most, 1,000 pages, unless the request
 names its <code>pages</code>. What's charged is what the provider says it read. The ledger records the pages (<code>pages</code>; Reports show them once there are any),
 <code>client_format</code> <code>ocr</code>, and <code>ocr_annotated</code> as a tag. The data-policy headers, budgets, rate limits and the opt-in
 response cache (the same file and options, for a team that turns it on) apply as for chat.</p>
+<p><strong>Document Intelligence's add-ons.</strong> Some of the add-ons <code>features</code> turns on cost extra a page, on top of the model's
+price. Microsoft lists <code>barcodes</code>, <code>languages</code> and <code>keyValuePairs</code> as free; <code>ocrHighResolution</code>, <code>formulas</code>,
+<code>styleFont</code> and <code>queryFields</code> (also turned on by giving <code>queryFields</code> a list of fields) are charged. The gateway ships
+no price for them: the published price depends on the region and the agreement. A route says what each costs a page:</p>
+<pre><code class="language-yaml">models:
+  azure-layout:
+    routes:
+      - backend: azure-docintel
+        model: prebuilt-layout
+        price: {per_page_addons: {ocrHighResolution: 0.006, queryFields: 0.01}}   # your prices, dollars a page
+</code></pre>
+<p>A <code>price</code> that sets only <code>per_page_addons</code> keeps the live list's page price. A request asking for a charged add-on
+goes only to a route that declares its price, and that price is in both the most the request can cost (the
+per-request limit) and what's charged. With no such route the request is refused with a 400 naming the add-on. A name
+the gateway doesn't know to be free is treated as charged.</p>
 <p>Text read from a document is someone else's words, so screening counts a shell command running <code>meritorder ocr</code> as
 untrusted content, like a web fetch (<a href="#auth-and-spend-request-screening">06</a>).</p>
 <h3 id="routing-media-endpoints">Media endpoints</h3>
@@ -6063,7 +6138,7 @@ gone.</p>
 <tbody>
 <tr>
 <td><strong>KV events</strong></td>
-<td><code>serve.kv_events: true</code>, vLLM 0.30 or later, and the controller can reach each replica's events port</td>
+<td><code>serve.kv_events: true</code>, vLLM 0.30 or later, and the controller can reach each replica's events (its gate on SkyPilot, its events port elsewhere)</td>
 <td>Below</td>
 </tr>
 <tr>
@@ -6090,10 +6165,42 @@ which the gateway reads with the session in the same round trip. A note older th
 is ignored (that turn rebuilt the cache). Lost events (a gap in the sequence numbers), a replica that goes
 away, or a reader that stops drop what was known for that replica, and its sessions fall back to the
 estimate. Only blocks on the GPU count, and only the first KV-cache group of hybrid models.</p>
-<p>The events carry token ids, which are the prompts' content, so the events port must be reachable only from
-the controller: a private network, a VPC with internal IPs, or Kubernetes. SkyPilot opens the port it lists
-to anyone who can reach the replica, like the API port. The controller needs the <code>kv-events</code> extra
-(pyzmq, msgpack; in the default image).</p>
+<p>The events carry token ids, which are the prompts' content, with each session's id, and vLLM's ZeroMQ
+socket has no authentication. Who can read them depends on where vLLM runs:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Where</th>
+<th>How the controller gets the events</th>
+<th>Who else can</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SkyPilot</td>
+<td>vLLM publishes on a Unix socket inside its container (<code>ipc:///tmp/meritorder-kv-events.sock</code>). The replica's gate reads it and relays it on <code>GET /meritorder/kv-events</code>, on the gate's own port, to callers with the deployment's key. No events port is opened, and <code>kv_events_port</code> isn't used. Works through an SSH tunnel too</td>
+<td>Nobody without the key</td>
+</tr>
+<tr>
+<td>Kubernetes</td>
+<td>vLLM publishes on <code>kv_events_port</code> of each pod, and the controller connects to the pod</td>
+<td>Anything that can reach the pod, unless a NetworkPolicy limits the port. <code>kv_events</code> is refused when the configuration loads until <code>kv_events_private_network: true</code> says one does (<a href="#gpu-autoscaling-kv-events-on-kubernetes">05</a>)</td>
+</tr>
+<tr>
+<td>A static server</td>
+<td>You start vLLM with <code>--kv-events-config</code>, and the controller connects to <code>kv_events_port</code></td>
+<td>Whatever your network lets reach that port: keep it to the controller (a firewall, a private network)</td>
+</tr>
+</tbody>
+</table></div>
+<p>The gate's relay is one HTTP response that doesn't end: a record per message (vLLM's sequence number, a length,
+the msgpack payload), and an empty record every 15 seconds, so the controller notices a connection that died and
+connects again. Like the rest of the traffic to a replica it's plain HTTP with the key
+(<a href="#gpu-autoscaling-the-key">05</a>). The controller needs the <code>kv-events</code> extra (pyzmq, msgpack;
+in the default image).</p>
+<p>A note is written when a session's held share changes. When Redis can't be written, the session stays marked as
+changed and the next flush, a second later, writes it: an eviction seen during a Redis failure still reaches the
+gateways.</p>
 <p><strong>Estimate from KV-cache metrics.</strong> vLLM evicts the least recently freed blocks first, and a finished
 request's blocks join the back of that queue, its last block first. So everything that was free when the
 session's turn ended is reused before its blocks are, and then its blocks go from the end of the
@@ -6917,7 +7024,7 @@ hour, the cold start used and whether it was measured), and the GPUs page shows 
 <tr>
 <td>warm</td>
 <td>warm</td>
-<td>more replicas wanted: asked for at once. Fewer: once the lower count has held for <code>scale_up_after_minutes</code> and the deployment has been warm for <code>hold_minutes</code>; at once for a pin or a fleet cap. On SkyPilot the replica drains first (<a href="#gpu-autoscaling-scaling-in">Scaling in</a>)</td>
+<td>more replicas wanted: asked for at once. Fewer: once the lower count has held for <code>scale_up_after_minutes</code> and the deployment has been warm for <code>hold_minutes</code>; at once for a pin or a fleet cap. The wait for a lower count starts over whenever the state changes or demand goes to none: a dip from an earlier run doesn't count in the next. On SkyPilot the replica drains first (<a href="#gpu-autoscaling-scaling-in">Scaling in</a>)</td>
 </tr>
 <tr>
 <td>warm</td>
@@ -7153,12 +7260,14 @@ controller's SSH tunnel (<a href="#gpu-autoscaling-reaching-the-replicas">Reachi
       kv_events_port: 5557
 </code></pre>
 <p>With <code>kv_events: true</code> the controller follows each replica's KV-cache events and knows when a session's
-cached blocks are evicted; SkyPilot and Kubernetes deployments get vLLM's <code>--kv-events-config</code>, and SkyPilot opens
-the port. Set it only where that port is on a private network: the events carry token ids, the gate doesn't cover them,
-and SkyPilot opens a port to anyone who can reach the VM (on Lambda, to the whole account). For a static server, start vLLM
+cached blocks are evicted; SkyPilot and Kubernetes deployments get vLLM's <code>--kv-events-config</code>. The events carry
+token ids (the prompts) and vLLM's socket has no authentication. On SkyPilot no port is opened for them: vLLM
+publishes on a Unix socket in its container, and the replica's gate relays the events to the controller with the
+deployment's key (<code>kv_events_port</code> isn't used). On Kubernetes they're refused until
+<code>kv_events_private_network: true</code> (<a href="#gpu-autoscaling-kv-events-on-kubernetes">KV events on Kubernetes</a>). For a static server, start vLLM
 with <code>--kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5557"}'</code>
-(vLLM 0.30 or later tags events with the session) and <code>--enable-prompt-tokens-details</code>. Without events, eviction
-is estimated from each replica's metrics. Details: <a href="#caching-and-sessions-gpu-replicas-which-one-holds-the-cache">04</a>.</p>
+(vLLM 0.30 or later tags events with the session) and <code>--enable-prompt-tokens-details</code>, and let only the controller
+reach that port. Without events, eviction is estimated from each replica's metrics. Details: <a href="#caching-and-sessions-gpu-replicas-which-one-holds-the-cache">04</a>.</p>
 <h3 id="gpu-autoscaling-how-skypilot-runs-a-deployment">How SkyPilot runs a deployment</h3>
 <p><strong>Not run on a real cloud yet.</strong> Everything in this section is what the code does, checked in CI against a stand-in
 SkyPilot package and a stand-in vLLM (<code>tests/test_skypilot.py</code>). What SkyPilot itself does is from its source and docs,
@@ -7296,7 +7405,7 @@ config change, each deployment's new provisioner takes over its old one's launch
 </tr>
 <tr>
 <td><code>resources.ports</code></td>
-<td><code>serve.port</code> (8000), the gate; plus <code>kv_events_port</code> when <code>kv_events</code> is on. Nothing else. Given with each <code>any_of</code> entry, and left out for clouds where SkyPilot can't open ports (Vast, Mithril, Slurm): asking for them there would rule the cloud out, and those replicas are reached over SSH</td>
+<td><code>serve.port</code> (8000), the gate. Nothing else: KV events go through the gate too. Given with each <code>any_of</code> entry, and left out for clouds where SkyPilot can't open ports (Vast, Mithril, Slurm): asking for them there would rule the cloud out, and those replicas are reached over SSH</td>
 </tr>
 <tr>
 <td><code>resources.labels</code></td>
@@ -7332,9 +7441,12 @@ vLLM doesn't get <code>--api-key</code> either: it listens on the loopback addre
 standard-library Python program that is the only thing on the open port. The gate checks the key on each connection's
 first request, on every path (vLLM's own <code>--api-key</code> covers only paths under <code>/v1</code>, leaving <code>/metrics</code>, <code>/tokenize</code>
 and <code>/invocations</code> open), answers 401 without it, and then passes the connection to vLLM byte for byte. A connection
-has 5 seconds to send that first request, and at most 256 may be waiting to show the key at once (<code>MAX_UNVERIFIED</code>);
-past that a new connection is closed straight away, so a scan or a flood of idle connections can't use up the replica's
-sockets. Connections that showed the key aren't counted. Rotating the secret changes every key; replicas started before then refuse the new one, so stop them first.</p>
+has 5 seconds to send that first request, and at most 256 may be waiting to show the key at once (<code>MAX_UNVERIFIED</code>),
+so a scan or a flood of idle connections can't use up the replica's sockets. Past that, the connection that has waited
+longest is closed to make room for the new one: the controller's lease renewal sends its key at once, so idle
+connections can't keep it out and run the lease down. Connections that showed the key aren't counted. With
+<code>kv_events</code>, the gate also relays vLLM's KV events, which vLLM publishes on a Unix socket in the container, to callers
+with the key (<code>GET /meritorder/kv-events</code>). Rotating the secret changes every key; replicas started before then refuse the new one, so stop them first.</p>
 <p>Traffic to the replicas is plain HTTP, as before: the key and the prompts cross the network unencrypted. Keep the
 gateways and the GPUs on a network you trust, or reach them through the SSH tunnel below.</p>
 <h4 id="gpu-autoscaling-the-lease">The lease</h4>
@@ -8077,6 +8189,10 @@ answers <code>/v1/models</code>. While it starts, the console's card and the act
 <td>Replaced with the current spec, unless another install's label is on it: then the start fails</td>
 </tr>
 <tr>
+<td>No record of the deployment, and a resource with its name carries another install's label</td>
+<td>Left alone: not tracked, not billed, and never deleted by a stop here. A start under that name fails as above</td>
+</tr>
+<tr>
 <td>A stop</td>
 <td>The resource is deleted, and the stop waits until it and its pods are gone (their grace period, plus 60 s at most), which is billed too. Pods still there after that: the stop failed, the deployment stays running (and billed), and it's tried again next cycle</td>
 </tr>
@@ -8095,6 +8211,30 @@ resources made before the install label existed are left alone.</p>
 <p><strong>Utilization.</strong> Each pod's address is in its replica entry, so the controller reads vLLM's <code>/metrics</code>
 from each ready pod (it runs in the cluster), as for SkyPilot replicas, not through the Service, which
 would answer for one pod at random. With <code>kv_events</code>, it follows each pod's KV events the same way.</p>
+<h4 id="gpu-autoscaling-kv-events-on-kubernetes">KV events on Kubernetes</h4>
+<p>A pod has no gate. With <code>kv_events: true</code>, vLLM publishes its KV events on <code>kv_events_port</code> (5557) of every pod, on a
+ZeroMQ socket without authentication, and the events carry the token ids of every prompt the pod serves, with the
+session each belongs to. Anything that can reach the pod's address can read them: every pod in the cluster by default,
+and the VPC where pod addresses are routable. The chart's own NetworkPolicies cover Merit Order's pods, not the vLLM
+pods. So the configuration is refused with <code>kv_events: true</code> on Kubernetes until <code>kv_events_private_network: true</code>
+says the port is limited to the controller. Merit Order can't check that; a policy like this one does it, on a cluster
+whose network plugin enforces NetworkPolicies:</p>
+<pre><code class="language-yaml">apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: meritorder-kv-events, namespace: gpus}        # the GPU namespace
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/managed-by: meritorder, app.kubernetes.io/component: gpu}}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: 8000, protocol: TCP}]                       # vLLM's API: as open as before
+    - ports: [{port: 5557, protocol: TCP}]                       # KV events: the controller only
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: meritorder}}
+          podSelector: {matchLabels: {app.kubernetes.io/component: controller}}
+</code></pre>
+<p>Use the port your pods listen on (the InferencePool's target port behind llm-d). A controller outside the cluster needs
+an <code>ipBlock</code> for its address instead, and a route to the pods. Without <code>kv_events</code>, eviction is estimated from each
+pod's metrics, and nothing extra is open.</p>
 <p><strong>Draining</strong> is the gateways' job, as with SkyPilot: no new sessions go to the deployment while warm
 ones finish, and the pods stay until it's drained. Then the resource is deleted.</p>
 <p><strong>The Kubernetes API</strong> is called over plain HTTPS with httpx, no client library. In the cluster the
@@ -8156,7 +8296,9 @@ prices, and why the controller is doing what it's doing. A <em>Cache affinity</e
 are kept on their replica and what warm caches are known from (KV events, an estimate from KV-cache
 metrics, or the cache TTL), and <em>Sessions on its replicas</em> lists the recent ones: replica, last turn,
 context size, and the share of the prefix probably cached now (admins see every session, team leads
-their team's). An activity log records every state change, scale, and admin action with who did it,
+their team's). That list is forgotten entry by entry once a session is 6 hours past its last turn: by the
+controller for the deployments it runs, and by the gateways (every 10 minutes at most) for a GPU server without a
+<code>serve:</code> section. An activity log records every state change, scale, and admin action with who did it,
 what holds up a start (on Kubernetes no GPU node free or an image that won't pull; on SkyPilot a launch that
 failed, or a replica whose gate doesn't answer yet), every SkyPilot replica that failed with its last output and
 driver (<a href="#gpu-autoscaling-when-a-replica-fails">When a replica fails</a>), and every cluster the <a href="#gpu-autoscaling-the-sweep">sweep</a> tore down. On
@@ -8447,7 +8589,10 @@ flow with PKCE: the gateway sends the browser to your identity provider, takes t
 <code>/auth/sso/callback</code>, checks the ID token (signature, issuer, audience, expiry, the nonce it sent, and for Google the
 Workspace domain), and opens a session for the person, created or updated from the same sign-in mappings as
 <code>meritorder login</code>. A disabled person is refused. The answer is tied to the browser that asked (a short-lived
-<code>mo_sso</code> cookie) and each sign-in attempt works once, within ten minutes.</p>
+<code>mo_sso</code> cookie) and each sign-in attempt works once, within ten minutes. When a sign-in fails, the gateway sends the
+browser back to the sign-in page with a short code (<code>/ui/#sso-error=expired</code>), and the console shows its own sentence
+for that code, or a general one for anything it doesn't know. No text from the link or from the identity provider is
+shown, so a crafted link can't put a message of its own on the sign-in page. The full reason is in the gateway's log.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -8775,7 +8920,8 @@ runs it; with no call left, the answer ends as a normal turn (<code>end_turn</co
 </table></div>
 <p>It works on both kinds of backend and every client format (the answer is read before it's translated): Claude Code's
 <code>Bash</code>, Codex's <code>shell</code> and <code>exec_command</code>, pi's tools. In a stream, only a tool call is held, until its arguments are
-complete; text streams as it comes. Held calls are tagged <code>screen_blocked</code> (their kinds) and counted in
+complete; text streams as it comes. Parallel calls that a provider sends on one index, each with its own id, are read
+as the separate calls they are. Held calls are tagged <code>screen_blocked</code> (their kinds) and counted in
 <code>meritorder_tool_calls_blocked_total</code>. Secrets in the model's own text and tool calls are counted too (tag
 <code>screen_response</code>, e.g. <code>secret_github</code>), and not changed. Codex's <code>apply_patch</code> is read for the files it writes (its
 <code>*** Add File:</code>, <code>*** Update File:</code> and <code>*** Move to:</code> lines), as a tool and as a shell command, so a patch to
@@ -8866,7 +9012,10 @@ models), tool calls held back, moderation's categories, the audit's injection ra
 the <code>openai</code> backend) read what a person wrote, not tool results, each time a new prompt arrives
 (<a href="#decisions">decision 82</a>). It reads every message of theirs in the request that the session hasn't had checked
 yet, newest first, up to <code>read_chars</code> (8,000) characters: a first request that arrives with a history has its history
-read, and after that each message is read once.</p>
+read, and after that each message is read once. A prompt is read on whichever request brings it, not only one that
+starts a task: text a person wrote beside a tool result, or before an assistant message the client wrote itself, is
+checked like any other, and a task flagged that way moves to <code>safe_models</code> from that request on. Requests that bring
+nothing new from a person (an agent's tool results) aren't sent.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -9002,6 +9151,12 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
 <li><strong>Every tool call.</strong> Each <code>tools/call</code> is checked, in a batch too. One sent without an <code>id</code> (a JSON-RPC
   notification, which has no answer) is refused with a 400 and never sent on, as is a batch with two requests under
   one <code>id</code>.</li>
+<li><strong>The request the server gets is the one that was checked.</strong> The gateway parses a request, checks it, and sends the
+  server what it parsed, written again; the client's own bytes go nowhere. A request that two JSON readers could read
+  differently is refused with a 400: one with the same key twice in an object (at any depth), or with a key in the
+  message or its <code>params</code> that is <code>jsonrpc</code>, <code>id</code>, <code>method</code>, <code>params</code>, <code>result</code>, <code>error</code>, <code>name</code> or <code>arguments</code> in
+  another case (<code>Method</code>, <code>Name</code>). Some servers match names without case or take the first of two keys, and would run
+  a call the checks never saw. A tool's own arguments may use any names.</li>
 <li><strong>A per-person limit</strong> on tool calls a minute.</li>
 <li><strong>Sessions.</strong> A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.</li>
 </ul>
@@ -9615,13 +9770,16 @@ restores any of them, which saves it again as the newest version.</p>
     recomputed for the last three hours only, so after a worker outage it can be short, and the counter would be
     corrected down to it. The check doesn't read the month's GPU time any more (two more scans it never used).</li>
 <li><strong>A ledger row that can't be written is kept and written again.</strong> A request's cost goes into the counters, then its
-  row into the ledger. If that write fails (Postgres restarting, a failover), the gateway keeps the row in memory and
+  row into the ledger: every row, a chat request's, an embedding's, a media request's, a cache hit's. If that write
+  fails (Postgres restarting, a failover) or takes more than 10 seconds, the gateway keeps the row in memory and
   tries again after 1 second, then 2, up to every 30, until it's written; a gateway that's shut down tries for 10 more
   seconds. A row is written once however often it's tried (the ledger's key is the request's time and id). While rows
   wait, the counters are ahead of the ledger by real requests, so the gateway says so in Redis and the worker corrects
   no counter downwards meanwhile. At most 10,000 rows wait; beyond that, and for a row Postgres refuses for what's
-  in it, the row is dropped and logged with its cost. <code>meritorder_ledger_rows_retried_total</code> and
-  <code>meritorder_ledger_rows_dropped_total{reason}</code> (full, refused, shutdown) count them: alert on the second. A gateway
+  in it, the row is dropped and logged with its cost. A row whose write keeps failing for another reason while other
+  rows are written goes behind them, so it holds nothing up, and is dropped after 10 such failures; while nothing can
+  be written, no row is counted against. <code>meritorder_ledger_rows_retried_total</code> and
+  <code>meritorder_ledger_rows_dropped_total{reason}</code> (full, refused, failed, shutdown) count them: alert on the second. A gateway
   that's killed with rows waiting loses them; the worker then brings the counters down to the ledger.</li>
 <li><strong>A batch</strong> is checked once, against its estimated cost at batch prices, and refused if that doesn't fit what's left of
   any budget it counts against. The estimate is reserved in the same counters (so live requests see it) until the worker
@@ -9809,8 +9967,15 @@ send email, so treat them as a backstop for anything that doesn't go through the
 <p><strong>A price list's mistake isn't followed.</strong> OpenRouter lists <code>-1</code> for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
-admin API's price status records it (<code>prices.held</code>). If the list still says the same 24 hours later the new price is taken
-as real and applied. To settle it sooner either way, set the route's <code>price:</code>.</p>
+admin API's price status records it (<code>prices.held</code>), and the console's Models page lists it: the price in use, what the
+list says, and when that would apply. Every price a route has is compared, not only input and output: cache reads and
+writes, a page, an image, a second, a character or a search, image and audio tokens, OCR add-ons, each long-prompt
+tier and the batch prices. A unit price that disappears from the list counts as a drop to nothing. If the list still
+says so 24 hours after it first did, the new price is taken as real and applied
+(<a href="#decisions">decision 99</a>). Small moves in what the list says don't start the 24 hours again; another jump out
+of bounds does. A refresh that can't fetch the list leaves the hold as it was. To settle it sooner either way, set the
+route's <code>price:</code>. <code>meritorder prices refresh</code> follows the same rules against the prices already in <code>prices.json</code>, and
+keeps a route's price there when its list can't be fetched.</p>
 <p><strong>An unknown price is never served as free.</strong> A route with no price (none in the live list yet, no <code>price:</code> override)
 on an API backend can't be used: <code>auto</code> passes it by, and a request that names its model, an embedding request and a
 batch request get a 503 that says so ("no price known for this route yet; set <code>price:</code> or wait for the price list"),
@@ -10577,8 +10742,10 @@ ClickHouse copy of the ledger answers the long ranges and tag breakdowns (<a hre
 <p>Request bodies are capped at 32 MB (<code>MERITORDER_MAX_BODY_MB</code>; Anthropic's own limit), 64 KB for
 sign-in and the OAuth endpoints agents register and get tokens at (<code>/auth/*</code>, <code>/oauth/*</code>: they answer without a key),
 and 1 MB for SCIM; batch uploads get the providers' own limits (512 MB on <code>/v1/files</code>, 256 MB on
-<code>/v1/messages/batches</code>). Larger ones get a 413 before the handler reads them (at once when the
-<code>Content-Length</code> says so, or as soon as a body sent without one passes the limit). An ingress in front needs room for those too
+<code>/v1/messages/batches</code>; a batch's input file itself is held to <code>batches.max_file_mb</code>, 200 MB). Larger ones get a 413 before the handler reads them (at once when the
+<code>Content-Length</code> says so, or as soon as a body sent without one passes the limit). The admin API (<code>/v1/admin/*</code>)
+checks who is asking before it reads a body: without a valid key or console session the answer is 401 from the
+headers alone, and the body is never read or parsed. An ingress in front needs room for those too
 (nginx: <code>nginx.ingress.kubernetes.io/proxy-body-size</code>). A backend's answer is capped the same way, at the largest of
 those (512 MB once decompressed, whole or as a stream): past it the gateway drops the connection and treats it as a
 broken one, so a backend at a <code>base_url</code> an admin set can't make a gateway hold more.</p>
@@ -10587,9 +10754,13 @@ broken one, so a backend at a <code>base_url</code> an admin set can't make a ga
 streams open, some of them minutes long. A gateway told to stop (SIGTERM) does this:</p>
 <ol>
 <li>Refuses new connections and closes idle ones.</li>
-<li>Lets open requests finish, for <code>MERITORDER_SHUTDOWN_SECONDS</code> (570; <code>meritorder serve --shutdown-seconds</code>).</li>
-<li>Cuts the streams still open then. Each is written to the ledger as broken off: status 499, with what it used so far
-   (the provider bills that much), as when a client disconnects.</li>
+<li>Lets open requests finish, for <code>MERITORDER_SHUTDOWN_SECONDS</code> (570; 60 in <code>compose.yaml</code>;
+   <code>meritorder serve --shutdown-seconds</code>). A Responses WebSocket (Codex) is a connection that stays open between
+   turns, so it's handled by turn: one with nothing running is closed (code 1012), one with a turn running stays open
+   until that turn ends and is closed then. A <code>response.create</code> sent on it meanwhile, or waiting behind the running
+   turn, gets an error event (503, code <code>gateway_stopping</code>): the client reconnects and sends it again.</li>
+<li>Cuts the streams and WebSocket turns still open then. Each is written to the ledger as broken off: status 499, with
+   what it used so far (the provider bills that much), as when a client disconnects.</li>
 <li>Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
    again (<a href="#auth-and-spend-budgets">06</a>).</li>
 </ol>
@@ -10612,7 +10783,7 @@ their ledger rows with them:</p>
 <tr>
 <td>Compose</td>
 <td><code>stop_grace_period</code> on the gateway (<code>MERITORDER_STOP_GRACE_PERIOD</code>)</td>
-<td>10m. Docker's own default is 10 seconds</td>
+<td>90s, with <code>MERITORDER_SHUTDOWN_SECONDS</code> 60. Docker's own default is 10 seconds</td>
 </tr>
 <tr>
 <td>Anything else (systemd, ECS, Nomad)</td>
@@ -10626,9 +10797,23 @@ proxies take a moment to notice. So the chart's <code>preStop</code> hook sleeps
 accepting requests until nothing sends it any. With nothing open a gateway stops at once; the grace period is only how
 long the longest stream may still run. A lower <code>terminationGracePeriodSeconds</code> makes rollouts faster and cuts more
 streams.</p>
-<p>Checked with a real <code>meritorder serve</code> process and a real SIGTERM in the middle of a stream
-(<code>tests/test_shutdown.py</code>): the stream is cut after the shutdown time and its row is in the ledger. Not checked on a
-cluster: the preStop hook and the endpoint timing.</p>
+<p><strong>One gateway (Compose).</strong> A stopping gateway takes no new requests: its listener is closed first. With several
+gateways behind a Service or a load balancer that costs nothing, the others serve. <code>compose.yaml</code> runs one, and
+<code>docker compose up</code> starts the new container only when the old one has gone. So for as long as one stream is open, up
+to the shutdown time, every new request is refused. With the chart's 570 seconds that was up to ten minutes of nothing
+served for one long stream, so <code>compose.yaml</code> sets 60 seconds (and Docker's kill at 90): a restart refuses requests for
+a minute at most, and cuts the streams that had more than a minute to go (each recorded, status 499; the client sends
+the request again). To let longer streams finish and accept the longer gap, set both in <code>.env</code>, the grace period half a
+minute above the shutdown time: <code>MERITORDER_SHUTDOWN_SECONDS=570</code>, <code>MERITORDER_STOP_GRACE_PERIOD=10m</code>. To have neither,
+run two gateways behind a load balancer and stop them one at a time, which is what the chart does.</p>
+<p>The WebSocket turns are held open by the gateway, not the server: uvicorn closes every WebSocket the moment it's told
+to stop, and has no hook for an application, so the gateway reaches the server through the signal handler it
+installed (<code>responses_ws.py</code>). Under another ASGI server, or if uvicorn changes that, WebSocket turns are cut at once
+as before (recorded, status 499) and everything else here still holds.</p>
+<p>Checked with a real <code>meritorder serve</code> process and a real SIGTERM (<code>tests/test_shutdown.py</code>): in the middle of a
+stream, the stream is cut after the shutdown time and its row is in the ledger; with WebSocket turns running, one that
+ends in time is finished and its connection closed, a turn sent meanwhile is turned down, and one still running at the
+end is cut and recorded. Not checked on a cluster: the preStop hook and the endpoint timing.</p>
 <h3 id="deployment-ingress-and-tls">Ingress and TLS</h3>
 <p>Merit Order is a plain HTTP service. It runs behind whatever the organization already uses: a cloud
 load balancer, an existing ingress controller, NGINX, Envoy. Nothing requires a proxy in front of
@@ -10640,6 +10825,10 @@ and traffic totals, not prompts or users, but set <code>MERITORDER_METRICS_TOKEN
 <code>metrics.tokenKey</code>) to require a token. The console is served with a strict Content-Security-Policy
 and refuses to be framed. It loads nothing from elsewhere: its fonts (Geist and Geist Mono) are bundled with it, so it
 works offline.</p>
+<p>FastAPI's interactive API pages (<code>/docs</code> and <code>/redoc</code>) are off. They load their scripts from a CDN, on the same origin
+as the console and outside its Content-Security-Policy, so a script from there could act with the session of an admin
+who opened the page. <code>MERITORDER_API_DOCS=on</code> serves them, for development on a gateway nobody signs in to.
+<code>/openapi.json</code>, the API's description as JSON, is always served.</p>
 <p>Behind a proxy, have it pass the <code>Host</code> header through. The links the gateway writes into its own answers (a batch's
 <code>results_url</code>) use the request's <code>Host</code> and scheme. It never reads <code>X-Forwarded-Host</code>, which any client can send;
 <code>meritorder serve</code> applies <code>X-Forwarded-Proto</code> and <code>X-Forwarded-For</code> only from the proxies uvicorn trusts
@@ -10707,7 +10896,7 @@ teams:
 </tr>
 <tr>
 <td><code>meritorder prices refresh</code></td>
-<td>Write the live prices, context windows, output limits, and quality scores to <code>prices.json</code> (the worker keeps the stored ones current on its own)</td>
+<td>Write the live prices, context windows, output limits, and quality scores to <code>prices.json</code> (the worker keeps the stored ones current on its own). As the worker does, it keeps a route's price when its list can't be fetched, and holds back a price below a tenth or above ten times the one in the file, saying which</td>
 </tr>
 <tr>
 <td><code>meritorder models discover</code></td>
@@ -11654,7 +11843,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.</p>
 <tr>
 <td><strong>Models</strong></td>
 <td>Admins</td>
-<td>Routes, live prices (cache prices a route doesn't list shown at the defaults it's billed at) and where each came from, quality scores and their source, how each model's prompt tokens compare with the gateway's estimate, eval results (Evals tab)</td>
+<td>Routes, live prices (cache prices a route doesn't list shown at the defaults it's billed at) and where each came from, price changes held back by the sanity check (the price in use, what the list says, when it would apply), quality scores and their source, how each model's prompt tokens compare with the gateway's estimate, eval results (Evals tab)</td>
 </tr>
 <tr>
 <td><strong>Teams</strong></td>
@@ -11876,15 +12065,23 @@ domains, with exceptions pinned on the People page.</p>
   <strong>spend spikes</strong> (a person suddenly at 5× normal usually means an agent stuck in a loop), GPU
   state changes, every admin GPU action, provider outages and recoveries, changed live prices
   or quality scores, a day's bill that differs from the ledger, a bill that can't be fetched, a model that becomes the
-  cheapest at a level, and a level recommendation from the outcome report.</li>
+  cheapest at a level, and a level recommendation from the outcome report.
+  In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
+  about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
+  about what every team uses: a backend failing or recovering, changed or held prices, quality scores and GPU tier
+  changes. Alerts about the organization (its budget and digest, providers' bills, admins' GPU actions) and about
+  other teams aren't shown to a lead.
+  A spend spike goes to the team most of that hour's spend was on.</li>
 <li><strong>Metrics:</strong> Prometheus <code>/metrics</code> and OpenTelemetry traces, with a ready-made Grafana dashboard
   (below).</li>
 </ul>
 <h3 id="reporting-exporting-the-ledger">Exporting the ledger</h3>
 <p><code>meritorder export</code> downloads one row per request (metadata only) for a date range. Team leads get
 their team's rows; admins get everyone's. Finance sees aggregates only, so it uses <code>summary.csv</code>.</p>
-<p>In every CSV the gateway writes (<code>requests.csv</code>, <code>summary.csv</code>, <code>bills.csv</code>), a text cell that starts with <code>=</code>, <code>+</code>,
-<code>-</code>, <code>@</code>, a tab or a carriage return gets a leading <code>'</code>, so a spreadsheet doesn't run it as a formula. Session ids
+<p>In every CSV the gateway writes (<code>requests.csv</code>, <code>summary.csv</code>, <code>bills.csv</code>) and in <code>meritorder export --format csv</code>,
+a text cell that starts with <code>=</code>, <code>+</code>,
+<code>-</code>, <code>@</code>, a tab or a carriage return gets a leading <code>'</code>, so a spreadsheet doesn't run it as a formula. JSON lines and
+Parquet keep the values as they are. Session ids
 from headers keep to letters, digits and <code>._:/@+-</code> (others become <code>_</code>) before they reach the ledger.</p>
 <pre><code class="language-bash">meritorder export --out ledger.jsonl                                   # this month so far, JSON lines
 meritorder export --format csv --start 2026-10-01 --end 2026-11-01 --out october.csv
@@ -12381,7 +12578,7 @@ reservation's fee or purchase is an adjustment); and other users of the same acc
 <tr>
 <td><code>meritorder_ledger_rows_dropped_total</code></td>
 <td>counter</td>
-<td>reason: full, refused, shutdown (ledger rows lost: requests in no report)</td>
+<td>reason: full, refused, failed, shutdown (ledger rows lost: requests in no report)</td>
 </tr>
 <tr>
 <td><code>meritorder_tokens_total</code></td>
@@ -12608,6 +12805,13 @@ Merit Order.</p>
 <li>The worker keeps an hourly summary table (<code>usage_hourly</code>, by user, team, model, and backend)
   current. Report ranges longer than 7 days read it; shorter ranges and tag breakdowns read the
   ledger.</li>
+<li>Every hour with ledger rows gets into that table. Each cycle the worker recomputes from 3 hours before its last cycle
+  started (kept in the <code>rollup</code> setting): the last 3 hours when it runs every minute, and everything it missed after it
+  was down. A row written more than an hour after its own time (a gateway that couldn't reach Postgres keeps its rows
+  and writes them when it can, however late) has its hour noted in <code>ledger_late_hours</code> by the same statement that
+  writes it, and the next cycle recomputes the hours noted. Recomputing an hour replaces its sums, so nothing is counted
+  twice. The first cycle after an upgrade from a version without the setting starts from the newest hour in the table.
+  Hours missed before that upgrade stay missing until <code>meritorder worker --backfill</code> rebuilds the table once.</li>
 <li>Postgres comfortably handles the millions of requests per month a $100k+/month organization
   generates. For far more, ClickHouse can hold a copy of the ledger that the big reports read (below).</li>
 <li>We don't build a general-purpose BI tool. Ad-hoc analysis goes through the exports, or with ClickHouse set up, straight
@@ -12628,10 +12832,15 @@ the ledger to ClickHouse, and the reports that scan the most rows read the copy.
     # ttl_days: 400                            # drop ledger rows in ClickHouse after this many days (default: keep)
     # rollup_ttl_days: 1825                    # the same for the hourly rollup
 </code></pre>
-<p><strong>The copy.</strong> Every <code>copy_seconds</code> (30), the worker compares the last 3 hours (and everything since the copy was last
-complete) on both sides, minute by minute: Postgres's row count against ClickHouse's rows and distinct ids. It sends what's
+<p><strong>The copy.</strong> Every <code>copy_seconds</code> (30), the worker compares everything from 3 hours before the copy was last complete
+(the last 3 hours, when it runs every cycle) on both sides, minute by minute: Postgres's row count against ClickHouse's
+rows and distinct ids. It sends what's
 missing in batches of <code>batch_rows</code> (50,000) per insert, in ClickHouse's binary row format (<code>RowBinary</code>, so every cost
-arrives as the exact number Postgres holds), and a row that lands late is copied on the next pass. An hour that
+arrives as the exact number Postgres holds), and a row that lands late is copied on the next pass. A row written more
+than an hour after its own time may be older than those 3 hours: its hour is noted in Postgres (<code>ledger_late_hours</code>, as
+for the hourly rollup), and the next pass compares that hour too, if ClickHouse covers it. A row is never sent twice:
+Postgres keeps one row per request however often a gateway retries the write, and the copy sends only the rows of a
+minute that ClickHouse doesn't have yet. An hour that
 holds a row twice (an insert that timed out but landed) or whose rollup disagrees with its rows is deleted in ClickHouse
 and copied again whole. An hour where ClickHouse has rows Postgres no longer has is left alone and reported. Each hour is
 copied under a Postgres lock on that hour, so two workers, or a worker and a backfill, never send the same rows. The
@@ -13338,7 +13547,7 @@ that key's role may see.</p></section><section id="decisions"><header class="sec
 <tr>
 <td>39</td>
 <td>The gateway picks the GPU replica; eviction from vLLM's KV events, else estimated from its metrics</td>
-<td>Accepted; replicas are plain SkyPilot clusters since 56</td>
+<td>Accepted; replicas are plain SkyPilot clusters since 56; events go through the gate since 98</td>
 </tr>
 <tr>
 <td>40</td>
@@ -13966,6 +14175,8 @@ replica.</p>
 steer, or measured hit rates (<code>meritorder_gpu_cache_turns_total</code>) show the estimate is often wrong.</p>
 <p><strong>Changed by 56:</strong> SkyServe is gone. Each SkyPilot replica is a cluster of its own, and the controller publishes
 its address, so the gateway still picks the replica.</p>
+<p><strong>Changed by 98:</strong> the events port is never opened on SkyPilot (the replica's gate relays the events with the
+deployment's key), and Kubernetes needs <code>kv_events_private_network</code>.</p>
 <h3 id="decisions-40-costs-are-checked-against-providers-own-cost-apis-daily-by-model">40. Costs are checked against providers' own cost APIs, daily, by model</h3>
 <p><strong>Why:</strong> Every cost in the ledger except OpenRouter's is worked out from a price list, and nothing checked it. A
 wrong list price, a token counted differently, a 1-hour cache write priced as a 5-minute one, or a discount nobody
@@ -15586,13 +15797,18 @@ show a need. Redacting a percent-encoded or escaped secret (rare in practice; it
 <h3 id="decisions-82-moderation-openais-free-endpoint-on-each-tasks-first-prompt-beside-the-call-in-shadow-before-routing-to-act">82. Moderation: OpenAI's free endpoint on each task's first prompt; beside the call in shadow, before routing to act</h3>
 <p><strong>Why:</strong> a team serving people outside engineering (support bots, an internal assistant) wants to know when prompts ask
 for harm, and to send those only to models trained to handle them, without a guard model in the request path.</p>
-<p><strong>How:</strong> per team, the prompt that starts a task (what a person wrote, never tool results) goes to OpenAI's moderation
-endpoint (<code>omni-moderation-latest</code>, free with an OpenAI key). In shadow it runs beside the model call, adding nothing,
+<p><strong>How:</strong> per team, each new prompt (what a person wrote, never tool results) goes to OpenAI's moderation
+endpoint (<code>omni-moderation-latest</code>, free with an OpenAI key). Usually that is the request that starts a task, but the
+check is tied to the text, not to the task start: whatever a person wrote that the session hasn't had read is read on
+the request that brings it. (It was tied to the task start at first. A prompt sent beside a tool result, or before
+an assistant message the client wrote, starts no task and so was never read: a way past <code>refuse</code> and <code>route</code> for
+anyone who shaped a request that way.) In shadow it runs beside the model call, adding nothing,
 and the row records the categories. To act on it (route, refuse), routing has to know first, so it waits, at most
 <code>wait_ms</code> (800 ms; the endpoint usually answers in a few hundred), once per task: the result holds for the task's later
 requests. Route keeps a flagged task to <code>safe_models</code>; refuse refuses it. A failed or late check lets the request through,
 tagged: the check never becomes the reason work stops.</p>
-<p><strong>Not chosen:</strong> moderating every request (agent turns are tool results, already the subject of screening), or tool
+<p><strong>Not chosen:</strong> sending every request to moderation (agent turns are tool results, already the subject of screening;
+a request with nothing new from a person sends nothing), or tool
 results (other people's words, where moderation's categories mean little); a local classifier (the owner's choice: no
 model in the request path); refusing on a failed check (an outage at OpenAI would stop every team using it).</p>
 <p><strong>Revisit if:</strong> teams need another provider's moderation (Azure AI Content Safety, Bedrock Guardrails), or want the
@@ -15747,12 +15963,22 @@ event is rebuilt from the fields the gateway read, so the client can't read an e
 did. A 2xx answer that is neither is refused (502), and an event that isn't a JSON-RPC message is dropped. Anything
 with a <code>result</code> or <code>error</code> is an answer. Every <code>tools/call</code> in a request is checked; one without an <code>id</code> is refused,
 since it has no answer to carry a refusal and isn't a call in JSON-RPC, and so is a batch that reuses an <code>id</code>, where
-answers couldn't be matched to requests. Scans read the whole message, object keys included; the size limits (4 MB,
+answers couldn't be matched to requests. The same holds on the way in (a second audit found the gateway checked the
+request it parsed and then sent the client's bytes): the server is sent the parsed request, serialized again. A
+request that two JSON readers could read differently is refused with a JSON-RPC error and sent nowhere: a key twice
+in one object at any depth (Python keeps the last, others the first), or a key in a message or its <code>params</code> that is
+one of the names the checks read (<code>jsonrpc</code>, <code>id</code>, <code>method</code>, <code>params</code>, <code>result</code>, <code>error</code>; <code>name</code>, <code>arguments</code>) in
+another case, which a reader that matches names without case (Go's <code>encoding/json</code>) takes as the same key. So
+<code>"method": "ping", "Method": "tools/call"</code> can't be a ping here and a tool call there. <code>NaN</code> and <code>Infinity</code>, which
+aren't JSON, are refused too. Scans read the whole message, object keys included; the size limits (4 MB,
 32 MB) bound the work. The server's <code>instructions</code> are pinned in the same table as tools, under the name
 <code>(server instructions)</code>, so the Tools page's review and approval work for them unchanged: recorded under <code>shadow</code>,
 left out until approved under <code>enforce</code>. Prompt, resource and resource-template listings get the description checks
 (counted, not shown per item), and <code>prompts/get</code> and <code>resources/read</code> results the key scan.</p>
-<p><strong>Not chosen:</strong> passing unknown content types through (the agent's client decides what a body is, not its label, so the
+<p><strong>Not chosen:</strong> refusing keys that differ only by case everywhere in a request (a tool's arguments are the tool's
+own: <code>{"a": 1, "A": 2}</code> can be real data, and the gateway reads no argument by name); dropping the lookalike key and
+sending the rest (the client meant something by it, and guessing which is how the two readers came to differ);
+passing unknown content types through (the agent's client decides what a body is, not its label, so the
 gateway can't know what it let by); refusing an unparseable event's whole stream (one bad event from a server shouldn't
 end a long call; dropping it is enough); checking an id-less <code>tools/call</code> and sending it on (a refusal has nowhere to
 go, and servers needn't act on it); a separate table and console page for instructions (one more thing to review in a
@@ -15766,11 +15992,18 @@ backend unseen. Nothing reached the client meanwhile, not even the status line. 
 before it writes therefore looked like a dead connection, and load balancers and clients with a 60-second idle timeout
 closed it: the request failed, was paid for, and was often sent again.</p>
 <p><strong>How:</strong> the wait for content is limited to <code>routing.stream_commit_seconds</code> (10) from the backend's <code>200</code>. Past it the
-gateway commits: the response headers and what the backend sent so far go to the client, then a keepalive every
-<code>routing.stream_keepalive_seconds</code> (15) of silence (an SSE comment, or Anthropic's <code>ping</code> once a message has started).
-Before the commit nothing changes: an error, a stream that never starts or one that ends empty goes to the next
-backend. After it, a failure is reported in the stream and recorded, like one after content started, and a refusal
-isn't retried on another model.</p>
+gateway commits: the response headers and what the backend sent so far go to the client, then a keepalive whenever
+the client has been sent nothing for <code>routing.stream_keepalive_seconds</code> (15) (an SSE comment, or Anthropic's <code>ping</code>
+once a message has started). The silence is the client's, counted from the last bytes it got: a backend that streams
+reasoning to a <code>/v1/responses</code> client, or a tool call the response guard is holding, sends events and the client still
+gets nothing. Before the commit nothing changes: an error, a stream that never starts or one that ends empty goes to
+the next backend. After it, a failure is reported in the stream and recorded, like one after content started, and a
+refusal isn't retried on another model.</p>
+<p>The backend's circuit breaker hears of both. A stream committed to before content counts as a success when its content
+starts, not at the commit. An error the provider sends in a stream the client already has, and a stream cut off before
+its end, count against the backend like the same failure before the commit (the same statuses). Before, the commit
+itself was the success and what came after was never counted: a backend that answered <code>200</code> and then failed every
+stream looked healthy.</p>
 <p><strong>The trade-off:</strong> a backend that fails more than 10 seconds into a silent stream is no longer failed over from. Most
 failures before content come at once (an overload or an error chunk in the first events), and a stream already silent
 for 10 seconds is nearly always a model thinking. The other way round the cost was certain: every long-reasoning
@@ -15778,7 +16011,10 @@ request through a proxy with an idle timeout was lost.</p>
 <p><strong>Not chosen:</strong> sending the headers as soon as the backend answers (no failover at all after a <code>200</code>, which is where
 Anthropic's and OpenRouter's overloads arrive); keepalives without committing (the status line and headers go out
 with the first byte, so a later failover would have to be an error anyway); committing only once the backend has
-sent some event (a backend that sends nothing while it reasons is the case that needs it most).</p>
+sent some event (a backend that sends nothing while it reasons is the case that needs it most); passing a chat
+backend's reasoning to <code>/v1/responses</code> clients as reasoning items (it would end the silence, but the items would then
+be part of the response that's stored and chained from, and a turn continued on another provider would be sent
+reasoning that provider never wrote: the keepalive covers the silence without that).</p>
 <p><strong>Revisit if:</strong> providers report overload late in silent streams often enough to matter (the ledger's failed rows with
 no time to first token and a latency over 10 s would show it), or clients need a different keepalive.</p>
 <h3 id="decisions-92-a-403-or-404-that-may-be-about-one-request-opens-no-shared-breaker">92. A 403 or 404 that may be about one request opens no shared breaker</h3>
@@ -15788,15 +16024,25 @@ flags, a file or a previous response they don't know. So one caller could take a
 accident or on purpose.</p>
 <p><strong>How:</strong> a 401 opens the breaker as before, and so does a 403 that speaks of the key, permissions, authorization,
 billing or the subscription, and a 404 that speaks of the model or deployment or names the model sent (and either with
-no message at all). Any other 403 or 404 still sends that request to the next backend, but is only counted: the
-breaker opens after 3 of them from at least 2 different callers within 5 minutes, and any success on the backend (for
-a 404, on that model) starts the count again (<code>backends/base.py</code>).</p>
+no message at all). What it speaks of is read from the provider's own words, before the gateway adds the backend's
+name or fills an empty body with "upstream error" (which once made an empty 403 read as one with a message). Any
+other 403 or 404 still sends that request to the next backend, but is only counted: the breaker opens after 3 of them
+from at least 2 different callers within 5 minutes, and any success on the backend (for a 404, on that model) starts
+the count again (<code>backends/base.py</code>). A failure whose caller isn't known is counted, but isn't a caller of its own.</p>
+<p>Where one key or one person makes every request there is no second caller, so that rule alone never opens the breaker
+and never alerts: a revoked key answered 403 in unfamiliar words would be tried first by every request. So the
+breaker also opens after 10 of them in a row on a backend (a 404: on one model there) with no success in between,
+whoever sent them (<code>routing.breaker_soft_failures</code>; 0 turns this off).</p>
 <p><strong>Not chosen:</strong> never opening on 403 and 404 (a revoked key that answers 403 with unfamiliar wording, or a deployment
-that's gone, would be tried first by every request forever); a list of each provider's content-refusal messages (the
+that's gone, would be tried first by every request forever); counting callers only (the same, on an install with one
+caller); a time window on the ten in a row (a quiet install's ten failures can be hours apart, and nothing working in
+between is what says the backend is broken); a list of each provider's content-refusal messages (the
 wording changes, and an unknown one would open the breaker: the unsafe way to be wrong); sharing the counts between
 gateways through Redis (each gateway's own breaker is how every other failure is counted).</p>
 <p><strong>Revisit if:</strong> a provider's key or model errors turn out not to match the wording (the breaker then opens later than
-it should, after several callers fail), or one caller with two keys is seen opening breakers on purpose.</p>
+it should, after several callers fail), or one caller is seen opening breakers on purpose: with two keys, or with
+ten refused requests in a row on a backend nobody else is using at that moment (it is skipped for a minute, and the
+first request that works there closes it).</p>
 <h3 id="decisions-93-an-embedding-tier-stays-on-the-model-it-first-resolved-to">93. An embedding tier stays on the model it first resolved to</h3>
 <p><strong>Why:</strong> the default <code>embed</code> tier was the cheapest priced embedding model, worked out again at every load. A price
 refresh, or a backend that lost its key at a restart, moved it to another model without a word, and that model's
@@ -15833,7 +16079,9 @@ down.</p>
 reads Redis first, and Postgres when Redis has no record, can't be read, or has an older one (a snapshot). With no
 record in either it asks the provisioner what exists and tracks that again, rather than taking "no record" for "nothing
 runs"; when the provisioner can't say, it leaves the deployment alone. No sweep runs on a cycle where Redis had lost a
-record. Gateways still read Redis only: one round trip, and a minute without GPU routing after a restart costs API
+record. While a deployment's provisioner can't say, cycle after cycle, only the sweep of its kind waits (SkyPilot's
+clusters, or the Kubernetes resources); the other still runs. A Kubernetes resource with the deployment's name and
+another install's label isn't "what exists": it's not tracked, billed or deleted. Gateways still read Redis only: one round trip, and a minute without GPU routing after a restart costs API
 prices, nothing else.</p>
 <p><strong>Not chosen:</strong> turning Redis persistence on (the spend counters would come back behind the ledger, which is what
 persistence was turned off for; and a snapshot's deployment record can be older than what runs); gateways reading the
@@ -15862,7 +16110,110 @@ on another team, but until then the lead holds a working key in a stranger's nam
 to someone on the lead's own team is theirs to use); binding every key to the team it was issued for (moving someone
 would end the keys they got from <code>meritorder login</code>, for no gain: those were never anyone else's).</p>
 <p><strong>Revisit if:</strong> leads need service keys that belong to no person (a team-owned key with its own id space would do it,
-rather than free-form user ids).</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+rather than free-form user ids).</p>
+<h3 id="decisions-97-a-provider-add-on-that-costs-extra-needs-a-price-on-the-route">97. A provider add-on that costs extra needs a price on the route</h3>
+<p><strong>Why:</strong> <code>provider_options</code> passes a provider's own options through as they are (decision 88), and some of them are
+billed. Azure Document Intelligence's <code>features</code> turns on add-ons, and four of them (<code>ocrHighResolution</code>, <code>formulas</code>,
+<code>styleFont</code>, <code>queryFields</code>) are charged per page on top of the model's price. The gateway priced the request at
+<code>per_page</code> alone, so the per-request cost limit, the budgets and the ledger were all low by what the add-on cost.</p>
+<p><strong>How:</strong> a route declares what each add-on costs a page (<code>price.per_page_addons: {name: usd}</code>). A request asking for a
+charged add-on goes only to routes that declare it, the price is in the worst-case bound and in what's charged, and
+with no such route the request is refused with a 400 naming the add-on. The three add-ons Microsoft lists as free
+(<code>barcodes</code>, <code>languages</code>, <code>keyValuePairs</code>) pass. Any other name is treated as charged: a new add-on is refused until
+someone says what it costs. A <code>price</code> that sets only <code>per_page_addons</code> keeps the live list's page price, so declaring
+an add-on doesn't freeze the rest.</p>
+<p><strong>Not chosen:</strong> shipping Microsoft's add-on prices (the public page shows them by region and agreement, the price lists
+the gateway reads have none, and a wrong built-in price is worse than a refusal that says what to set); refusing
+<code>features</code> outright (the free add-ons are useful and cost nothing); letting them through and correcting the cost
+afterwards (the provider's reply doesn't say what the add-ons cost, and a limit checked after the money is spent isn't one).</p>
+<p><strong>Revisit if:</strong> LiteLLM's list starts carrying add-on prices (then they come from the list like the page price), or
+another provider's passthrough option turns out to be billed: it should get the same rule, not a second mechanism.</p>
+<h3 id="decisions-98-kv-events-leave-a-skypilot-replica-only-through-its-gate">98. KV events leave a SkyPilot replica only through its gate</h3>
+<p><strong>Why:</strong> with <code>serve.kv_events</code> on, vLLM bound its ZeroMQ events socket on every interface and the SkyPilot task opened
+that port next to the gate's. The socket has no authentication, and each <code>BlockStored</code> event carries the token ids of
+the blocks it stores and the session's id: anyone who could reach the replica could read every team's prompts as they
+were served, past the gate that guards everything else. The docs said to use it only on a private network; SkyPilot
+opens a port to whoever can reach the machine (on Lambda, the whole account), and nothing checked.</p>
+<p><strong>How:</strong> on SkyPilot, vLLM publishes on a Unix socket in its container (<code>ipc://</code>, which vLLM binds; a <code>tcp://127.0.0.1</code>
+endpoint would make it connect out instead). The gate reads that socket itself, with the few lines of ZeroMQ's wire
+protocol a subscriber needs, so it still uses only the standard library, and streams the messages on
+<code>GET /meritorder/kv-events</code> to callers with the deployment's key: the same check as the lease and the API. The
+controller follows that stream; a lost connection is a gap, handled as before (that replica's index is dropped). The
+task opens the gate's port and nothing else, and events now also reach the controller through an SSH tunnel. On
+Kubernetes there's no gate: the events port is open to whatever reaches the pod, so the configuration is refused with
+<code>kv_events</code> until <code>kv_events_private_network: true</code> says a NetworkPolicy limits it to the controller. A static
+server's vLLM is yours to start and to fence.</p>
+<p><strong>Not chosen:</strong> keeping the port and requiring a "private network" flag on SkyPilot too (the gate can carry it, so no
+one has to get a firewall right); pyzmq in the gate (vLLM's image has it, but the gate would then depend on which
+Python runs it); CURVE encryption on vLLM's socket (vLLM has no option for it); a gate sidecar in each Kubernetes pod
+(a second image and a key to hand to the pod, for a port a NetworkPolicy closes); Merit Order writing that
+NetworkPolicy itself (it's only enforced where the network plugin does, and the controller may sit outside the
+cluster: the operator knows, the controller can't check).</p>
+<p><strong>Revisit if:</strong> vLLM's events socket gains authentication, or Kubernetes deployments get a gate of their own.</p>
+<h3 id="decisions-99-a-price-far-from-the-last-one-is-held-for-a-day-counted-from-when-the-list-first-said-so">99. A price far from the last one is held for a day, counted from when the list first said so</h3>
+<p><strong>Why:</strong> a refreshed price below a tenth of the last one, or above ten times it, is more often a list's mistake (a
+unit error, a placeholder) than a price change, and a wrong low price wins every ranking. The hold that catches it
+compared input and output prices only, so a per-page, per-image or cache-read price could fall a thousandfold and be
+applied at once. And its 24 hours started again whenever what the list said changed at all, or when one refresh
+couldn't fetch the list, so a real change on a list that moves a little, or is briefly unreachable, could stay held
+for good.</p>
+<p><strong>How:</strong> every price a route has is compared with its previous one (<code>catalog.suspect</code>): token prices with cache
+reads and writes, image and audio tokens, a media model's units, OCR add-ons, each long-prompt tier against what a
+prompt of that length paid before, and batch prices. A unit price that disappears counts as a drop to nothing; a
+cache or media-token price that disappears falls back to the input or text price, so it doesn't. The hold lasts 24
+hours from when the list first said so. While it lasts, a listed price that moves within the bounds of what the list
+said last is the same change: the hold goes on, and nobody is alerted again. A listed price that jumps out of bounds
+again, against what the list said last, starts the 24 hours again and is reported. A refresh that couldn't fetch the
+route's list says nothing either way: the hold is carried over with its start time. <code>meritorder prices</code> applies the
+same rules against the file it rewrites.</p>
+<p><strong>Not chosen:</strong> never restarting the hold (a list flapping between two wrong values would have whichever it showed at
+hour 24 applied); restarting on any change (the old behaviour: a price that moves by a cent is never applied);
+comparing only the prices a model's kind uses (lists add fields, and a rule that knows each kind is one more place to
+forget a field).</p>
+<p><strong>Revisit if:</strong> a provider really does cut a price tenfold and a day's wait matters (set the route's <code>price:</code> to
+apply it at once), or a list's legitimate changes are often out of bounds.</p>
+<h3 id="decisions-100-late-ledger-rows-say-which-hour-to-recompute-the-rollup-remembers-where-it-stopped">100. Late ledger rows say which hour to recompute; the rollup remembers where it stopped</h3>
+<p><strong>Why:</strong> the hourly rollup recomputed the last 3 hours each cycle and nothing else, and the ClickHouse copy compared
+the last 3 hours and what it hadn't finished. Two things fell outside. A worker that was down for a night came back
+and rolled up 3 hours of it. And a gateway that can't reach Postgres keeps its ledger rows and writes them when it can,
+with their own time: hours late, they landed in hours nobody looked at again. Reports over more than 7 days read the
+rollup, so they stayed short, while budgets and short reports (which read the rows) counted everything.</p>
+<p><strong>How:</strong> two small things, both in Postgres. The rollup saves when its last cycle started (the <code>rollup</code> setting) and
+recomputes from 3 hours before that, a month at a time if that's long. And the statement that writes a ledger row
+also notes the row's hour in <code>ledger_late_hours</code> when the row is more than an hour older than the database's clock,
+once for the rollup and once for the ClickHouse copy. Each of them recomputes (or compares) the hours noted for it and
+then removes the notes it read, unless an hour was noted again meanwhile. A row that's already there (a retried write)
+notes nothing. On time, a write costs what it did and the worker's cycle is the same one statement.</p>
+<p><strong>Not chosen:</strong> a wider window (any fixed number of hours is wrong for a longer outage, and recomputing days every
+minute costs the most when nothing is wrong); noting every write's hour (a second write per request to save a
+comparison the window already makes); having the gateway's retry queue tell the worker through Redis (it's Redis that
+may be down with Postgres, and a note that isn't in the same transaction as the row can be lost on its own);
+recomputing everything nightly (hours of load on a large ledger, and wrong reports until it runs).</p>
+<p><strong>Revisit if:</strong> something other than the gateways writes old rows into the ledger in bulk (an import): it should note
+the hours once per hour, not per row, or run the full rollup after.</p>
+<h3 id="decisions-101-no-caller-is-more-than-a-share-of-a-learned-router-training-run">101. No caller is more than a share of a learned-router training run</h3>
+<p><strong>Why:</strong> the learned router is one model for the organization, and its labels are things a client does: send a request
+again, raise the floor, stop an answer. Whoever sends the most requests writes the most labels. One user's 1,500
+ordinary requests, each followed by a raised floor (20% of the rows), moved another team's same-worded request from
+level 3 to 5 at full confidence, and the model passed its held-out check because the newest fifth was theirs too.
+Training also read only the newest <code>train_requests</code> rows, whoever sent them, so 20,000 cheap requests were the whole
+training set.</p>
+<p><strong>How:</strong> a user's requests are at most <code>routing.learned.max_user_share</code> (5%) of a training run and a team's at most
+<code>max_team_share</code> (50%), of the requests and of those carrying a failure label. The limit is in the query that reads the
+rows, before the <code>train_requests</code> cut, in training itself, and again within the held-out fifth. A caller over it keeps
+that many requests, spread evenly over the period and with its labelled ones in proportion. The limit is never under
+twice an equal share, so one or two callers aren't cut and a small organization still trains. The success predictor's
+fitted layer (decision 62) trains on the same rows within the same shares.</p>
+<p><strong>Not chosen:</strong> weighting each caller's requests down instead of dropping them (the ensemble halves, the held-out
+comparison and the thin-data rule all count requests; a second notion of size in each is more to get wrong than fewer
+rows); a limit on requests alone (at 5% of the requests the same attack still moved the level to 4: every one of its
+requests was a failure, against one in six of everyone else's, so the labels need the limit too); a fixed share
+whatever the number of callers (with three users nobody can be under 5%, and cutting everyone to the smallest user's
+count leaves nothing to train on); a model per team (most teams have too little traffic for one, and what one team
+learns about a kind of work is what the others want).</p>
+<p><strong>Revisit if:</strong> real traffic shows the shares cutting much of an honest training window (a few heavy users are normal),
+or a caller within them still moving levels: then the labels' weights per caller, or training per team where a team
+has the volume, are the next steps. Small organizations get little from this limit; shadow mode is their check.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),
@@ -16778,7 +17129,7 @@ backend stays pinned. Only the first decision explores or escalates.</p>
 </tr>
 <tr>
 <td>Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know)</td>
-<td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, with no request succeeding there in between: the backend (403) or that model on it (404)</td>
+<td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (<code>routing.breaker_soft_failures</code>), with no request succeeding there in between: the backend (403) or that model on it (404)</td>
 <td>Then as the two rows above</td>
 </tr>
 <tr>
@@ -16789,8 +17140,13 @@ backend stays pinned. Only the first decision explores or escalates.</p>
 </tbody>
 </table></div>
 <p>A 403 or a 404 can be about one request's content rather than the backend, so one of them must not stop everyone's
-traffic: that's the last row. One caller alone never opens it, however often their request fails, and any request
-that works on the backend (for a 404, on that model) starts the count again. The counts are each gateway's own.</p>
+traffic: that's the last row. One caller's few failed requests don't open it, and any request that works on the
+backend (for a 404, on that model) starts the counts again. Ten of them in a row with nothing working in between do
+open it, whoever sent them: where one key or one person makes every request there is never a second caller, and a
+revoked key answered in words the gateway doesn't know would otherwise be tried first forever, with no alert. Set
+<code>routing.breaker_soft_failures</code> to another number, or to 0 so that only several callers open it. A failure whose
+caller isn't known counts, but not as another caller. Whose fault a 403 or 404 is, is read from the provider's own
+words: one with no body at all is the backend's. The counts are each gateway's own.</p>
 <p>When something starts being skipped, an alert goes to the console's "needs attention" list, the log,
 and <code>MERITORDER_ALERT_WEBHOOK_URL</code>. It says why and where its traffic goes meanwhile. That's at most once
 per backend and model every 30 minutes, with a second alert when it works again. The Backends page shows
@@ -17072,6 +17428,10 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>With <code>max_tokens</code> set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit. A request for several choices (<code>n</code>) counts each one</td>
 </tr>
 <tr>
+<td><strong>A request's <code>reasoning</code> or <code>output_config</code> isn't an object</strong></td>
+<td>Refused with a 400 naming the field, on chat completions, messages and responses</td>
+</tr>
+<tr>
 <td><strong>A request asks for <code>service_tier: priority</code></strong> (or another tier billed above the list price)</td>
 <td>Refused with a 400: the gateway has no price for it. <code>auto</code>, <code>default</code>, <code>standard_only</code> and <code>flex</code> pass</td>
 </tr>
@@ -17121,7 +17481,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td><strong>A provider refuses one request's content (another 403), or doesn't know a file or response it names (404)</strong></td>
-<td>Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same (<a href="#how-it-decides-when-a-backend-fails-or-a-model-refuses">how long</a>)</td>
+<td>Next backend for that request. Other requests keep going there; it's skipped only once several callers get the same, or ten such requests in a row fail there with none working (<a href="#how-it-decides-when-a-backend-fails-or-a-model-refuses">how long</a>)</td>
 </tr>
 <tr>
 <td><strong>A model refuses</strong> (<code>stop_reason: refusal</code>, <code>content_filter</code>)</td>
@@ -17200,7 +17560,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td>The success predictor's fitted layer</td>
-<td>off (<code>shadow</code>: trained and recorded; <code>route</code>: used once it beat the benchmark prior on the newest fifth by more than twice the standard error); needs 200 task starts with an outcome</td>
+<td>off (<code>shadow</code>: trained and recorded; <code>route</code>: used once it beat the benchmark prior on the newest fifth by more than twice the standard error); needs 200 task starts with an outcome; stale, and the benchmark prior decides, once the feature key or the level rules change or it's older than the learned router's <code>max_age_days</code></td>
 <td><code>routing.success.mode</code></td>
 </tr>
 <tr>
@@ -17227,6 +17587,16 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Training the learned router</td>
 <td>when asked (<code>meritorder router train</code>, Reports → Learned router → Train now); on the last 30 days, at most the newest 20,000 requests</td>
 <td><code>routing.learned.retrain_hours</code>, <code>train_days</code>, <code>train_requests</code></td>
+</tr>
+<tr>
+<td>One caller's share of a training run</td>
+<td>5% a user, 50% a team, of the requests and of those with a failure label; never under twice an equal share (one or two callers aren't limited); 1: off</td>
+<td><code>routing.learned.max_user_share</code>, <code>max_team_share</code></td>
+</tr>
+<tr>
+<td>Trained models kept</td>
+<td>the one in use and the newest 20</td>
+<td><code>routing.learned.keep_models</code></td>
 </tr>
 <tr>
 <td>Training needs; a model is used if</td>
@@ -17405,8 +17775,8 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td>Following vLLM's KV events</td>
-<td>off (port 5557)</td>
-<td><code>serve.kv_events</code>, <code>serve.kv_events_port</code></td>
+<td>off (through the gate on SkyPilot; port 5557 elsewhere, and on Kubernetes only with <code>kv_events_private_network</code>)</td>
+<td><code>serve.kv_events</code>, <code>serve.kv_events_port</code>, <code>serve.kv_events_private_network</code></td>
 </tr>
 <tr>
 <td>A session counts as warm on a replica</td>
@@ -17422,6 +17792,11 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Skipping a failing backend or model</td>
 <td>See <a href="#how-it-decides-when-a-backend-fails-or-a-model-refuses">When a backend fails</a></td>
 <td>fixed; <code>Retry-After</code> from the provider</td>
+</tr>
+<tr>
+<td>403s or 404s that may be about one request, in a row with no success, before the backend or model is skipped</td>
+<td>10 (0: only when several callers see them)</td>
+<td><code>routing.breaker_soft_failures</code></td>
 </tr>
 <tr>
 <td>Waiting for a stream to start</td>
@@ -18752,7 +19127,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h3 id="feature-sheet-honest-limits">Honest limits</h3>
-<p>Merit Order is 0.0.1. About 3,100 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,300 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real
