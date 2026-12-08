@@ -3159,7 +3159,7 @@ honoring `require_parameters`.
 **Why:** decisions 104 and 107 send a hosted tool only to a route that prices it, and code interpreter had no price:
 OpenAI bills it by the container, not the call, and by the container's memory. So it was left out on every route.
 Decision 107 turned down one price at the 1 GB rate because the reply doesn't say a container's size; the request does
-(`container.memory_limit` in the tool), except for a container named by its id.
+(`container.memory_limit` in the tool), and for a container named by its id, the provider does.
 
 **How:** OpenAI's pricing page (https://developers.openai.com/api/docs/pricing, read December 8, 2026) lists
 "Containers | Hosted Shell and Code Interpreter | 1 GB $0.03, 4 GB $0.12, 16 GB $0.48, 64 GB $1.92 per 20-minute
@@ -3170,8 +3170,13 @@ expires after 20 minutes unused. The shipped `openai` routes carry `code_interpr
 A tool's size names its price; a size with no price isn't sent, as for any unpriced hosted tool. The reply's
 `code_interpreter_call` items are counted by `container_id` (decision 104 already did), and each container is charged
 one whole session at the size the request asked for, the dearest when it has more than one interpreter. A container
-named by id is charged as 64 GB. The per-request limit counts one container per interpreter in the request (OpenAI
-reuses the container an earlier call in the reply used) and the rest of the 50 calls at the dearest per-call price. A
+named by id is looked up: OpenAI's container object (`GET /v1/containers/{id}`, API reference read December 8, 2026)
+gives its `memory_limit` and `expires_after`. The gateway asks with the route's own key, at most 3 seconds, beside the
+model call, and keeps the size in the process until the container expires. When the lookup fails, the container is
+charged at the dearest size the route prices and the row is tagged `usage: estimated`. Such a request is sent only
+where 64 GB is priced. The per-request limit doesn't wait for the lookup: it counts one container per interpreter in
+the request (OpenAI reuses the container an earlier call in the reply used), a named one as 64 GB, and the rest of the
+50 calls at the dearest per-call price. A
 route speaking Chat Completions goes without it, as it does web search. The console shows the container prices on
 their own line.
 
@@ -3179,8 +3184,11 @@ their own line.
 one reply can add to a container that expires after 20 idle minutes, so the estimate errs high, never low); charging
 only the first reply that used a container (a later turn can keep it alive for another session, and the gateway would
 have to remember containers across turns); taking a container named by id as 1 GB (it could be any size, and
-under-counting is the failure decision 104 is there to stop); refusing a request with such a container (decision 104's
-reasoning: leave out what can't be priced, don't fail the turn; here it can be priced, high).
+under-counting is the failure decision 104 is there to stop), or always as 64 GB (up to 64 times the bill, when the
+provider will say); looking the size up before the request is sent (a round trip on the way to every such turn, for a
+number only the ledger needs; the limit already has a worst case); keeping sizes in Redis (a container lives 20
+idle minutes, and another process asks once for itself); refusing a request with such a container (decision 104's
+reasoning: leave out what can't be priced, don't fail the turn; here it can be priced).
 
 **Revisit if:** OpenAI's reply or usage starts saying a container's size or session time (charge that); the page
 settles whether the 20-minute session or the minute is the unit (charge by the minute if the reply says how long);

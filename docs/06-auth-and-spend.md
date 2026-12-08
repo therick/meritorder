@@ -1317,10 +1317,17 @@ a call at what one image costs at the size and quality you allow.
 long, so each container a reply used is charged one whole 20-minute session. A container lives until it has been idle
 for 20 minutes, so that covers the time each reply adds to it; a container that later turns use again is charged again
 on each of them, which can count more than OpenAI bills, not less. The size comes from the request:
-`container.memory_limit`, or 1 GB when left out. A container named by its id was made earlier, and the request doesn't
-say its size, so it's charged as 64 GB, the largest (and isn't sent where 64 GB has no price). For the per-request
-limit, each code interpreter in the request counts as one container (OpenAI reuses the container a reply's earlier call
-used), and the rest of the 50 calls at the dearest per-call price ([decision 9x](09-decisions.md)).
+`container.memory_limit`, or 1 GB when left out. A container named by its id (`"container": "cntr_..."`) was made
+earlier, and the request doesn't say its size: the gateway asks the provider (`GET /v1/containers/{id}`, with the
+route's own key and base URL, at most 3 seconds), beside the model call, so the request doesn't wait for it, and
+charges the `memory_limit` it gives. The answer is kept in the gateway process until the container expires (20
+minutes after its `last_active_at`, or its own `expires_after`), so a session that uses one container asks once. If
+the provider can't be asked, doesn't have the container or doesn't give a size, the container is charged at the
+dearest size the route prices and the row is tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)); a
+failed lookup isn't kept, so the next request asks again. Such a request goes only to a route that prices 64 GB, the
+largest size. The per-request limit doesn't wait for the lookup: it counts each code interpreter in the request as one
+container (OpenAI reuses the container a reply's earlier call used), at its size, or 64 GB for one named by id, and
+the rest of the 50 calls at the dearest per-call price ([decision 9x](09-decisions.md)).
 
 **A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,

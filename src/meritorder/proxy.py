@@ -7,6 +7,7 @@ auth -> budget -> session -> route -> shape/translate -> backend (with fallback)
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -40,8 +41,9 @@ from .config import _allowed as allowed_by
 from .formats.shapes import bad_shape
 from .response_cache import cache_key, cacheable, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, json_kind, request_echo, responses_to_chat
+from .containers import LOOKUP_SECONDS, ContainerSizes, named_containers
 from .formats.responses_tools import (CONTAINER_TOOL, TOOLS_KEY, calls_cap, charged_hosted, container_price, dropped_tools, fit_upstream,
-                                     hosted_worst_case, without_internal)
+                                     hosted_worst_case, unsized_containers, without_internal)
 from .formats.thinking import fit_thinking
 from .formats.responses_upstream import PROVIDER_CHAIN
 from .formats.sse import SSEEvent, event
@@ -417,6 +419,7 @@ class Ctx:
     task_spent: dict | None = None
     work: Any = None  # work.Pending: a task start's embedding and label still to come (settled in update_session)
     moderation: Any = None  # shadow moderation's check, under way beside the model call (its result goes on the row)
+    containers: Any = None  # the sizes of containers the request names by id, being found out beside the model call
 
     @property
     def sent_estimate(self) -> Estimate:
@@ -468,6 +471,7 @@ class Gateway:
         self.router = router
         self.authn = authn
         self.metrics = Metrics()
+        self.containers = ContainerSizes()  # code-interpreter containers' sizes, as the provider said (containers.py)
         self.config_version: int | None = None
         self.file_cfg = cfg  # the YAML-file config, used until a version is saved in the database
         self._tasks: set[asyncio.Task] = set()
@@ -1507,6 +1511,7 @@ class Gateway:
             # A GPU gets the replica chosen for the session (else its endpoint picks) and the session's id, which vLLM
             # puts on its KV events.
             target = {"base_url": cand.replica.url if cand.replica else None, "session_tag": kv_id} if cand.self_hosted else {}
+            self.look_up_containers(ctx, upstream_body)
             sent_at = ctx.sent_at = time.monotonic()
             try:
                 resp = await cand.backend.send(upstream_body, stream, headers, **target)
@@ -1960,14 +1965,15 @@ class Gateway:
                 return max(room, 0), "cost limit"
         return n, source
 
-    def request_price(self, body: dict, cand: Candidate, price: Price | None = None) -> Price:
+    def request_price(self, body: dict, cand: Candidate, price: Price | None = None, sizes: dict | None = None) -> Price:
         """What this request pays on this candidate's route: the route's price (``price``: its batch price, for a batch
         request), times what the request's price-raising options multiply it by (price_factor). A reply counts its
         code-interpreter containers under ``code_interpreter`` whatever their size: here that name takes the price of
-        the size the request asked for (container_price)."""
+        the size the request asked for (container_price), or for a container it names by id, the size the provider
+        gave (``sizes``, from container_sizes) or else the dearest."""
         price = (price or cand.route.cost_price()).times(price_factor(body, cand) or 1.0)
         registry = body.get(TOOLS_KEY)
-        if registry and price.hosted_tool_per_1k and (box := container_price(registry, price.hosted_tool_per_1k)) is not None:
+        if registry and price.hosted_tool_per_1k and (box := container_price(registry, price.hosted_tool_per_1k, sizes)) is not None:
             price = price.model_copy(update={"hosted_tool_per_1k": {**price.hosted_tool_per_1k, CONTAINER_TOOL: box}})
         return price
 
@@ -2183,6 +2189,7 @@ class Gateway:
                 out["store"] = False  # couldn't be kept: the client mustn't count on chaining from it
         if ctx.sample is not None:
             ctx.sample.answer = reply_text(data, backend_fmt)  # in memory, for the judge (judged.py)
+        await self.settle_containers(ctx)
         costs = self.costs(ctx, usage, 200)
         self.spawn(self.persist(ctx, usage, costs, 200, None, None, estimated=estimated))
         # Kept only as the model finished it, and as it wrote it: not a reply cut off (max_tokens, a content filter), nor
@@ -2414,8 +2421,12 @@ class Gateway:
                             sample.answer = reply_text(whole, backend_fmt)
                     self.guarded(guard, ctx)
                     usage, estimated = self.broken_off_usage(ctx, tracker, status)
-                    costs = self.costs(ctx, usage, status)
-                    self.spawn(self.persist(ctx, usage, costs, status, error, ttft, estimated=estimated))
+                    if ctx.containers is not None and not ctx.containers.done():
+                        # Not awaited here (this may be a cancellation): the row waits for the containers' sizes on its own.
+                        self.spawn(self.settled_persist(ctx, usage, status, error, ttft, estimated))
+                    else:
+                        costs = self.costs(ctx, usage, status)
+                        self.spawn(self.persist(ctx, usage, costs, status, error, ttft, estimated=estimated))
 
         headers = {**self.response_headers(ctx, None), "cache-control": "no-cache", "x-accel-buffering": "no"}
         return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)
@@ -2458,11 +2469,41 @@ class Gateway:
         """What this model costs per token through an API (used for counterfactuals)."""
         return api_price(self.cfg, model)
 
+    def look_up_containers(self, ctx: Ctx, upstream_body: dict) -> None:
+        """Start finding out the size of each container the request's code interpreters name by id (containers.py),
+        beside the model call: the reply's containers are charged by it. The per-request limit doesn't wait for it: it
+        has already counted such a container at the dearest size (hosted_worst_case)."""
+        backend = ctx.cand.backend
+        if backend.format != "openai" or backend.cfg.api != "responses" or not hasattr(backend, "retrieve_container"):
+            return
+        ids = named_containers(upstream_body.get(TOOLS_KEY))
+        if ids:
+            ctx.containers = asyncio.ensure_future(self.containers.sizes(backend, ids))
+
+    async def settle_containers(self, ctx: Ctx) -> None:
+        """Wait for the container sizes being found out (each lookup stops itself after LOOKUP_SECONDS)."""
+        if ctx.containers is not None and not ctx.containers.done():
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(ctx.containers), LOOKUP_SECONDS + 1)
+
+    async def settled_persist(self, ctx: Ctx, usage: Usage, status: int, error: str | None, ttft: int | None,
+                              estimated: bool) -> None:
+        await self.settle_containers(ctx)
+        await self.persist(ctx, usage, self.costs(ctx, usage, status), status, error, ttft, estimated=estimated)
+
+    def container_sizes(self, ctx: Ctx) -> dict:
+        """The sizes found for the containers the request names by id: {id: "4g" or None}. Empty while still looking."""
+        task = ctx.containers
+        if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+            return {}
+        return task.result()
+
     def costs(self, ctx: Ctx, usage: Usage, status: int) -> Costs:
         if usage.total_tokens == 0:
             return Costs(0, 0, 0, 0, 0, 0, 0)
         backend = ctx.cand.backend
-        served_price = self.api_price(ctx.cand.model) if backend.kind == "self_hosted" else self.request_price(ctx.body, ctx.cand)
+        served_price = (self.api_price(ctx.cand.model) if backend.kind == "self_hosted"
+                        else self.request_price(ctx.body, ctx.cand, sizes=self.container_sizes(ctx)))
         self_cost = None
         if backend.kind == "self_hosted":
             self_cost = chargeback(getattr(backend, "live_cost_per_hour", None) or backend.cfg.gpu_cost_per_hour, backend.cfg.capacity_tokens_per_second, usage)
@@ -2533,7 +2574,9 @@ class Gateway:
                 ctx.tags.update(moderation.tag(None, late=True))
         method = ctx.compression.method
         tags = {**ctx.tags, "compression": method} if method else ctx.tags
-        if estimated:
+        # A container named by id whose size couldn't be found out was charged as the dearest size: an estimate too.
+        if estimated or (usage.hosted_calls.get(CONTAINER_TOOL) and unsized_containers(
+                ctx.body.get(TOOLS_KEY), cand.route.cost_price().hosted_tool_per_1k, self.container_sizes(ctx))):
             tags = {**tags, "usage": "estimated"}
         row = {
             "id": ctx.request_id,

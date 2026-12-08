@@ -413,7 +413,8 @@ def hosted_kind(tool_type: str) -> str:
 # OpenAI bills a code interpreter by the container, per 20-minute session, at a price set by its memory (``memory_limit``:
 # 1g, the default, 4g, 16g or 64g), not by the call. Its price in ``price.hosted_tool_per_1k`` is per 1,000 containers:
 # ``code_interpreter`` for 1 GB, ``code_interpreter_4g`` and so on for the others. A container the request names by id
-# (made earlier, its size not in the request) is priced as the largest.
+# (made earlier, its size not in the request) is sent only where the largest is priced, counts as the largest for the
+# per-request limit, and is charged at the size the provider gives for it (containers.py).
 CONTAINER_TOOL = "code_interpreter"
 LARGEST_CONTAINER = "64g"
 
@@ -421,7 +422,7 @@ LARGEST_CONTAINER = "64g"
 def container_kind(container) -> str:
     """The price name of a code interpreter's container: ``code_interpreter`` for OpenAI's default 1 GB, or
     ``code_interpreter_<memory_limit>``; an existing container named by id, whose size the request doesn't say, as the
-    largest."""
+    largest (what it's charged comes from the provider: container_price)."""
     if isinstance(container, dict):
         size = container.get("memory_limit") or "1g"
     else:
@@ -444,13 +445,36 @@ def charged_hosted(registry: dict | None, priced: dict | None) -> dict[str, floa
     return {k: float((priced or {})[k]) for k in kinds if k not in FREE_HOSTED and k in (priced or {})}
 
 
-def container_price(registry: dict | None, priced: dict | None) -> float | None:
+def container_price(registry: dict | None, priced: dict | None, sizes: dict | None = None) -> float | None:
     """What one of this request's code-interpreter containers costs on a route with these prices, per 1,000: the reply
-    counts its containers under ``code_interpreter`` whatever their size, and the request says the size. With more than
-    one code interpreter, the dearest of those sent. None: the request sends none there."""
-    sent = [float((priced or {})[k]) for spec in (registry or {}).get("hosted") or []
-            if hosted_kind(spec.get("type") or "") == CONTAINER_TOOL and (k := spec_kind(spec)) in (priced or {})]
+    counts its containers under ``code_interpreter`` whatever their size, and the request says the size. A container
+    named by id takes the size the provider gave for it (``sizes``: {id: "4g"}, from containers.ContainerSizes), and
+    where that isn't known, the dearest size the route prices. With more than one code interpreter, the dearest of
+    those sent. None: the request sends none there."""
+    priced = priced or {}
+    dearest = max((float(v) for k, v in priced.items() if k.startswith(CONTAINER_TOOL)), default=None)
+    sent = []
+    for spec in (registry or {}).get("hosted") or []:
+        if hosted_kind(spec.get("type") or "") != CONTAINER_TOOL or spec_kind(spec) not in priced:
+            continue
+        box = spec.get("container")
+        if isinstance(box, str):
+            size = (sizes or {}).get(box)
+            kind = container_kind({"memory_limit": size}) if size else None
+            sent.append(float(priced[kind]) if kind in priced else dearest)
+        else:
+            sent.append(float(priced[spec_kind(spec)]))
     return max(sent, default=None)
+
+
+def unsized_containers(registry: dict | None, priced: dict | None, sizes: dict | None) -> bool:
+    """Whether a container this request names by id, and sends, is charged at a size the gateway couldn't find out."""
+    for spec in (registry or {}).get("hosted") or []:
+        box = spec.get("container")
+        if (hosted_kind(spec.get("type") or "") == CONTAINER_TOOL and isinstance(box, str) and spec_kind(spec) in (priced or {})
+                and (not (size := (sizes or {}).get(box)) or container_kind({"memory_limit": size}) not in (priced or {}))):
+            return True
+    return False
 
 
 def hosted_worst_case(registry: dict | None, priced: dict | None, cap: int) -> float:

@@ -8,6 +8,7 @@ import email.utils
 import json
 import os
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -454,6 +455,16 @@ class OpenAIBackend(HTTPBackend):
             raise BackendError(resp.status_code, f"{self.name}: deleting response {response_id}: {resp.text[:300]}",
                                retryable=resp.status_code in RETRYABLE_STATUS)
         return True
+
+    async def retrieve_container(self, container_id: str) -> dict:
+        """OpenAI's container object (``GET /containers/{id}``): its ``memory_limit`` prices a code interpreter that
+        names it (containers.py). Raises on any failure."""
+        url = f"{self.cfg.base_url.rstrip('/')}/containers/{quote(container_id, safe='')}"
+        hdrs = await self.auth.apply("GET", url, dict(self.cfg.extra_headers), b"")
+        resp = await self.client.get(url, headers=hdrs, timeout=10.0)
+        if resp.status_code >= 400:
+            raise BackendError(resp.status_code, f"{self.name}: container {container_id}: {resp.text[:200]}")
+        return resp.json()
 
     async def embed(self, body: dict) -> UpstreamResponse:
         return await self._post(f"{self.cfg.base_url.rstrip('/')}/embeddings", body, {}, False)

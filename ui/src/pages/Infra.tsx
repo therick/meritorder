@@ -71,7 +71,7 @@ export function priceExtras(p: Price): [string, string][] {
   }
   if (containers.length) {
     out.push([`+ code interpreter, $ per 1,000 containers: ${list(containers)}`,
-      "Billed by the container's memory per 20-minute session, not per call: each container a reply used is charged one session, at the size the request asked for (1 GB when it doesn't say; an existing container named by id as 64 GB). A size with no price here isn't sent to this route."]);
+      "Billed by the container's memory per 20-minute session, not per call: each container a reply used is charged one session, at the size the request asked for (1 GB when it doesn't say; for an existing container named by id, the size the provider gives, or the dearest when it can't be found out). A size with no price here isn't sent to this route."]);
   }
   const options = Object.entries(p.option_multipliers ?? {}).flatMap(([option, values]) =>
     Object.entries(values).map(([value, factor]) => `${option}=${value} ×${Number(factor.toFixed(4))}`));

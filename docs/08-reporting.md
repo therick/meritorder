@@ -108,6 +108,10 @@ added on top. The row is tagged `usage: estimated`, and costs, savings, the spen
 estimate like any other row (Breakdown → Tag → `usage` shows how much spend is estimated). Estimates never calibrate
 the token estimator, which learns only from successful replies.
 
+A row is also tagged `usage: estimated` when its reply used an OpenAI code-interpreter container the request named by
+id and the gateway couldn't find out the container's size: it's charged at the dearest size the route prices
+([06](06-auth-and-spend.md)).
+
 ## GPU time in spend
 
 A self-hosted GPU bills for every hour its replicas run, busy or not. The ledger can't hold that: it has one row per
