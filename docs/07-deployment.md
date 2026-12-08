@@ -272,15 +272,17 @@ What the controller may do, in each namespace in `namespaces`:
 
 | Resources | Verbs | Why | When |
 |---|---|---|---|
-| `inferenceservices.serving.kserve.io` | get, create, update, patch, delete | One InferenceService per deployment: start, scale, stop, and replace one a restarted controller finds | `apis` has `kserve` |
-| `deployments.apps` | get, create, update, patch, delete for `llm-d`; list for `kserve` | llm-d: the model server Deployment. KServe: list its predictor Deployment, for pods it can't create (quota) | Always |
+| `inferenceservices.serving.kserve.io` | get, list, create, update, patch, delete | One InferenceService per deployment: start, scale, stop, and replace one a restarted controller finds. The sweep lists this install's, to delete leftovers | `apis` has `kserve` |
+| `deployments.apps` | get, list, create, update, patch, delete for `llm-d`; list for `kserve` | llm-d: the model server Deployment. KServe: list its predictor Deployment, for pods it can't create (quota). The sweep lists this install's | Always |
 | `inferencepools.inference.networking.k8s.io` (and `.x-k8s.io`) | get | The labels and port the pool expects its pods to have | `apis` has `llm-d` |
 | `pods` | list | Where each replica runs, why one won't start, and its address for vLLM's metrics | Always |
 | `nodes` (cluster-wide, a ClusterRole) | get | Each replica's node type, zone and spot label, for its price | `readNodes: true` |
 
 These are exactly the calls the controller makes: no watches, no `events`, no `services`. The kind check
 (`scripts/kind/check.py`, below) ran every lifecycle step and failure with this Role, for both APIs and for each alone,
-and no call was refused.
+and no call was refused. It now also fails when the controller's log shows any refused call: on 8 December it found
+the sweep's list of InferenceServices refused every cycle (the Role had no `list` there), now granted. With `llm-d`
+alone the Role grants nothing on KServe, and the sweep skips that list quietly.
 
 The controller must reach the API server and the pods' port (8000, or the InferencePool's target
 port) for metrics; allow that if NetworkPolicies restrict the namespace. Outside the cluster, for
@@ -290,12 +292,14 @@ token, a client certificate, or an exec plugin.
 **Trying it without GPUs.** `scripts/kind/setup.sh` makes a kind cluster whose node advertises eight fake
 `nvidia.com/gpu`, installs cert-manager, KServe (Standard mode) and the InferencePool CRD, a Service standing in for
 llm-d's Gateway, Postgres and Redis, and Merit Order from this chart with the values in `scripts/kind/values.yaml`
-(the controller with `kubernetes.enabled`, both APIs, `readNodes`). The model servers are `scripts/fake_vllm.py` in a
+(the controller with `kubernetes.enabled`, both APIs, `readNodes`, and the chart's NetworkPolicies on). The model servers are `scripts/fake_vllm.py` in a
 tiny image: it takes `vllm serve`'s command line and serves `/health`, `/v1/models`, chat and completions, and
 `/metrics` with vLLM's metric names. `scripts/kind/check.py` then drives every step through the admin API and prints
 what Kubernetes and Merit Order showed; `scripts/kind/setup.sh down` removes it all. It writes its own kubeconfig and
-leaves `~/.kube/config` alone. What it verified, and what still needs real GPUs:
-[05](05-gpu-autoscaling.md#checked-on-kind).
+leaves `~/.kube/config` alone. Its `netpol` step checks that the worker reaches the gateway and a pod in another
+namespace doesn't. CI's `kind` job runs the same setup and `check.py --only gpu-kserve gpu-llmd gpu-no-secret
+gpu-bad-image netpol` on every pull request; the crash loop, the missing node and the quota run only locally. What it
+verified, and what still needs real GPUs: [05](05-gpu-autoscaling.md#checked-on-kind).
 
 ## SkyPilot GPUs
 
@@ -1020,7 +1024,7 @@ These are the rules the repo follows:
 | **Lockfile** | `uv.lock` with hashes. `exclude-newer` in `pyproject.toml` is a fixed cutoff date, set a few days back and bumped deliberately, so a new release isn't used until it has been out that long: the window in which most malicious releases are caught and pulled. |
 | **Updates** | Renovate waits 7 days before proposing a new version; `pip-audit` and `npm audit` in CI. The UI's npm dependencies are pinned exactly and install scripts are disabled. CI's own tools are pinned too: `pip-audit` to a version (`uvx pip-audit==2.10.1`), and the kubeconform image to its digest. |
 | **Our releases** | `.github/workflows/release.yml` runs on a pushed `v*` tag. It builds three images for linux/amd64 and linux/arm64 with Docker Buildx and pushes them to `ghcr.io/therick/meritorder`, tagged with the version without the `v`: `<version>` (the gateway, worker and migrate image), `<version>-gpu` (adds SkyPilot 0.14.2) and `<version>-compressor` (adds llmlingua and torch, no SkyPilot). Each also moves its own `latest`: `latest`, `latest-gpu` and `latest-compressor` (the variants' `flavor` sets `onlatest=true`, so the suffix applies to `latest` too and a variant never overwrites the main image's). Each push carries an SBOM and build provenance (`provenance: mode=max`) as attestations, and each image digest is signed with cosign, keyless, through GitHub's OIDC token (Sigstore). Every action is pinned to a commit hash. The workflow then verifies what it published, as below, and fails if a signature, an SBOM or the provenance is missing. The workflow doesn't publish the Helm chart or a PyPI package: install the chart from `charts/meritorder` in the repo. |
-| **Images** | Slim base image (`python:3.14-slim`; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfile and `compose.yaml` are named by tag; Renovate's `docker:pinDigests` (in `renovate.json`) proposes pinning each to its digest and keeps the digests current. SkyPilot in the `-gpu` image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed. |
+| **Images** | Slim base image (`python:3.14-slim`; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfiles (and their `# syntax` frontend and the `uv` binary they copy), the images in `compose.yaml`, CI's service containers and `scripts/kind/setup.sh` are pinned by digest, the tag kept beside it (`python:3.14-slim@sha256:...`); GitHub Actions are pinned by commit SHA with the version in a comment. Renovate (`renovate.json`: `docker:pinDigests`, `helpers:pinGitHubActionDigests`, and a regex manager for `setup.sh`) proposes each update as a new digest or SHA. The chart's own images are Merit Order's, named by the chart's appVersion; it ships no third-party image. SkyPilot in the `-gpu` image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed. |
 | **Models** | The compressor and embedder load their published models at a fixed Hugging Face commit, with `trust_remote_code` off (the embedder reads safetensors only), and hold none of the provider keys ([Containers](#containers)). |
 | **Reporting issues** | `SECURITY.md`: report privately through GitHub's private vulnerability reporting. |
 

@@ -30,7 +30,13 @@ failed: list[str] = []
 
 
 def kubectl(*args: str, check: bool = True) -> str:
-    r = subprocess.run(["kubectl", *args], capture_output=True, text=True)
+    # Bounded: once a busy API server left a call hanging, and the whole check with it, for 35 minutes.
+    try:
+        r = subprocess.run(["kubectl", "--request-timeout=60s", *args], capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired as e:
+        if check:
+            raise RuntimeError(f"kubectl {' '.join(args)}: no answer in 180s") from e
+        return ""
     if check and r.returncode:
         raise RuntimeError(f"kubectl {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout if r.returncode == 0 else ""
@@ -227,6 +233,42 @@ def refused_by_quota(gw: Gateway) -> None:
         gw.control(backend, mode="auto")
 
 
+PROBE = ("import sys, urllib.request\n"
+         "try:\n"
+         "    print(urllib.request.urlopen(sys.argv[1], timeout=5).status)\n"
+         "except Exception as e:\n"
+         "    print(repr(e))\n")
+
+
+def network_policy() -> None:
+    """With networkPolicy.enabled (scripts/kind/values.yaml): the worker reaches the gateway at the URL it runs eval runs
+    through, and a pod in another namespace, not in gatewayFrom, doesn't."""
+    print("--- NetworkPolicy: who reaches the gateway", flush=True)
+    if kjson("-n", "meritorder", "get", "networkpolicy", "mo-meritorder-gateway") is None:
+        step(False, "the gateway's NetworkPolicy exists", "networkPolicy.enabled is off")
+        return
+    url = "http://mo-meritorder.meritorder.svc.cluster.local/healthz"
+    inside = kubectl("-n", "meritorder", "exec", "deploy/mo-meritorder-worker", "--", "python", "-c", PROBE, url,
+                     check=False).strip()
+    step(inside == "200", "the worker (this release's pod) reaches the gateway", inside)
+    image = kubectl("-n", "meritorder", "get", "deploy", "mo-meritorder-gateway", "-o",
+                    "jsonpath={.spec.template.spec.containers[0].image}")
+    kubectl("-n", GPUS, "delete", "pod", "netpol-probe", "--ignore-not-found", "--wait", check=False)
+    outside = kubectl("-n", GPUS, "run", "netpol-probe", f"--image={image}", "--image-pull-policy=Never", "--restart=Never",
+                      "--rm", "-i", "--quiet", "--command", "--", "python", "-c", PROBE, url, check=False).strip()
+    # Dropped, so it times out; a refused connection or a name that doesn't resolve would be some other fault.
+    step("timed out" in outside, "a pod in another namespace doesn't (its connection is dropped)",
+         outside or "no answer from the probe")
+
+
+def no_refused_calls() -> None:
+    """The chart's Role covers every call the controller made in this run: none answered 403 (httpx logs each one)."""
+    print("--- the controller's Role", flush=True)
+    log = kubectl("-n", "meritorder", "logs", "deploy/mo-meritorder-controller", check=False)
+    refused = sorted({line.split("HTTP Request: ")[-1].split("?")[0] for line in log.splitlines() if '"HTTP/1.1 403' in line})
+    step(bool(log) and not refused, "no call the controller made was refused", "; ".join(refused) or f"{len(log.splitlines())} log lines")
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -261,6 +303,9 @@ def main() -> None:
             waits_for_a_node(gw)
         if want("quota"):
             refused_by_quota(gw)
+        if want("netpol"):
+            network_policy()
+        no_refused_calls()
     finally:
         pf.terminate()
     print(f"--- {len(failed)} failed" + (f": {', '.join(failed)}" if failed else ""))

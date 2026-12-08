@@ -8,11 +8,12 @@ import json
 import time
 import types
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
 from pydantic import ValidationError
-from test_kubernetes import DEPLOYMENTS, ISVC, FakeCluster, k8s_config, pod, probe, provisioner  # noqa: F401 (probe: a fixture)
+from test_kubernetes import DEPLOYMENTS, ISVC, FakeCluster, api_status, k8s_config, pod, probe, provisioner  # noqa: F401 (probe: a fixture)
 from test_skypilot import IDENT, fake_sky, replicas, settle, sky_config  # noqa: F401 (fixtures)
 from test_worker_controller import pg_memory_store
 
@@ -218,6 +219,32 @@ async def test_the_kubernetes_sweep_survives_errors(probe, caplog):
         assert await lost.sweep(cfg, store, [], {}) == [] and "can't reach the cluster" in caplog.text
     finally:
         kube.KubeAPI.from_environment = real
+
+
+async def test_the_sweep_skips_kserve_quietly_where_only_llmd_runs(probe, caplog):
+    # Seen on kind: the sweep lists InferenceServices every cycle. With llm-d alone the chart's Role grants nothing on
+    # KServe, which may still be installed: that 403 isn't a fault to warn about each cycle. With KServe in use it is.
+    forbidden = api_status(403, "Forbidden", 'inferenceservices.serving.kserve.io is forbidden: cannot list resource "inferenceservices"')
+    for api, warned in (("llm-d", False), ("kserve", True)):
+        cfg = k8s_config(api=api, inference_pool="pool", endpoint="http://gw.gpus.svc/v1") if api == "llm-d" else k8s_config()
+        cluster = FakeCluster()
+        prov = provisioner(cfg, cluster)
+        cluster.objects = {f"{DEPLOYMENTS}/meritorder-old": owned("meritorder-old", "ab12", kind="Deployment")}
+        cluster.fault("GET", "inferenceservices", forbidden)
+        caplog.clear()
+        done = await Sweeper("ab12", prov.api).sweep(cfg, MemoryStore(), [], {})
+        assert done == [f"{DEPLOYMENTS}/meritorder-old"]  # the Deployments are still swept
+        assert ("can't list inferenceservices" in caplog.text) is warned, api
+
+
+def test_the_controllers_role_lets_the_sweep_list_what_it_sweeps():
+    rbac = (Path(__file__).parent.parent / "charts" / "meritorder" / "templates" / "gpu-rbac.yaml").read_text()
+    rules = rbac[rbac.index("rules:"):rbac.index("kind: RoleBinding")]
+    isvc = rules[rules.index("resources: [inferenceservices]"):]
+    assert "list" in isvc.splitlines()[1]  # the sweep lists this install's InferenceServices
+    deploy = rules[rules.index("resources: [deployments]"):rules.index("inferencepools")]
+    verbs = [line.strip() for line in deploy.splitlines() if line.strip().startswith("verbs:")]
+    assert verbs and all("list" in v for v in verbs)  # every branch: llm-d alone too
 
 
 async def test_the_controller_sweeps_kubernetes_every_cycle(probe):

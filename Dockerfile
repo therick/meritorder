@@ -1,13 +1,13 @@
-# syntax=docker/dockerfile:1.7
-FROM node:26.13.0-slim AS ui
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+FROM node:26.13.0-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072 AS ui
 WORKDIR /app/ui
 COPY ui/package.json ui/package-lock.json ui/.npmrc ./
 RUN npm ci
 COPY ui/ ./
 RUN npm run build
 
-FROM python:3.14-slim AS build
-COPY --from=ghcr.io/astral-sh/uv:0.10.9 /uv /usr/local/bin/uv
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS build
+COPY --from=ghcr.io/astral-sh/uv:0.10.9@sha256:10902f58a1606787602f303954cea099626a4adb02acbac4c69920fe9d278f82 /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 # Extras: OpenTelemetry, plus Google and Azure identity so Vertex and Azure OpenAI/Foundry work keyless
@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.cache/pip mkdir -p /opt/skypilot && if [ -n
       python -m venv /opt/skypilot && /opt/skypilot/bin/pip install --disable-pip-version-check \
         "skypilot[${SKYPILOT_EXTRAS}]==${SKYPILOT}"; fi
 
-FROM python:3.14-slim
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 # The release workflow sets the same labels (and the version and revision) through docker/metadata-action.
 LABEL org.opencontainers.image.title="meritorder" \
       org.opencontainers.image.source="https://github.com/therick/meritorder" \

@@ -707,12 +707,17 @@ class Sweeper:
             return []
         found, done = 0, []
         selector = f"{OWNED},{INSTALL}={self.install}"
+        uses_kserve = any((b.serve.kubernetes or KubernetesServe()).api == "kserve" for b in configured)
         for ns in sorted(x for x in spaces if x):
             for base in (f"{KSERVE}/namespaces/{ns}/inferenceservices", f"/apis/apps/v1/namespaces/{ns}/deployments"):
                 try:
                     items = (await api.call("GET", base, params={"labelSelector": selector}, missing_ok=True) or {}).get("items") or []
                 except KubeError as e:
-                    log.warning("Kubernetes sweep: can't list %s in %s: %s", resource(base), ns, e)
+                    if e.status == 403 and base.startswith(KSERVE) and not uses_kserve:
+                        # llm-d alone: the chart's Role grants nothing on KServe, which may still be installed.
+                        log.debug("Kubernetes sweep: may not list %s in %s (no deployment uses KServe)", resource(base), ns)
+                    else:
+                        log.warning("Kubernetes sweep: can't list %s in %s: %s", resource(base), ns, e)
                     continue
                 for obj in items:
                     meta = obj.get("metadata") or {}
