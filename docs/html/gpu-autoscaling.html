@@ -1572,8 +1572,12 @@ are with a 10-second controller cycle (60 by default) and the image already on t
 <td>NetworkPolicies between the controller and the pods</td>
 </tr>
 <tr>
-<td>The chart's Role, narrowed to the calls the controller makes (no <code>list</code> on InferenceServices, no <code>get</code> on pods): no request was refused</td>
+<td>The chart's Role, narrowed to the calls the controller makes (no <code>get</code> on pods): no request was refused. On 8 December the check found the sweep's list of InferenceServices refused every cycle; the Role now grants <code>list</code> there, and the check fails on any refused call in the controller's log</td>
 <td>Exec-plugin kubeconfigs against EKS, GKE and AKS; workload identity</td>
+</tr>
+<tr>
+<td>The chart's NetworkPolicies (8 December, kindnet enforcing them): the worker reaches the gateway at its Service, a pod in another namespace times out. The controller's Deployment uses <code>Recreate</code>, and a second <code>setup.sh</code> (a Helm upgrade) replaced its pod cleanly</td>
+<td>Policies under Calico, Cilium or a cloud's CNI</td>
 </tr>
 <tr>
 <td>The controller on the plain image (no SkyPilot): it now says once, not every cycle, that catalog prices can't be fetched</td>

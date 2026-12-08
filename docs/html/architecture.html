@@ -366,7 +366,8 @@ adapter to that contract (<a href="decisions.html#88-every-endpoint-is-provider-
   names or shapes them differently is translated at the backend, in both directions.</li>
 <li><strong>Each model declares which standard options it honors</strong> (<code>capabilities.py</code>: its provider API's, or the model's own
   <code>features</code>). <code>/v1/capabilities</code> lists every kind's standard options and each model's features; <code>/v1/routes</code> and the
-  Models page show them too.</li>
+  Models page show them too. A chat model declares what it reads (<code>inputs</code>), whether it calls tools (<code>tools</code>) and what
+  structured output it gives (<code>structured_output</code>: a JSON schema, JSON mode only, or neither).</li>
 <li><strong>An option is never dropped silently.</strong> A request asking for one a model can't honor skips that model's routes; if
   no route can, it's refused with a 400 naming the option as the request spells it, each route's backend and in
   plain words whose API lacks it, and the models that can (or that no other model configured can).</li>
@@ -488,7 +489,7 @@ provider API.</p>
 </tr>
 <tr>
 <td><code>response_format</code> (JSON schema or object)</td>
-<td><code>responseMimeType: application/json</code> and <code>responseJsonSchema</code></td>
+<td><code>responseMimeType: application/json</code> and <code>responseJsonSchema</code> (the schema; JSON mode has none)</td>
 </tr>
 <tr>
 <td><code>reasoning_effort</code></td>

@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 03</div>
   <h1>Routing</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#images-pdfs-and-audio-in-a-chat">Images, PDFs and audio in a chat</a></li><li><a href="#requests-with-tools">Requests with tools</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#media-endpoints">Media endpoints</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#decision-flow">Decision flow</a></li><li><a href="#the-quality-floor">The quality floor</a></li><li><a href="#the-cost-function">The cost function</a></li><li><a href="#cost-per-solved-task-opt-in">Cost per solved task (opt-in)</a></li><li><a href="#expected-total-cost-to-finish-the-task">Expected total cost to finish the task</a></li><li><a href="#the-learned-router">The learned router</a></li><li><a href="#your-own-traffic-as-the-benchmark">Your own traffic as the benchmark</a></li><li><a href="#how-we-measure-routing">How we measure routing</a></li><li><a href="#shadow-price">Shadow price</a></li><li><a href="#which-replica-of-a-gpu-deployment">Which replica of a GPU deployment</a></li><li><a href="#free-upgrades-and-why-theyre-safe">Free upgrades (and why they&#x27;re safe)</a></li><li><a href="#free-moments-to-re-route">Free moments to re-route</a></li><li><a href="#older-model-names">Older model names</a></li><li><a href="#images-pdfs-and-audio-in-a-chat">Images, PDFs and audio in a chat</a></li><li><a href="#requests-with-tools">Requests with tools</a></li><li><a href="#requests-for-structured-output">Requests for structured output</a></li><li><a href="#context-windows">Context windows</a></li><li><a href="#counting-tokens">Counting tokens</a></li><li><a href="#batches">Batches</a></li><li><a href="#ocr">OCR</a></li><li><a href="#media-endpoints">Media endpoints</a></li><li><a href="#when-a-model-refuses">When a model refuses</a></li><li><a href="#where-quality-scores-come-from">Where quality scores come from</a></li><li><a href="#harness-overrides">Harness overrides</a></li><li><a href="#when-a-models-gpus-are-stopped">When a model&#x27;s GPUs are stopped</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -2147,6 +2147,51 @@ comes from OpenRouter's list (<code>supported_parameters</code>, which says so e
 (<code>supports_function_calling</code>, counted only when true) when prices are refreshed; <code>tools: true</code> or <code>false</code> on a model
 sets it by hand. A model no list knows isn't ruled out, and when every model at the level is known not to call tools
 the request is sent anyway. A model the client names always gets the request.</p>
+<h2 id="requests-for-structured-output">Requests for structured output</h2>
+<p>A request can ask for its reply to follow a JSON schema: <code>response_format: {type: json_schema}</code> (Chat Completions),
+<code>text.format</code> (the Responses API), <code>output_config.format</code> (Anthropic's Messages API, or its deprecated top-level
+<code>output_format</code>). Or it can ask for JSON with no schema: <code>json_object</code>. Each chat model says what it gives
+(<code>structured_output</code>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Value</th>
+<th>What the model does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>schema</code></td>
+<td>Holds its reply to the schema, and answers in JSON when asked for JSON with no schema</td>
+</tr>
+<tr>
+<td><code>json</code></td>
+<td>JSON mode only: it takes no schema</td>
+</tr>
+<tr>
+<td><code>none</code></td>
+<td>Neither</td>
+</tr>
+<tr>
+<td>unset</td>
+<td>Not known: never ruled out</td>
+</tr>
+</tbody>
+</table></div>
+<p>When <code>auto</code> or a tier chooses, the models known not to give what the request asks for are ruled out ("ruled out x (no
+JSON schema)"). When none at the level gives it (a session kept on one, say), the models at the level that do are
+taken, else the best the team may use that does ("x gives no JSON schema: using y"). When no model the team may use is
+known to give it, the request is refused with a 400 that names the option. A model the client names that's known not to
+give it is refused the same way, naming the models that do. The request is never sent without the schema.</p>
+<p>The value comes from OpenRouter's list (<code>supported_parameters</code>: <code>structured_outputs</code> is <code>schema</code>, <code>response_format</code>
+alone is <code>json</code>, neither is <code>none</code>) and LiteLLM's (<code>supports_response_schema</code>, counted only when true) when prices are
+refreshed, the most any route's list says; <code>structured_output:</code> on a model sets it by hand. All the shipped chat models
+are <code>schema</code> (Claude, GPT, Gemini and Grok on their own APIs too; vLLM takes <code>response_format</code> for a self-hosted
+route). <code>/v1/models</code>, <code>/v1/routes</code>, <code>/v1/capabilities</code>, the Models page and <code>meritorder check</code> show it.</p>
+<p>OpenRouter's list says some provider of a model gives structured output, not that each one does. A request that asks
+for it is sent to OpenRouter with <code>provider.require_parameters: true</code>, so only a provider that takes every parameter
+answers it; a client's own <code>provider.require_parameters</code> stands. How the schema reaches each API is in
+<a href="request-flow.html">02</a> (the translation table) and <a href="architecture.html#geminis-native-api">01</a>.</p>
 <h2 id="context-windows">Context windows</h2>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
 <ul>
