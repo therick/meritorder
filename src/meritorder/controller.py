@@ -582,7 +582,7 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             await store.gpu_event("state", b.name, "controller", {"from": before, "to": new["state"], "reason": new.get("reason", "")})
             await notify(f"GPU tier: {b.name} ({dep.model.name}) {before} -> {new['state']}: {new.get('reason', '')}. "
                          f"Demand ${demand.usd_per_hour:,.2f}/h at API prices vs ${price['usd_per_hour']:,.2f}/h per replica.",
-                         state=state, title=f"GPU {b.name}: {new['state'].replace('_', ' ')}", level="info", page="gpus")
+                         state=state, title=f"GPU {b.name}: {new['state'].replace('_', ' ')}", level="info", page="gpus", shared=True)
         await save_record(store, state, b.name, new)
         published.append(new)
         log.info("%s (%s): %s, demand $%.2f/h at API prices, %.0f tok/s, desired %d replica(s) at $%.2f/h each%s",

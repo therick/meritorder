@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- A second audit: the first audit's fixes reviewed again, and the learned router, reports, the console, batches and
+  the Responses WebSocket read for the first time (#53–#57). The ones that change behaviour:
+  - **Upgrade note: KV events on Kubernetes.** `serve.kv_events: true` with `provisioner: kubernetes` no longer loads
+    unless `serve.kv_events_private_network: true` says a NetworkPolicy keeps the events port private: the events
+    carry every request's token ids. On SkyPilot the events no longer leave the replica except through its keyed gate
+    (decision 98).
+  - **GPUs.** A Kubernetes resource with another install's label is never adopted or deleted. Idle connections can't
+    lock the controller's lease renewal out of a replica gate. The scale-in wait starts again with each run.
+  - **MCP gateway.** The request sent upstream is the one that was checked; duplicate keys, and keys like `Method`
+    beside `method`, are refused.
+  - **Moderation** reads every prompt not yet read, not only at the start of a task.
+  - **Breakers.** Media requests count failures under their caller. `routing.breaker_soft_failures` (10) opens a
+    breaker after that many 403s or 404s in a row with no success between, so a one-key install isn't left on a dead
+    backend. A failure after a stream was committed to, or a cut-off stream, now counts against the backend.
+  - **Prices.** Every priced field (cache, per page, per image, long-prompt tiers, batch) is held when it moves more
+    than tenfold, and a list that can't be fetched once doesn't start the 24 hours again (decision 99).
+    `meritorder prices` applies the same hold.
+  - **Ledger.** Every ledger row (embeddings, media, cache hits too) goes through the retry queue. Rows written late
+    mark their hour, and the hourly rollup and the ClickHouse copy redo it, so long reports no longer miss them
+    (decision 100). After upgrading, run `meritorder worker --backfill` once to recover hours missed before.
+  - **Learned router.** One user is at most `routing.learned.max_user_share` (5%) and one team at most
+    `max_team_share` (50%) of a training run, never less than twice an equal share (decision 101). A hint sent on every
+    turn isn't a raised floor; stateless templated calls aren't "given up on"; a stale success layer falls back to the
+    prior; only the newest `keep_models` (20) versions are kept. A `reasoning` or `output_config` that isn't an object
+    is a 400.
+  - **Streams and shutdown.** Keepalives are timed from the last bytes sent to the client. On SIGTERM a Responses
+    WebSocket turn finishes instead of being cut. Compose waits 60 s for open streams (`stop_grace_period` 90s), so a
+    one-gateway restart isn't down for minutes; Helm keeps 570/600.
+  - **Batches** are capped at `batches.max_requests` (50,000; 100,000 for Anthropic) and `batches.max_file_mb` (200),
+    and planning a big file no longer holds the event loop. `GET /v1/files` pages with `after`.
+  - **Console.** Team leads see their own team's alerts and shared ones (price changes, held prices, GPU tier
+    changes), not the organization's. Held media prices show their unit price on the Models page. The sign-in page
+    shows fixed messages for SSO errors. `/docs` and `/redoc` are off unless `MERITORDER_API_DOCS=on`.
+    `meritorder export --format csv` guards against spreadsheet formulas.
 - Audit follow-ups: a PDF sent to `/v1/ocr` as `image_url` goes to Mistral as a document; judged-label replays and
   their judge keep the request's data policy; `/v1/responses` input items that aren't objects get a 400 naming the
   item, not a 500; the response guard keeps parallel tool calls on one index apart; `/v1/admin` requests are

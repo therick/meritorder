@@ -200,11 +200,14 @@ connection. So the wait is limited:</p>
   gateway commits to the stream. The client gets the response headers and whatever the backend sent so far (the role
   chunk, <code>message_start</code>), and a keepalive. From then on a failure can't go to another backend: the client has the
   start of this reply. It's reported in the stream, as an error in the client's API format, and the ledger records
-  it. <code>null</code> waits for content however long it takes, as before.</li>
-<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15): whenever the backend sends nothing for this long, before the first
-  content or between two events later on, the client gets a keepalive: an SSE comment (<code>: keepalive</code>), which no
-  client reads as an event, or <code>ping</code> on <code>/v1/messages</code> once the message has started, as Anthropic's own API sends.
-  <code>null</code> sends none.</li>
+  it. The backend is counted as failing for it, as for a failure before the commit, and as working only once content
+  starts. <code>null</code> waits for content however long it takes, as before.</li>
+<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15): whenever the client has been sent nothing for this long, before the
+  first content or later on, it gets a keepalive: an SSE comment (<code>: keepalive</code>), which no client reads as an event,
+  or <code>ping</code> on <code>/v1/messages</code> once the message has started, as Anthropic's own API sends. The time is counted from
+  the last bytes the client got, not from the backend's last event: a backend can be sending events that don't reach
+  the client (reasoning, which <code>/v1/responses</code> has no event for here; a tool call the response guard holds until
+  it's whole). <code>null</code> sends none.</li>
 </ul>
 <p>A backend that answers <code>200</code> and then sends nothing at all is still given up on after its
 <code>first_byte_timeout_seconds</code> (120): before the commit by going to the next backend, after it with an error in the
@@ -591,6 +594,13 @@ providers and GPUs, and joins the results back.</p>
 </tr>
 </tbody>
 </table></div>
+<p>A batch takes at most 50,000 requests through the OpenAI endpoints and 100,000 through Anthropic's, and an input file
+of at most 200 MB: the two APIs' own limits (<code>batches.max_requests</code>, <code>batches.max_file_mb</code>). A longer batch or a larger
+file gets a 400 that says so, before anything is routed. Planning a batch is work in the gateway process (every request
+is routed and estimated): the file is parsed and each provider's upload written in a thread, and the planning gives
+other requests their turn every few milliseconds, so a large batch slows the gateway a little and never stops it.
+<code>GET /v1/files</code> pages as OpenAI's does: <code>limit</code>, <code>after</code> (the last id of the page before), <code>order</code> (<code>desc</code> by default,
+or <code>asc</code>), <code>purpose</code>, and <code>has_more</code> in the answer.</p>
 <p>Both SDKs work unchanged (the tests drive them). Batch objects carry an extra <code>meritorder</code> field: the estimated cost,
 what's still reserved, what the results cost and saved (the batch discount, and what GPUs took off the batch price), and
 how many requests went to each provider or GPU; the create call's response also has <code>x-meritorder-estimated-cost-usd</code>.
@@ -958,6 +968,8 @@ Anthropic objects are made from that. A batch whose jobs all end with nothing le
 <h3 id="configuration">Configuration</h3>
 <pre><code class="language-yaml">batches:
   retention_days: 7               # then results at the providers, in buckets and held for GPUs are deleted, and unused uploads
+  # max_requests: 50000           # the most requests in one batch; default: 50,000 (OpenAI endpoints), 100,000 (Anthropic's)
+  max_file_mb: 200                # the largest input file a batch is made from (OpenAI's limit)
   key_env: MERITORDER_BATCH_KEY   # seals uploads and GPU work while they're held (or key_file)
   previous_key_env: MERITORDER_BATCH_KEY_PREVIOUS   # after a rotation, read for key_grace_days (or previous_key_file)
   key_grace_days: 9               # default: retention_days + 2

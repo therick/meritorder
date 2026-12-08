@@ -317,7 +317,10 @@ flow with PKCE: the gateway sends the browser to your identity provider, takes t
 <code>/auth/sso/callback</code>, checks the ID token (signature, issuer, audience, expiry, the nonce it sent, and for Google the
 Workspace domain), and opens a session for the person, created or updated from the same sign-in mappings as
 <code>meritorder login</code>. A disabled person is refused. The answer is tied to the browser that asked (a short-lived
-<code>mo_sso</code> cookie) and each sign-in attempt works once, within ten minutes.</p>
+<code>mo_sso</code> cookie) and each sign-in attempt works once, within ten minutes. When a sign-in fails, the gateway sends the
+browser back to the sign-in page with a short code (<code>/ui/#sso-error=expired</code>), and the console shows its own sentence
+for that code, or a general one for anything it doesn't know. No text from the link or from the identity provider is
+shown, so a crafted link can't put a message of its own on the sign-in page. The full reason is in the gateway's log.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -645,7 +648,8 @@ runs it; with no call left, the answer ends as a normal turn (<code>end_turn</co
 </table></div>
 <p>It works on both kinds of backend and every client format (the answer is read before it's translated): Claude Code's
 <code>Bash</code>, Codex's <code>shell</code> and <code>exec_command</code>, pi's tools. In a stream, only a tool call is held, until its arguments are
-complete; text streams as it comes. Held calls are tagged <code>screen_blocked</code> (their kinds) and counted in
+complete; text streams as it comes. Parallel calls that a provider sends on one index, each with its own id, are read
+as the separate calls they are. Held calls are tagged <code>screen_blocked</code> (their kinds) and counted in
 <code>meritorder_tool_calls_blocked_total</code>. Secrets in the model's own text and tool calls are counted too (tag
 <code>screen_response</code>, e.g. <code>secret_github</code>), and not changed. Codex's <code>apply_patch</code> is read for the files it writes (its
 <code>*** Add File:</code>, <code>*** Update File:</code> and <code>*** Move to:</code> lines), as a tool and as a shell command, so a patch to
@@ -736,7 +740,10 @@ models), tool calls held back, moderation's categories, the audit's injection ra
 the <code>openai</code> backend) read what a person wrote, not tool results, each time a new prompt arrives
 (<a href="decisions.html">decision 82</a>). It reads every message of theirs in the request that the session hasn't had checked
 yet, newest first, up to <code>read_chars</code> (8,000) characters: a first request that arrives with a history has its history
-read, and after that each message is read once.</p>
+read, and after that each message is read once. A prompt is read on whichever request brings it, not only one that
+starts a task: text a person wrote beside a tool result, or before an assistant message the client wrote itself, is
+checked like any other, and a task flagged that way moves to <code>safe_models</code> from that request on. Requests that bring
+nothing new from a person (an agent's tool results) aren't sent.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -872,6 +879,12 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
 <li><strong>Every tool call.</strong> Each <code>tools/call</code> is checked, in a batch too. One sent without an <code>id</code> (a JSON-RPC
   notification, which has no answer) is refused with a 400 and never sent on, as is a batch with two requests under
   one <code>id</code>.</li>
+<li><strong>The request the server gets is the one that was checked.</strong> The gateway parses a request, checks it, and sends the
+  server what it parsed, written again; the client's own bytes go nowhere. A request that two JSON readers could read
+  differently is refused with a 400: one with the same key twice in an object (at any depth), or with a key in the
+  message or its <code>params</code> that is <code>jsonrpc</code>, <code>id</code>, <code>method</code>, <code>params</code>, <code>result</code>, <code>error</code>, <code>name</code> or <code>arguments</code> in
+  another case (<code>Method</code>, <code>Name</code>). Some servers match names without case or take the first of two keys, and would run
+  a call the checks never saw. A tool's own arguments may use any names.</li>
 <li><strong>A per-person limit</strong> on tool calls a minute.</li>
 <li><strong>Sessions.</strong> A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.</li>
 </ul>
@@ -1485,13 +1498,16 @@ restores any of them, which saves it again as the newest version.</p>
     recomputed for the last three hours only, so after a worker outage it can be short, and the counter would be
     corrected down to it. The check doesn't read the month's GPU time any more (two more scans it never used).</li>
 <li><strong>A ledger row that can't be written is kept and written again.</strong> A request's cost goes into the counters, then its
-  row into the ledger. If that write fails (Postgres restarting, a failover), the gateway keeps the row in memory and
+  row into the ledger: every row, a chat request's, an embedding's, a media request's, a cache hit's. If that write
+  fails (Postgres restarting, a failover) or takes more than 10 seconds, the gateway keeps the row in memory and
   tries again after 1 second, then 2, up to every 30, until it's written; a gateway that's shut down tries for 10 more
   seconds. A row is written once however often it's tried (the ledger's key is the request's time and id). While rows
   wait, the counters are ahead of the ledger by real requests, so the gateway says so in Redis and the worker corrects
   no counter downwards meanwhile. At most 10,000 rows wait; beyond that, and for a row Postgres refuses for what's
-  in it, the row is dropped and logged with its cost. <code>meritorder_ledger_rows_retried_total</code> and
-  <code>meritorder_ledger_rows_dropped_total{reason}</code> (full, refused, shutdown) count them: alert on the second. A gateway
+  in it, the row is dropped and logged with its cost. A row whose write keeps failing for another reason while other
+  rows are written goes behind them, so it holds nothing up, and is dropped after 10 such failures; while nothing can
+  be written, no row is counted against. <code>meritorder_ledger_rows_retried_total</code> and
+  <code>meritorder_ledger_rows_dropped_total{reason}</code> (full, refused, failed, shutdown) count them: alert on the second. A gateway
   that's killed with rows waiting loses them; the worker then brings the counters down to the ledger.</li>
 <li><strong>A batch</strong> is checked once, against its estimated cost at batch prices, and refused if that doesn't fit what's left of
   any budget it counts against. The estimate is reserved in the same counters (so live requests see it) until the worker
@@ -1679,8 +1695,15 @@ send email, so treat them as a backstop for anything that doesn't go through the
 <p><strong>A price list's mistake isn't followed.</strong> OpenRouter lists <code>-1</code> for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
-admin API's price status records it (<code>prices.held</code>). If the list still says the same 24 hours later the new price is taken
-as real and applied. To settle it sooner either way, set the route's <code>price:</code>.</p>
+admin API's price status records it (<code>prices.held</code>), and the console's Models page lists it: the price in use, what the
+list says, and when that would apply. Every price a route has is compared, not only input and output: cache reads and
+writes, a page, an image, a second, a character or a search, image and audio tokens, OCR add-ons, each long-prompt
+tier and the batch prices. A unit price that disappears from the list counts as a drop to nothing. If the list still
+says so 24 hours after it first did, the new price is taken as real and applied
+(<a href="decisions.html">decision 99</a>). Small moves in what the list says don't start the 24 hours again; another jump out
+of bounds does. A refresh that can't fetch the list leaves the hold as it was. To settle it sooner either way, set the
+route's <code>price:</code>. <code>meritorder prices refresh</code> follows the same rules against the prices already in <code>prices.json</code>, and
+keeps a route's price there when its list can't be fetched.</p>
 <p><strong>An unknown price is never served as free.</strong> A route with no price (none in the live list yet, no <code>price:</code> override)
 on an API backend can't be used: <code>auto</code> passes it by, and a request that names its model, an embedding request and a
 batch request get a 503 that says so ("no price known for this route yet; set <code>price:</code> or wait for the price list"),

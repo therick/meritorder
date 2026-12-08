@@ -318,7 +318,7 @@ hour, the cold start used and whether it was measured), and the GPUs page shows 
 <tr>
 <td>warm</td>
 <td>warm</td>
-<td>more replicas wanted: asked for at once. Fewer: once the lower count has held for <code>scale_up_after_minutes</code> and the deployment has been warm for <code>hold_minutes</code>; at once for a pin or a fleet cap. On SkyPilot the replica drains first (<a href="#scaling-in">Scaling in</a>)</td>
+<td>more replicas wanted: asked for at once. Fewer: once the lower count has held for <code>scale_up_after_minutes</code> and the deployment has been warm for <code>hold_minutes</code>; at once for a pin or a fleet cap. The wait for a lower count starts over whenever the state changes or demand goes to none: a dip from an earlier run doesn't count in the next. On SkyPilot the replica drains first (<a href="#scaling-in">Scaling in</a>)</td>
 </tr>
 <tr>
 <td>warm</td>
@@ -554,12 +554,14 @@ controller's SSH tunnel (<a href="#reaching-the-replicas">Reaching the replicas<
       kv_events_port: 5557
 </code></pre>
 <p>With <code>kv_events: true</code> the controller follows each replica's KV-cache events and knows when a session's
-cached blocks are evicted; SkyPilot and Kubernetes deployments get vLLM's <code>--kv-events-config</code>, and SkyPilot opens
-the port. Set it only where that port is on a private network: the events carry token ids, the gate doesn't cover them,
-and SkyPilot opens a port to anyone who can reach the VM (on Lambda, to the whole account). For a static server, start vLLM
+cached blocks are evicted; SkyPilot and Kubernetes deployments get vLLM's <code>--kv-events-config</code>. The events carry
+token ids (the prompts) and vLLM's socket has no authentication. On SkyPilot no port is opened for them: vLLM
+publishes on a Unix socket in its container, and the replica's gate relays the events to the controller with the
+deployment's key (<code>kv_events_port</code> isn't used). On Kubernetes they're refused until
+<code>kv_events_private_network: true</code> (<a href="#kv-events-on-kubernetes">KV events on Kubernetes</a>). For a static server, start vLLM
 with <code>--kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5557"}'</code>
-(vLLM 0.30 or later tags events with the session) and <code>--enable-prompt-tokens-details</code>. Without events, eviction
-is estimated from each replica's metrics. Details: <a href="caching-and-sessions.html#gpu-replicas-which-one-holds-the-cache">04</a>.</p>
+(vLLM 0.30 or later tags events with the session) and <code>--enable-prompt-tokens-details</code>, and let only the controller
+reach that port. Without events, eviction is estimated from each replica's metrics. Details: <a href="caching-and-sessions.html#gpu-replicas-which-one-holds-the-cache">04</a>.</p>
 <h2 id="how-skypilot-runs-a-deployment">How SkyPilot runs a deployment</h2>
 <p><strong>Not run on a real cloud yet.</strong> Everything in this section is what the code does, checked in CI against a stand-in
 SkyPilot package and a stand-in vLLM (<code>tests/test_skypilot.py</code>). What SkyPilot itself does is from its source and docs,
@@ -697,7 +699,7 @@ config change, each deployment's new provisioner takes over its old one's launch
 </tr>
 <tr>
 <td><code>resources.ports</code></td>
-<td><code>serve.port</code> (8000), the gate; plus <code>kv_events_port</code> when <code>kv_events</code> is on. Nothing else. Given with each <code>any_of</code> entry, and left out for clouds where SkyPilot can't open ports (Vast, Mithril, Slurm): asking for them there would rule the cloud out, and those replicas are reached over SSH</td>
+<td><code>serve.port</code> (8000), the gate. Nothing else: KV events go through the gate too. Given with each <code>any_of</code> entry, and left out for clouds where SkyPilot can't open ports (Vast, Mithril, Slurm): asking for them there would rule the cloud out, and those replicas are reached over SSH</td>
 </tr>
 <tr>
 <td><code>resources.labels</code></td>
@@ -733,9 +735,12 @@ vLLM doesn't get <code>--api-key</code> either: it listens on the loopback addre
 standard-library Python program that is the only thing on the open port. The gate checks the key on each connection's
 first request, on every path (vLLM's own <code>--api-key</code> covers only paths under <code>/v1</code>, leaving <code>/metrics</code>, <code>/tokenize</code>
 and <code>/invocations</code> open), answers 401 without it, and then passes the connection to vLLM byte for byte. A connection
-has 5 seconds to send that first request, and at most 256 may be waiting to show the key at once (<code>MAX_UNVERIFIED</code>);
-past that a new connection is closed straight away, so a scan or a flood of idle connections can't use up the replica's
-sockets. Connections that showed the key aren't counted. Rotating the secret changes every key; replicas started before then refuse the new one, so stop them first.</p>
+has 5 seconds to send that first request, and at most 256 may be waiting to show the key at once (<code>MAX_UNVERIFIED</code>),
+so a scan or a flood of idle connections can't use up the replica's sockets. Past that, the connection that has waited
+longest is closed to make room for the new one: the controller's lease renewal sends its key at once, so idle
+connections can't keep it out and run the lease down. Connections that showed the key aren't counted. With
+<code>kv_events</code>, the gate also relays vLLM's KV events, which vLLM publishes on a Unix socket in the container, to callers
+with the key (<code>GET /meritorder/kv-events</code>). Rotating the secret changes every key; replicas started before then refuse the new one, so stop them first.</p>
 <p>Traffic to the replicas is plain HTTP, as before: the key and the prompts cross the network unencrypted. Keep the
 gateways and the GPUs on a network you trust, or reach them through the SSH tunnel below.</p>
 <h3 id="the-lease">The lease</h3>
@@ -1478,6 +1483,10 @@ answers <code>/v1/models</code>. While it starts, the console's card and the act
 <td>Replaced with the current spec, unless another install's label is on it: then the start fails</td>
 </tr>
 <tr>
+<td>No record of the deployment, and a resource with its name carries another install's label</td>
+<td>Left alone: not tracked, not billed, and never deleted by a stop here. A start under that name fails as above</td>
+</tr>
+<tr>
 <td>A stop</td>
 <td>The resource is deleted, and the stop waits until it and its pods are gone (their grace period, plus 60 s at most), which is billed too. Pods still there after that: the stop failed, the deployment stays running (and billed), and it's tried again next cycle</td>
 </tr>
@@ -1496,6 +1505,30 @@ resources made before the install label existed are left alone.</p>
 <p><strong>Utilization.</strong> Each pod's address is in its replica entry, so the controller reads vLLM's <code>/metrics</code>
 from each ready pod (it runs in the cluster), as for SkyPilot replicas, not through the Service, which
 would answer for one pod at random. With <code>kv_events</code>, it follows each pod's KV events the same way.</p>
+<h4 id="kv-events-on-kubernetes">KV events on Kubernetes</h4>
+<p>A pod has no gate. With <code>kv_events: true</code>, vLLM publishes its KV events on <code>kv_events_port</code> (5557) of every pod, on a
+ZeroMQ socket without authentication, and the events carry the token ids of every prompt the pod serves, with the
+session each belongs to. Anything that can reach the pod's address can read them: every pod in the cluster by default,
+and the VPC where pod addresses are routable. The chart's own NetworkPolicies cover Merit Order's pods, not the vLLM
+pods. So the configuration is refused with <code>kv_events: true</code> on Kubernetes until <code>kv_events_private_network: true</code>
+says the port is limited to the controller. Merit Order can't check that; a policy like this one does it, on a cluster
+whose network plugin enforces NetworkPolicies:</p>
+<pre><code class="language-yaml">apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: meritorder-kv-events, namespace: gpus}        # the GPU namespace
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/managed-by: meritorder, app.kubernetes.io/component: gpu}}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: 8000, protocol: TCP}]                       # vLLM's API: as open as before
+    - ports: [{port: 5557, protocol: TCP}]                       # KV events: the controller only
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: meritorder}}
+          podSelector: {matchLabels: {app.kubernetes.io/component: controller}}
+</code></pre>
+<p>Use the port your pods listen on (the InferencePool's target port behind llm-d). A controller outside the cluster needs
+an <code>ipBlock</code> for its address instead, and a route to the pods. Without <code>kv_events</code>, eviction is estimated from each
+pod's metrics, and nothing extra is open.</p>
 <p><strong>Draining</strong> is the gateways' job, as with SkyPilot: no new sessions go to the deployment while warm
 ones finish, and the pods stay until it's drained. Then the resource is deleted.</p>
 <p><strong>The Kubernetes API</strong> is called over plain HTTPS with httpx, no client library. In the cluster the
@@ -1557,7 +1590,9 @@ prices, and why the controller is doing what it's doing. A <em>Cache affinity</e
 are kept on their replica and what warm caches are known from (KV events, an estimate from KV-cache
 metrics, or the cache TTL), and <em>Sessions on its replicas</em> lists the recent ones: replica, last turn,
 context size, and the share of the prefix probably cached now (admins see every session, team leads
-their team's). An activity log records every state change, scale, and admin action with who did it,
+their team's). That list is forgotten entry by entry once a session is 6 hours past its last turn: by the
+controller for the deployments it runs, and by the gateways (every 10 minutes at most) for a GPU server without a
+<code>serve:</code> section. An activity log records every state change, scale, and admin action with who did it,
 what holds up a start (on Kubernetes no GPU node free or an image that won't pull; on SkyPilot a launch that
 failed, or a replica whose gate doesn't answer yet), every SkyPilot replica that failed with its last output and
 driver (<a href="#when-a-replica-fails">When a replica fails</a>), and every cluster the <a href="#the-sweep">sweep</a> tore down. On

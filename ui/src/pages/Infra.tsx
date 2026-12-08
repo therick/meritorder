@@ -149,13 +149,19 @@ function TokenRatio({ t }: { t?: TokenCalibration }) {
 
 /** A token price as the table shows it, or a page's for an OCR model. */
 const inOut = (p: { input?: number | null; output?: number | null }) => `$${(p.input ?? 0).toFixed(3)} in, $${(p.output ?? 0).toFixed(3)} out`;
+/** A held price as the list now gives it: unit prices for a media model (per page, per image, ...), else input and output. */
+const listedText = (p: Record<string, unknown>) => {
+  const units = Object.entries(p).filter(([k, v]) => k.startsWith("per_") && typeof v === "number" && v > 0) as [string, number][];
+  if (!p.input && !p.output && units.length > 0) return units.map(([k, v]) => `$${v} ${k.replace(/_/g, " ")}`).join(", ");
+  return inOut(p as { input?: number; output?: number });
+};
 /** When a held price is applied, if the list still says the same: a day after the list first said it. */
 const appliesAt = (h: HeldPrice, s: PriceStatus) => new Date((h.since + (s.hold_seconds ?? 86400)) * 1000);
 
 /** A route whose listed price changed so much that the change is held back: says so on its row. */
 function HeldBadge({ h, s }: { h: HeldPrice; s: PriceStatus }) {
   return (
-    <Tooltip multiline w={300} label={`The price list now says ${inOut(h.listed)}. That's below a tenth or above ten times the price shown, `
+    <Tooltip multiline w={300} label={`The price list now says ${listedText(h.listed)}. That's below a tenth or above ten times the price shown, `
       + `so routing keeps the price shown. The new price applies ${appliesAt(h, s).toLocaleString()} if the list still says the same.`}>
       <Badge size="xs" color="yellow" variant="outline">new price held</Badge>
     </Tooltip>
@@ -197,7 +203,7 @@ function PriceFreshness({ s, models }: { s: PriceStatus; models: AdminConfig["mo
                   <Table.Td>{at?.model ?? ""}</Table.Td>
                   <Table.Td>{at ? <>{at.route.backend} <Text span size="xs" c="dimmed">{at.route.model}</Text></> : key}</Table.Td>
                   <Table.Td className="num" ta="left">{at?.route.price ? inOut(at.route.price) : "–"}</Table.Td>
-                  <Table.Td className="num" ta="left">{inOut(h.listed)}</Table.Td>
+                  <Table.Td className="num" ta="left">{listedText(h.listed)}</Table.Td>
                   <Table.Td title="If the price list still says the same then">{appliesAt(h, s).toLocaleString()}</Table.Td>
                 </Table.Tr>
               );

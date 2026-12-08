@@ -380,8 +380,8 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 </thead>
 <tbody>
 <tr>
-<td>3,113 tests (2,424 run anywhere; the other 689, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
-<td>The smoke test on Bedrock, Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
+<td>3,309 tests (2,570 run anywhere; the other 739, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
+<td>The smoke test on Bedrock (blocked: the account's applied Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
 </tr>
 <tr>
 <td>Provider HTTP and streaming parsed from real wire bytes; retries, failover, circuit breaker</td>
@@ -450,6 +450,14 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 <tr>
 <td>Mistral, Gemini on Vertex AI (Vertex's OpenAI-compatible endpoint) and Azure OpenAI (a GPT-5 nano deployment): the smoke test, every check passing (19 Nov)</td>
 <td></td>
+</tr>
+<tr>
+<td>The media endpoints, by hand (7 Dec): speech to text (GPT Transcribe, Voxtral), text to speech (Voxtral), images (GPT Image, Nano Banana, FLUX, and in a chat), rerank (OpenRouter), OCR (Mistral, Gemini on Vertex)</td>
+<td>Media on Azure Document Intelligence, Cohere, Voyage and Jina</td>
+</tr>
+<tr>
+<td>Claude Code signing in to the MCP gateway (7 Dec): <code>claude mcp login</code> with Entra SSO, approval in the console, tool calls under the agent's key, <code>claude mcp logout</code> revoking it</td>
+<td>A token refresh; a deployed gateway over HTTPS</td>
 </tr>
 <tr>
 <td>The MCP gateway, by hand: a real Claude Code session (its model calls and its MCP tools both through the gateway) against DeepWiki's public server over Streamable HTTP event streams: tools pinned, calls logged, the session marked untrusted after a tool result (22 Nov)</td>

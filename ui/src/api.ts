@@ -585,7 +585,8 @@ export type PriceStatus = { checked_at?: string; refresh_minutes: number; priced
   /** Price changes held back by the sanity check (a drop below a tenth, a rise above ten times), by "backend:model": what the
    *  list says now and since when (epoch seconds). Routing keeps the route's previous price until `hold_seconds` have passed. */
   held?: Record<string, HeldPrice>; hold_seconds?: number };
-export type HeldPrice = { listed: { input: number; output: number }; since: number };
+/** `listed` has every price the list gave: input and output always, unit prices (per_page, per_image, ...) for media models. */
+export type HeldPrice = { listed: { input: number; output: number } & Record<string, unknown>; since: number };
 /** How a model's quality score for a task type was worked out (Epoch: its chance on the reference task). */
 export type QualityDetail = { chance: number; ability?: number; eci?: number | null; basis: string;
   evidence: Record<string, { score: number; variant: string; ability?: number }> };
