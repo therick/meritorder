@@ -141,6 +141,7 @@ class Session:
     # The learned router's record of this task (the route_features row of the request that started it), so what the
     # client does next (sends the same request again, raises X-Route-Floor) can be counted against it.
     learn_row: str | None = None
+    hint: str | None = None  # the X-Route-Hint that task started with: the same hint on a later request raises nothing
     # The task's exploration arm (decision 59: {"arm", "from", "level", "p"}), kept for its later turns' ledger tags.
     explore: dict | None = None
     # What the task's tool results have shown so far (outcomes.py): counts and flags, never content.

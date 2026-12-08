@@ -2870,7 +2870,7 @@ forget a field).
 **Revisit if:** a provider really does cut a price tenfold and a day's wait matters (set the route's `price:` to
 apply it at once), or a list's legitimate changes are often out of bounds.
 
-## 101. Late ledger rows say which hour to recompute; the rollup remembers where it stopped
+## 100. Late ledger rows say which hour to recompute; the rollup remembers where it stopped
 
 **Why:** the hourly rollup recomputed the last 3 hours each cycle and nothing else, and the ClickHouse copy compared
 the last 3 hours and what it hadn't finished. Two things fell outside. A worker that was down for a night came back
@@ -2893,3 +2893,31 @@ recomputing everything nightly (hours of load on a large ledger, and wrong repor
 
 **Revisit if:** something other than the gateways writes old rows into the ledger in bulk (an import): it should note
 the hours once per hour, not per row, or run the full rollup after.
+
+## 101. No caller is more than a share of a learned-router training run
+
+**Why:** the learned router is one model for the organization, and its labels are things a client does: send a request
+again, raise the floor, stop an answer. Whoever sends the most requests writes the most labels. One user's 1,500
+ordinary requests, each followed by a raised floor (20% of the rows), moved another team's same-worded request from
+level 3 to 5 at full confidence, and the model passed its held-out check because the newest fifth was theirs too.
+Training also read only the newest `train_requests` rows, whoever sent them, so 20,000 cheap requests were the whole
+training set.
+
+**How:** a user's requests are at most `routing.learned.max_user_share` (5%) of a training run and a team's at most
+`max_team_share` (50%), of the requests and of those carrying a failure label. The limit is in the query that reads the
+rows, before the `train_requests` cut, in training itself, and again within the held-out fifth. A caller over it keeps
+that many requests, spread evenly over the period and with its labelled ones in proportion. The limit is never under
+twice an equal share, so one or two callers aren't cut and a small organization still trains. The success predictor's
+fitted layer (decision 62) trains on the same rows within the same shares.
+
+**Not chosen:** weighting each caller's requests down instead of dropping them (the ensemble halves, the held-out
+comparison and the thin-data rule all count requests; a second notion of size in each is more to get wrong than fewer
+rows); a limit on requests alone (at 5% of the requests the same attack still moved the level to 4: every one of its
+requests was a failure, against one in six of everyone else's, so the labels need the limit too); a fixed share
+whatever the number of callers (with three users nobody can be under 5%, and cutting everyone to the smallest user's
+count leaves nothing to train on); a model per team (most teams have too little traffic for one, and what one team
+learns about a kind of work is what the others want).
+
+**Revisit if:** real traffic shows the shares cutting much of an honest training window (a few heavy users are normal),
+or a caller within them still moving levels: then the labels' weights per caller, or training per team where a team
+has the volume, are the next steps. Small organizations get little from this limit; shadow mode is their check.

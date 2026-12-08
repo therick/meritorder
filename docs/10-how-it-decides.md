@@ -712,6 +712,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | **An agent loops** | The session stops at `max_session_usd`; a spend-spike alert fires when someone's hour is 5× their norm (and at least $5) |
 | **A provider's account can't cover the reply (HTTP 402)** | If it says how much it can (OpenRouter: "can only afford N tokens") and the client didn't set `max_tokens`, the same route is asked again for N (`x-meritorder-max-tokens-source: provider credit`), up to three times, since requests in flight reserve credit too and N can shrink between tries; otherwise the next backend |
 | **A request could cost more than `max_request_usd`** | With `max_tokens` set: cheaper candidates are used; if none fit, a 400 says what it could have cost. Without: the reply is allowed only as many tokens as fit under the limit. A request for several choices (`n`) counts each one |
+| **A request's `reasoning` or `output_config` isn't an object** | Refused with a 400 naming the field, on chat completions, messages and responses |
 | **A request asks for `service_tier: priority`** (or another tier billed above the list price) | Refused with a 400: the gateway has no price for it. `auto`, `default`, `standard_only` and `flex` pass |
 | **Provisioning fails or takes > 45 min** | Shut down, 30-min cooldown, alert; traffic stays on APIs. On Kubernetes, waiting for a GPU node isn't a failure (a cluster autoscaler may be adding one) until the 45 min pass |
 | **A spot replica is preempted** | The controller launches its SkyPilot cluster again (or the Kubernetes Deployment replaces the pod); if no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile |
@@ -745,12 +746,14 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | How `auto` chooses among models | expected_cost (the lowest expected total cost to finish the task; threshold before decision 62) | `routing.model_choice`; team `model_choice` |
 | Lowest chance at the level that cost per success and expected total cost accept | 0.6 | `routing.min_success_chance`; team `min_success_chance` |
 | What a failed attempt costs a person (expected total cost) | $1 (a minute at $60 an hour) for a level-5 agent task; a request puts a share at stake: a third for each level below 5, less under 8,000 tokens, all of it after a correction | `routing.human_cost_usd`; team `human_cost_usd` |
-| The success predictor's fitted layer | off (`shadow`: trained and recorded; `route`: used once it beat the benchmark prior on the newest fifth by more than twice the standard error); needs 200 task starts with an outcome | `routing.success.mode` |
+| The success predictor's fitted layer | off (`shadow`: trained and recorded; `route`: used once it beat the benchmark prior on the newest fifth by more than twice the standard error); needs 200 task starts with an outcome; stale, and the benchmark prior decides, once the feature key or the level rules change or it's older than the learned router's `max_age_days` | `routing.success.mode` |
 | Escalations per task (expected total cost) | 0, off (up to 2); when on, mid-task only after 3 failures in a row, else at a human message that carries on the task; never once a budget is 90% spent | `routing.cascade.max_escalations`, `failures_now` |
 | The learned router | off (`shadow`: compare, change nothing; `route`: use it when sure) | `routing.learned.mode` |
 | How sure the learned router must be for its level to be used | 0.8 | `routing.learned.min_confidence` |
 | A learned-router model is stale after | 30 days (0: never), or once the level rules or the feature key change | `routing.learned.max_age_days` |
 | Training the learned router | when asked (`meritorder router train`, Reports → Learned router → Train now); on the last 30 days, at most the newest 20,000 requests | `routing.learned.retrain_hours`, `train_days`, `train_requests` |
+| One caller's share of a training run | 5% a user, 50% a team, of the requests and of those with a failure label; never under twice an equal share (one or two callers aren't limited); 1: off | `routing.learned.max_user_share`, `max_team_share` |
+| Trained models kept | the one in use and the newest 20 | `routing.learned.keep_models` |
 | Training needs; a model is used if | 200 requests with an outcome, at least one of them with a signal; it beats the rules on the newest fifth by more than twice the standard error | fixed (`meritorder router train --min-examples`) |
 | What the learned router reads | the first and last 2,000 characters of the text the rules read, hashed into 65,536 buckets; named facts about the request | fixed |
 | Recorded request features are kept | 90 days | `routing.learned.keep_days` |

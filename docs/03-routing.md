@@ -385,6 +385,12 @@ flowchart LR
    logit P = prior logit + a + (b − 1) × prior logit + ability(model) + team + repository + project + opening prompt
    ```
 
+   Like the learned router's model, it goes stale: once the feature key changes (its triage buckets and repository
+   hashes are another key's), the level rules change (its calibration is of the prior at the levels the old rules
+   gave), or it's older than `routing.learned.max_age_days` (30). Then the benchmark prior decides and the reason says
+   so: `chance 71% (benchmark; the fitted layer v3 is stale (fitted 41 days ago, more than the 30 allowed), so the
+   benchmark decides)`. A layer fitted before this was recorded is checked on its key and age only.
+
    `a` and `b` calibrate the prior to what your outcomes count as success (most answers get no failure signal, so it's
    usually above the benchmark's chance). `ability` is each model's own record on your work: exploration's task starts a
    level down or up (decision 59) are what show a model off its level. The repository is the working directory Claude
@@ -629,10 +635,10 @@ after upgrading.
 
 | Signal | Seen when | Weight | How weak |
 |---|---|---|---|
-| A raised floor | The next request of the conversation sends a higher `X-Route-Floor` (or `X-Route-Hint: smart`) | 1.0 | The client said the level was too low. Few clients send it |
+| A raised floor | The next request of the conversation sends a higher `X-Route-Floor`, or an `X-Route-Hint: smart` the task didn't start with | 1.0 | The client said the level was too low. Few clients send it. A client that sends the hint on every request raised nothing: it only counts when it's new |
 | Sent again | The next request has every message unchanged after a successful answer: a regenerated answer | 0.6 | Some clients resend after a timeout of their own; a retry after an error doesn't count |
 | Stopped | The client disconnected while the answer streamed (Esc in Claude Code) | 0.4 | Often a wrong direction, sometimes the person had read enough |
-| Asked again elsewhere | The conversation's last answer, then the same person's first request in a new session within 15 minutes shares at least half its hashed words | 0.3 | Inferred, not seen; subagents and side requests are left out (their conversations end by design) |
+| Asked again elsewhere | The conversation's last answer, then the same person's first request in a new session within 15 minutes shares at least half its hashed words | 0.3 | Inferred, not seen; subagents and side requests are left out (their conversations end by design), and so are sessions the client didn't name (no session header: the gateway makes the id from the first prompt, so every stateless call of a service filling one template would look like someone asking again) |
 | Corrected | The person's next prompt says the answer was wrong: "that's wrong", "undo", "revert", "you broke", "still failing", "not what I asked" ([coding outcomes](#coding-outcomes)) | 0.7 | A rule list over the prompt's first 1,000 characters: "revert the migration" as a new request matches too, and a polite "could you try another way" doesn't |
 | Tests failing at the end | The last test run after the task's last edit failed (pytest, jest, vitest, go test, cargo test, npm test, ...) | 0.5 | Often the agent gave up; sometimes the person took over, or the test was already failing |
 | Build broken at the end | The last build or type check after the last edit failed (tsc, mypy, cargo build, go build, make, ...), and no test passed after it | 0.4 | Agents usually fix their own build errors; one left at the end is the weaker sign |
@@ -777,23 +783,50 @@ flowchart LR
     ACT -- "next configuration reload" --> G
 ```
 
-1. Read the last `train_days` (30) of rows hashed with the current key, at most the newest `train_requests` (20,000).
+1. Read the last `train_days` (30) of rows hashed with the current key, at most the newest `train_requests` (20,000),
+   with each user's and each team's share of them limited first ([one caller's share](#one-callers-share-of-a-training-run)).
 2. Need at least 200 requests with an outcome, and at least one signal.
 3. Fit on the oldest four fifths, six times on different halves, and the rules alone (just the slope and intercept).
    Judged labels from those requests join the six fits at their weight, worked out on those requests only; the rules
    alone don't use them.
 4. Compare them on the newest fifth, held out: each model's cross-entropy after one shift per task type (so neither wins
-   by guessing how often failures would be noticed in the newest requests), paired request by request. The learned model
+   by guessing how often failures would be noticed in the newest requests), paired request by request. The same shares
+   hold within that fifth. The learned model
    is **used only if it's better by more than twice the standard error**. It also counts how many of those requests it
    would raise or lower at the confidence it needs.
 5. Fit the six on all of it and save them as a new version in `router_models`, active if step 4 passed. Gateways load
    the active version on their next configuration reload (within seconds). `meritorder router use <version|none>` or the
-   console's *Use this one* goes back to another.
+   console's *Use this one* goes back to another. Each version is about 2 MB of weights, so after a training the
+   store keeps the one in use and the newest `keep_models` (20) and deletes the rest.
 
 The fit is pure Python: AdaGrad for the weights, Newton's method for each task type's slope and intercept, a normal
 prior at zero on every weight. On a laptop it trains 6,000 short synthetic requests in about 4 seconds, and requests
 with long prompts (1,000 hashed words each) at about 20 seconds per thousand, so 20,000 of them take about 7 minutes.
 `train_requests` bounds that; it's the newest requests, since work and clients drift.
+
+#### One caller's share of a training run
+
+The labels are things a client does: send a request again, raise the floor, stop an answer. Whoever sends the most
+requests writes the most labels, and the model is one for the whole organization. Without a limit, one user's
+requests, each followed by a raised floor, moved another team's ordinary "fix the bug in X" from level 3 to 5 at full
+confidence, and passed the held-out check because the newest fifth was mostly theirs too. So (decision 101):
+
+- No user's requests are more than `max_user_share` (5%) of a training run, and no team's more than `max_team_share`
+  (50%). The same shares hold among the requests that carry a failure label (an outcome signal or a refusal): a caller
+  well within its share of the requests can still be most of the failures.
+- The limit applies before the `train_requests` cut (in the query that reads the rows), so a caller that sends 20,000
+  requests can't push everyone else's out of the window: older rows from other callers take their place.
+- It applies again within the newest fifth, the held-out check.
+- A caller over a limit keeps that many of its requests, spread evenly over the period, labelled and unlabelled in the
+  proportion it had them: how often its own requests fail isn't changed by the cut.
+- With few callers a small share can't be met by anyone (two users can't each be under 5%), so the limit is never under
+  twice an equal share: one or two users (or teams) aren't limited, five users may have 40% each, and the configured
+  share is what binds from 40 users up. A small organization still trains; the limit is worth less there, and one
+  person in a team of five can still move the levels. Shadow mode and the held-out check are what's left.
+- The success predictor's fitted layer trains on the same rows within the same shares.
+
+A training run's metrics say what the limits took out (`shares`: rows read, rows dropped, the most one user and one
+team kept). Set either share to 1 to turn it off.
 
 The worker also deletes rows older than `keep_days` (90), whatever the mode. Each row's words are stored as 2-byte
 bucket numbers, so a row with a long prompt takes about 2 KB. Claude Code's side requests that are capped at level 1 aren't recorded
@@ -851,6 +884,8 @@ changes a decision, and that every fallback works. What they can't show:
   for the slope to be learned rather than taken from Epoch's scale;
 - whether the rules are right on average, which the model assumes;
 - whether "asked again elsewhere" (15 minutes, half the words) means giving up;
+- whether 5% a user and 50% a team are the right shares for your traffic: how much of a real training window they
+  take out, and how much one caller within them can still move a level;
 - how well judges' verdicts agree with what people did, what samples really cost against the estimate, and whether the
   default stronger side (`auto` at level 5) is the right one to compare with (the tests mock every model call);
 - training time and the size of `route_features` at real volume, and inference time on production machines (about

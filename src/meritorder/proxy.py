@@ -36,7 +36,7 @@ from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, T
                      other_version, unpriced_message, uses_reported_cost)
 from .config import _allowed as allowed_by
 from .response_cache import cache_key, cacheable, replay_stream, wanted
-from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, request_echo, responses_to_chat
+from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, json_kind, request_echo, responses_to_chat
 from .formats.responses_tools import TOOLS_KEY, dropped_tools, fit_upstream, without_internal
 from .formats.thinking import fit_thinking
 from .formats.responses_upstream import PROVIDER_CHAIN
@@ -144,6 +144,19 @@ def choices(body: dict, strict: bool = True) -> int:
             raise GatewayError(400, f"'n' must be a whole number from 1 to {MAX_CHOICES}", "invalid_request_error")
         return 1
     return n
+
+
+OBJECT_FIELDS = ("reasoning", "output_config")  # read as objects by routing, effort and the learned router
+
+
+def not_objects(body: Any) -> str | None:
+    """What to tell a client whose ``reasoning`` or ``output_config`` isn't an object, or None. Both are read as objects
+    well past the door (effort, translation, the learned router's features): a string there was a 500."""
+    if isinstance(body, dict):
+        for name in OBJECT_FIELDS:
+            if body.get(name) is not None and not isinstance(body[name], dict):
+                return f"'{name}' must be an object, not {json_kind(body[name])}"
+    return None
 
 
 def check_service_tier(body: dict) -> None:
@@ -603,6 +616,12 @@ class Gateway:
         self.set_learned(LearnedRouter(model, key, error))
         log.info("learned router: %s", f"model v{version}" if model else error or "no model yet")
 
+    def success_current(self) -> tuple[str, Any, float | None]:
+        """What the fitted layer has to match to be used (success.Predictor.stale): the feature key as loaded now, the
+        level rules as configured now, and the learned router's age limit. Read at each use, so a reload or a new key
+        counts from the next request."""
+        return self.learned.fv, self.cfg.routing.levels, self.cfg.routing.learned.max_age_days
+
     async def load_success(self, version: int | None) -> None:
         """Follow the success predictor's fitted layer (success.py, decision 62) while routing.success.mode is on: its stored
         document when its version changes. Off, or none trained: the benchmark prior alone (the routing reason says so)."""
@@ -622,7 +641,7 @@ class Gateway:
         except Exception as e:  # noqa: BLE001 (the benchmark prior decides meanwhile)
             log.exception("could not load the success model v%s", version)
             error = f"couldn't load success model v{version} ({type(e).__name__})"
-        self.router.success = Predictor(model, error)
+        self.router.success = Predictor(model, error, self.success_current)
         log.info("success predictor: %s", f"fitted layer v{version}" if model else error)
 
     def learn_tokens(self, model: str, sent: Estimate, reported: int) -> None:
@@ -863,6 +882,8 @@ class Gateway:
         (responses_ws.py) and compaction (responses_compact.py) all come here, so each is routed, admitted, metered and
         stored the same way. ``tags``: ledger tags the gateway sets (RESERVED_TAGS)."""
         turn, echo = None, None
+        if (bad := not_objects(body)) is not None:
+            return self.reject(client_fmt, 400, bad, "invalid_request_error")
         if wire == "responses":
             from .stored.service import StoredError
 
@@ -1146,6 +1167,7 @@ class Gateway:
                       and self.router.carries_on(session, body, headers, prompt_tokens))
         if boundary and not continuing:
             session.learn_row = None  # a new task: what follows is about this one (set again if it gets a row)
+            session.hint = (headers.get("x-route-hint") or "").lower() or None  # what it started with (follow_up compares)
             session.explore = session.outcome = session.task = None
         context = None
         if boundary and not continuing and tracked and self.learned.key_loaded:
@@ -1518,10 +1540,13 @@ class Gateway:
         retried = bool(session.prefix_hash) and len(msgs) == session.msg_count and not compacted
         before = parse_floor(session.floor or "")
         asked = parse_floor(headers.get("x-route-floor", ""))
+        hint = (headers.get("x-route-hint") or "").lower()
         raised = None
         if asked and before and asked.level > before.level:
             raised = asked.level
-        elif before and (headers.get("x-route-hint") or "").lower() == "smart":
+        elif before and hint == "smart" and session.hint != "smart":
+            # Only a hint the task didn't start with: a client that sends it on every request raised nothing (the task's
+            # level already has it, or an explicit floor or a named model left it unused).
             raised = min(5, before.level + 1)
         if (retried or raised) and session.learn_row:
             self.spawn(self.store.mark_route_outcome(session.learn_row, retried=retried, floor_raised=raised))

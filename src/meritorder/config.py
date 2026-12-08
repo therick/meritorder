@@ -1448,7 +1448,14 @@ class LearnedRouterConfig(BaseModel):
     train_days: int = Field(default=30, ge=1)  # how far back training reads
     # ...and at most this many of those requests, the newest: training is pure Python, and memory and time grow with it.
     train_requests: int = Field(default=20_000, ge=100)
+    # No user's requests are more than this share of a training run, and no team's more than that one (1: no limit).
+    # Applied before the train_requests cut and again to the held-out check, so one caller's traffic can't decide the
+    # level of everyone's requests. With few users or teams the limit is twice an equal share instead (decision 101).
+    max_user_share: float = Field(default=0.05, gt=0, le=1)
+    max_team_share: float = Field(default=0.5, gt=0, le=1)
     keep_days: int = Field(default=90, ge=1)  # request features older than this are deleted
+    # Trained models kept in the store: the one in use and the newest this many. Older ones are deleted after a training.
+    keep_models: int = Field(default=20, ge=1)
 
     @field_validator("max_age_days", "retrain_hours", mode="before")
     @classmethod
