@@ -40,11 +40,14 @@ async def call(client: httpx.AsyncClient, auth: BackendAuthProvider, who: str, m
         hdrs = await auth.apply(method, url, dict(headers or {}), content)
         r = await client.request(method, url, content=content or None, headers=hdrs)
     except httpx.HTTPError as e:
-        raise BackendError(502, f"{who}: {what or 'batch'}: {type(e).__name__}: {e}", retryable=True)
+        # No connection: nothing reached the provider. Any other transport error (a read timeout, a dropped connection)
+        # may come after the provider acted on the request (providers.BatchAPI.create).
+        raise BackendError(502, f"{who}: {what or 'batch'}: {type(e).__name__}: {e}", retryable=True,
+                           unreachable=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)))
     except BackendError:
         raise
-    except Exception as e:  # credentials and the like
-        raise BackendError(502, f"{who}: {what or 'batch'}: {type(e).__name__}: {e}", retryable=True)
+    except Exception as e:  # credentials and the like: nothing was sent
+        raise BackendError(502, f"{who}: {what or 'batch'}: {type(e).__name__}: {e}", retryable=True, unreachable=True)
     if r.status_code >= 400:
         raw = r.content
         try:

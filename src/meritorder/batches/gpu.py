@@ -38,7 +38,7 @@ from datetime import UTC, datetime, timedelta
 
 from ..backends import BackendError
 from ..pricing import chargeback
-from .providers import BatchAPI, LostLease, Outcome, Polled, Submitted, _jsonl, submit_within
+from .providers import BatchAPI, LostLease, Outcome, Polled, Submitted, Unconfirmed, _jsonl, submit_within
 
 log = logging.getLogger("meritorder.batches")
 
@@ -293,7 +293,7 @@ class GpuRunner:
             api = self.poller.api(backend)
             for chunk in _split(api, group):
                 jid = f"bj_{uuid.uuid4().hex[:24]}"
-                new = {"id": jid, "batch_id": b["id"], "backend": backend, "api": api.name, "model": model or None, "endpoint": "chat",
+                new = {"id": jid, "batch_id": b["id"], "created_at": datetime.now(UTC), "backend": backend, "api": api.name, "model": model or None, "endpoint": "chat",
                        "status": "submitting", "request_count": len(chunk), "estimated_cost": sum(fb.get("estimate") or 0 for _, fb in chunk),
                        "prices": {f"{fb['model']}|{fb['upstream_model']}": fb["prices"] for _, fb in chunk},
                        "provider": {"format": fb_format(chunk), "handed_from": job["id"]}}
@@ -315,6 +315,15 @@ class GpuRunner:
                     # The time the gateway's own submission gets (service.SUBMIT_LIMIT): inside poller.STUCK, after which a
                     # worker takes a job still "submitting" for one whose submitter stopped.
                     sub = await submit_within(api, new, [(f"r{ln['idx']}", fb["body"]) for ln, fb in chunk], SUBMIT_LIMIT.total_seconds())
+                except Unconfirmed as e:
+                    # The provider may have the job: the requests stay on it, "submitting", and the worker adopts the
+                    # provider's job or fails it (decision 108). Not refused, so they don't run anywhere else.
+                    log.warning("batch job %s: handing %d requests from %s to %s: %s; the worker looks for it", job["id"], len(chunk),
+                                job["backend"], backend, e.message)
+                    await self.ctx.store.update_batch_job(jid, provider={**new["provider"], "unconfirmed": e.message[:300]},
+                                                          next_poll_at=datetime.now(UTC) + timedelta(seconds=self.cfg.batches.poll_seconds))
+                    moved[backend] = moved.get(backend, 0) + len(chunk)
+                    continue
                 except (BackendError, TimeoutError) as e:
                     message = e.message if isinstance(e, BackendError) else (
                         f"{backend}: the provider didn't take the job within {SUBMIT_LIMIT.total_seconds() / 60:g} minutes")

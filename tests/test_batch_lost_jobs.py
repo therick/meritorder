@@ -15,7 +15,7 @@ from test_batch_service import lines, poll, setup  # noqa: F401 (setup: the fixt
 from meritorder.backends.auth import BackendAuthProvider
 from meritorder.backends.http import OpenAIBackend
 from meritorder.batches import poller as poller_mod
-from meritorder.batches.providers import batch_api_for, submit_within
+from meritorder.batches.providers import Unconfirmed, batch_api_for, submit_within
 from meritorder.config import BackendConfig
 from meritorder.store import MemoryStore
 
@@ -29,7 +29,10 @@ def openai_api(handler, store=None):
     return batch_api_for(b, SETTINGS, store)
 
 
-async def test_a_submission_cut_short_deletes_its_upload():
+async def test_a_create_call_cut_short_keeps_its_upload_and_looks_the_job_up():
+    """The create call got no answer: the provider may have made the job, which reads the upload, so the upload stays
+    and the provider is asked for the job by its tag. With none (yet), Unconfirmed: the worker keeps looking, and deletes
+    the upload when it gives up (test_batch_orphans.py)."""
     seen: list[tuple[str, str]] = []
 
     async def provider(request: httpx.Request) -> httpx.Response:
@@ -38,17 +41,21 @@ async def test_a_submission_cut_short_deletes_its_upload():
             return httpx.Response(200, json={"id": "file-in"})
         if request.method == "POST" and request.url.path == "/v1/batches":
             await asyncio.sleep(3600)  # the create call never answers
+        if request.method == "GET" and request.url.path == "/v1/batches":
+            return httpx.Response(200, json={"data": [], "has_more": False})
         return httpx.Response(200, json={})
 
     api = openai_api(provider)
-    with pytest.raises(TimeoutError):
+    job = dict(JOB)
+    with pytest.raises(Unconfirmed):
         await submit_within(
             api,
-            dict(JOB),
+            job,
             [("r0", {"model": "m-1", "messages": [{"role": "user", "content": "hi"}]})],
             0.05,
         )
-    assert ("DELETE", "/v1/files/file-in") in seen
+    assert ("GET", "/v1/batches") in seen and not [m for m, _ in seen if m == "DELETE"]
+    assert job["provider"]["input_file_id"] == "file-in"
 
 
 async def test_the_providers_job_id_is_stored_as_soon_as_it_is_known_and_a_cut_short_submission_cancels_it(
@@ -71,9 +78,10 @@ async def test_the_providers_job_id_is_stored_as_soon_as_it_is_known_and_a_cut_s
 
     async def slow_after_recording(job_id, *a, **kw):
         out = await update(job_id, *a, **kw)
-        await asyncio.sleep(
-            3600
-        )  # the submitter stalls right after the id is on the row
+        if "provider_id" in kw:
+            await asyncio.sleep(
+                3600
+            )  # the submitter stalls right after the id is on the row
         return out
 
     monkeypatch.setattr(store, "update_batch_job", slow_after_recording)

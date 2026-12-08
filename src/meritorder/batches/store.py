@@ -232,6 +232,11 @@ class MemoryBatches:
         j = self._jobs.get(job_id)
         return copy.deepcopy(j) if j else None
 
+    async def batch_job_for_provider(self, backend: str, provider_id: str) -> dict | None:
+        """The job that follows this provider job, if any (a lookup that matches without a tag must not take it)."""
+        j = next((j for j in self._jobs.values() if j["backend"] == backend and j.get("provider_id") == provider_id), None)
+        return copy.deepcopy(j) if j else None
+
     async def update_batch_job(self, job_id: str, owner: str | None = None, release: bool = False, **fields) -> dict | None:
         """``owner``: change it only while this worker holds its lease. ``release``: give the lease back."""
         j = self._jobs.get(job_id)
@@ -460,6 +465,11 @@ class PostgresBatches:
     async def get_batch_job(self, job_id: str) -> dict | None:
         async with self.pool.acquire() as c:
             row = await c.fetchrow("SELECT * FROM batch_jobs WHERE id=$1", job_id)
+        return dict(row) if row else None
+
+    async def batch_job_for_provider(self, backend: str, provider_id: str) -> dict | None:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("SELECT * FROM batch_jobs WHERE backend=$1 AND provider_id=$2 LIMIT 1", backend, provider_id)
         return dict(row) if row else None
 
     async def update_batch_job(self, job_id: str, owner: str | None = None, release: bool = False, **fields) -> dict | None:
