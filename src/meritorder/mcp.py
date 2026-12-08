@@ -54,6 +54,9 @@ MAX_REQUEST = 4 * 1024 * 1024  # a JSON-RPC message from a client
 MAX_RESPONSE = 32 * 1024 * 1024  # a JSON answer, or one event of a stream
 SESSION_TTL = 24 * 3600  # a server session's owner is kept this long after its last use
 PIN_CACHE_SECONDS = 30  # how soon another gateway sees an admin's approval
+LISTED_TTL = 24 * 3600  # a server's tool names, as last listed, are kept this long (each listing renews it)
+LIST_PAGES = 50  # of a tool list the gateway asks for itself
+LIST_ID = "meritorder-tools-list"
 DEFINITION_FIELDS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
 # The server's instructions are pinned under this name, beside its tools (no tool may have it: tools() leaves one out).
 INSTRUCTIONS = "(server instructions)"
@@ -224,14 +227,36 @@ class McpGateway:
 
     # ------------------------------------------------------------------ checks
 
-    async def check_call(self, srv, team, p: Principal, msg: dict, call: Call) -> tuple[str, str] | None:
-        """Why this tools/call is refused (a reason code, and a message for the agent), or None. Findings go on ``call``."""
+    async def check_call(self, srv, team, p: Principal, msg: dict, call: Call, up_headers: dict | None = None) -> tuple[str, str] | None:
+        """Why this tools/call is refused (a reason code, and a message for the agent), or None. Findings go on ``call``.
+        ``up_headers``: what the gateway sends the server for this caller, to ask it for its tool list when none is known."""
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         tool = call.tool
         if not tool:
             return None  # the server answers a malformed call itself
         if not team.mcp.allows_tool(srv.name, tool):
             return "not_allowed", f"team '{p.team}' may not use {srv.name}/{tool}"
+        # The arguments are read before anything is asked of the server and before the rate limits are counted: a call
+        # refused for a key in it was never made, and uses up none of the person's calls.
+        text = _strings({k: v for k, v in params.items() if k != "name"})  # the arguments, and anything sent beside them
+        for kind in hidden_kinds(text):
+            call.findings[kind] = 1
+        if team.mcp.secrets != "off":
+            keys = secret_kinds(text)
+            if keys:
+                call.findings["secret_in_arguments"] = len(keys)
+                if team.mcp.secrets == "block":
+                    return "secret_in_arguments", (f"its arguments hold what looks like a key ({', '.join(sorted(keys))}); keys aren't sent to tool servers "
+                            "through Merit Order")
+        # Only a name the server itself lists, exactly as it lists it, is sent on: the allow-list and the pins are checked
+        # against that name, and a server that matches names loosely ("Forbidden" for "forbidden") would otherwise run
+        # a tool they were never asked about.
+        names = await self.listed(srv, up_headers)
+        if names is None:
+            return "list_unavailable", (f"Merit Order couldn't read {srv.name}'s tool list to check this tool's name; reconnect to the "
+                                        "server and try again")
+        if tool not in names:
+            return "not_listed", f"{srv.name} lists no tool named '{tool[:200]}' (tool names are matched exactly)"
         if srv.pinning == "enforce":
             row = (await self.pins.rows(srv.name)).get(tool)
             status = pin_status(row) if row is not None else ("new" if srv.new_tools == "hold" else "approved")
@@ -250,16 +275,69 @@ class McpGateway:
                 if n > lim.calls:
                     return "rate_limited", (f"{p.user_id} is limited to {lim.calls} call{'s' if lim.calls != 1 else ''} of {lim.tools} "
                                             f"a{'n' if lim.per == 'hour' else ''} {lim.per} (team '{p.team}'); try again later")
-        text = _strings({k: v for k, v in params.items() if k != "name"})  # the arguments, and anything sent beside them
-        for kind in hidden_kinds(text):
-            call.findings[kind] = 1
-        if team.mcp.secrets != "off":
-            keys = secret_kinds(text)
-            if keys:
-                call.findings["secret_in_arguments"] = len(keys)
-                if team.mcp.secrets == "block":
-                    return "secret_in_arguments", (f"its arguments hold what looks like a key ({', '.join(sorted(keys))}); keys aren't sent to tool servers "
-                            "through Merit Order")
+        return None
+
+    # ------------------------------------------------------------------ the server's tool names
+
+    async def saw(self, srv, tools: list) -> None:
+        """Remember the names in a tools/list answer (one page of it, perhaps): what a tools/call may name."""
+        key = f"mcp:tools:{srv.name}"
+        names = {t["name"] for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] != INSTRUCTIONS}
+        known = await self.gw.state.get_json(key)
+        await self.gw.state.set_json(key, sorted(names | set(known if isinstance(known, list) else [])), ttl=LISTED_TTL)
+
+    async def listed(self, srv, up_headers: dict | None) -> set[str] | None:
+        """The tool names the server lists: as the gateway last passed them to a client, or, when it holds none (a call
+        with no listing before it, a restart without Redis), as the server answers the gateway now. None: neither."""
+        known = await self.gw.state.get_json(f"mcp:tools:{srv.name}")
+        if isinstance(known, list):
+            return set(known)
+        if up_headers is None:
+            return None
+        tools = await self._fetch_tools(srv, up_headers)
+        if tools is None:
+            return None
+        if srv.pinning != "off":
+            for t in tools:
+                if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] != INSTRUCTIONS:
+                    await self.pins.see(srv, t)
+        await self.saw(srv, tools)
+        return set(await self.gw.state.get_json(f"mcp:tools:{srv.name}") or [])
+
+    async def _fetch_tools(self, srv, up_headers: dict) -> list | None:
+        """The server's tools/list, every page, asked for by the gateway as this caller (its session, its credential)."""
+        headers = {**up_headers, "content-type": "application/json", "accept": "application/json, text/event-stream"}
+        headers.pop("last-event-id", None)
+        tools: list = []
+        cursor = None
+        client = self.client()
+        for _ in range(LIST_PAGES):
+            ask = {"jsonrpc": "2.0", "id": LIST_ID, "method": "tools/list", **({"params": {"cursor": cursor}} if cursor else {})}
+            try:
+                resp = await client.send(client.build_request("POST", srv.url, headers=headers, content=json.dumps(ask).encode(),
+                                                              timeout=httpx.Timeout(min(srv.timeout_seconds, 30.0), connect=10.0)), stream=True)
+                try:
+                    if resp.status_code >= 300:
+                        return None
+                    ctype = media_type(resp.headers.get("content-type", ""))
+                    if ctype == "text/event-stream":
+                        answer = await _list_answer(resp)
+                    elif ctype == "application/json":
+                        answer = json.loads(await _read(resp, MAX_RESPONSE))
+                    else:  # as for an answer passed to a client: nothing else is read
+                        return None
+                finally:
+                    await resp.aclose()
+            except (httpx.HTTPError, ValueError, RecursionError) as e:
+                log.warning("could not read MCP server %s's tool list: %s", srv.name, type(e).__name__)
+                return None
+            res = answer.get("result") if isinstance(answer, dict) else None
+            if not isinstance(res, dict) or not isinstance(res.get("tools"), list):
+                return None
+            tools += res["tools"]
+            cursor = res.get("nextCursor")
+            if not isinstance(cursor, str) or not cursor:
+                return tools
         return None
 
     async def tools(self, srv, team, tools: list, findings: dict[str, int]) -> list:
@@ -348,6 +426,7 @@ class McpGateway:
         elif isinstance(res, dict):
             found: dict[str, int] = {}
             if isinstance(res.get("tools"), list):
+                await self.saw(srv, res["tools"])
                 res = {**res, "tools": await self.tools(srv, team, res["tools"], found)}
             if "instructions" in res:
                 res = await self.instructions(srv, res, found)
@@ -487,7 +566,7 @@ class McpGateway:
                 if m["method"] == "tools/call":
                     params = m.get("params") if isinstance(m.get("params"), dict) else {}
                     call = Call(tool=str(params.get("name") or ""), started=time.perf_counter(), request_bytes=len(content))
-                    why = await self.check_call(srv, team, p, m, call)
+                    why = await self.check_call(srv, team, p, m, call, up_headers)
                     if why:
                         self.finish(srv, p, call, "refused", reason=why[0])
                         refusals[key] = refused(m["id"], why[1])
@@ -633,6 +712,24 @@ class McpGateway:
         log.warning("MCP server %s sent an event that isn't a JSON-RPC message; not sent on", srv.name)
         self.note(srv, p, {"unreadable_event": 1})
         return b""
+
+
+async def _list_answer(resp: httpx.Response) -> Any:
+    """The answer to the gateway's own tools/list in an event stream: the first message with its id."""
+    data: list[str] = []
+
+    def message() -> Any:
+        msg = json.loads("\n".join(data))
+        data.clear()
+        return msg if isinstance(msg, dict) and msg.get("id") == LIST_ID and ("result" in msg or "error" in msg) else None
+
+    async for line in _lines(resp, MAX_RESPONSE):
+        text = line.decode()
+        if text.startswith("data:"):
+            data.append(text[5:].removeprefix(" "))
+        elif not text and data and (msg := message()) is not None:
+            return msg
+    return message() if data else None
 
 
 async def _lines(resp: httpx.Response, limit: int):

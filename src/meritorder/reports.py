@@ -418,6 +418,8 @@ def build_router(gateway) -> APIRouter:
     async def gpu_candidates(request: Request):
         """Chat models with open weights (an hf_id): the ones that could be self-hosted."""
         p = await principal(request)
+        if not p.at_least("team_lead"):  # as the GPU what-if it fills in
+            raise HTTPException(403, "team leads, finance, and admins only")
         team = gateway.cfg.team(p.team)
         return {"models": [{"id": m.name, "hf_id": m.hf_id, "quality": m.quality} for m in gateway.cfg.models
                            if m.kind == "chat" and m.hf_id and team.allows_model(m.name)]}

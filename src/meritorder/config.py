@@ -978,7 +978,12 @@ class TeamMcp(BaseModel):
         return _allowed(server, self.servers)
 
     def allows_tool(self, server: str, tool: str) -> bool:
-        return _allowed(server, self.servers) and _allowed(f"{server}/{tool}", self.tools)
+        """An exclusion matches whatever the case ("!docs/delete_*" also refuses docs/Delete_page: a server may match
+        tool names without case); what's allowed is matched exactly."""
+        name = f"{server}/{tool}"
+        if any(p.startswith("!") and fnmatch.fnmatchcase(name.casefold(), p[1:].casefold()) for p in self.tools):
+            return False
+        return _allowed(server, self.servers) and _allowed(name, self.tools)
 
 
 class AgentToolsConfig(BaseModel):

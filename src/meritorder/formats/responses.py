@@ -23,7 +23,8 @@ import uuid
 from typing import Any
 
 from ..pricing import Usage
-from .responses_tools import (ITEM_PREFIX, TOOLS_KEY, InputStream, ToolSet, chat_name, dumps, entry_for, history_call, input_file_part,
+from .responses_tools import (CLIENT_MAX_CALLS, HOSTED_ITEMS_KEY, ITEM_PREFIX, TOOLS_KEY, InputStream, ToolSet, chat_name, dumps, entry_for,
+                              history_call, input_file_part,
                               output_item, tool_output)
 from .shapes import json_kind
 from .sse import SSEEvent, event
@@ -216,6 +217,11 @@ def responses_to_chat(body: dict) -> dict:
             out["tool_choice"] = {"type": "function", "function": {"name": chat_name(tc.get("namespace"), tc.get("name") or "")}}
     registry = toolset.registry()
     if registry is not None:
+        cap = body.get("max_tool_calls")
+        if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 0):
+            raise ResponsesError(f"'max_tool_calls' must be a whole number, not {json_kind(cap) if not isinstance(cap, int) else cap}")
+        if cap:
+            registry[CLIENT_MAX_CALLS] = cap  # the client's own bound on built-in tool calls: a Responses backend gets it
         out[TOOLS_KEY] = registry
     fmt = text_format or {}
     if fmt.get("type") == "json_schema":
@@ -264,7 +270,9 @@ def chat_to_responses(resp: dict, model: str, rid: str | None = None, extra: dic
     choice = (resp.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
     finish = choice.get("finish_reason")
-    output: list[dict] = []
+    # The hosted-tool calls a Responses backend made (web_search_call...), as it wrote them: the client was charged for
+    # them, and reads what was searched or run from them. They come first, as the provider writes them before its answer.
+    output: list[dict] = [dict(item) for item in msg.get(HOSTED_ITEMS_KEY) or [] if isinstance(item, dict)]
     parts: list[dict] = []
     if msg.get("content"):
         parts.append({"type": "output_text", "text": msg["content"], "annotations": []})
@@ -405,6 +413,15 @@ class ChatToResponsesStream:
             self.usage = latest_openai_usage(self.usage, d["usage"])
         for ch in d.get("choices") or []:
             delta = ch.get("delta") or {}
+            for item in delta.get(HOSTED_ITEMS_KEY) or []:
+                # A hosted-tool call the backend made and finished (responses_upstream): the client gets the item whole.
+                if isinstance(item, dict):
+                    out += self._close_msg()
+                    item = dict(item)
+                    self.output.append(item)
+                    idx = len(self.output) - 1
+                    out.append(self._ev("response.output_item.added", output_index=idx, item={**item, "status": "in_progress"}))
+                    out.append(self._ev("response.output_item.done", output_index=idx, item=item))
             if delta.get("content"):
                 out += self._write("output_text", delta["content"])
             if isinstance(delta.get("refusal"), str) and delta["refusal"]:

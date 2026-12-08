@@ -306,7 +306,7 @@ async def test_chunking_strategy_as_the_sdk_sends_it_and_long_speaker_references
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files={"file": ("a.wav", wav(2), "audio/wav")},
                           data={"model": "whisper", "chunking_strategy[type]": "server_vad", "chunking_strategy[silence_duration_ms]": "500",
                                 "chunking_strategy[threshold]": "0.5"})
-    assert r.status_code == 400 and "no chunking_strategy on openai" in r.text  # read, and checked like the JSON form: Whisper has none
+    assert r.status_code == 400 and "chunking_strategy isn't offered by an OpenAI-style transcription API" in r.text  # read, and checked like the JSON form: Whisper has none
     gateway.cfg.model("whisper").features = ["chunking", "known_speakers"]
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files={"file": ("a.wav", wav(2), "audio/wav")},
                           data={"model": "whisper", "chunking_strategy[type]": "server_vad", "chunking_strategy[silence_duration_ms]": "500",

@@ -392,6 +392,10 @@ UNPRICED = "OpenAI charges for each call, and this route has no price for it (pr
 # the per-request cost limit has a worst case to count.
 HOSTED_CALLS_CAP = 50
 HOSTED_CALLS_KEY = "hosted_tool_calls"  # in a converted reply's usage: {tool: calls}
+# In a converted reply's message (or a chunk's delta): the hosted-tool call items as the provider wrote them, so a
+# Responses client gets the web_search_call (and so on) it was charged for (formats/responses.py puts them back).
+HOSTED_ITEMS_KEY = "hosted_items"
+CLIENT_MAX_CALLS = "client_max_tool_calls"  # in TOOLS_KEY: the request's own max_tool_calls
 _CLIENT_CALLS = ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call", "mcp_call", "mcp_approval_request")
 
 
@@ -429,6 +433,23 @@ def hosted_calls(output: list | None) -> dict[str, int]:
             containers.add(item["container_id"])
         counts[kind] = counts.get(kind, 0) + 1
     return counts
+
+
+def hosted_item(item) -> bool:
+    """An output item that is a hosted tool's call (web_search_call, code_interpreter_call, mcp_call...): made and
+    finished at the provider, with nothing in Chat Completions to carry it."""
+    t = item.get("type") if isinstance(item, dict) else None
+    return isinstance(t, str) and t.endswith("_call") and t not in ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call")
+
+
+def calls_cap(registry: dict | None, charged: bool) -> int | None:
+    """The ``max_tool_calls`` a Responses backend is sent: the request's own, and where hosted tools are charged per
+    call never more than HOSTED_CALLS_CAP (the worst case the cost limit counts)."""
+    asked = (registry or {}).get(CLIENT_MAX_CALLS)
+    asked = asked if isinstance(asked, int) and not isinstance(asked, bool) and asked >= 1 else None
+    if charged:
+        return min(asked, HOSTED_CALLS_CAP) if asked else HOSTED_CALLS_CAP
+    return asked
 
 
 def place_hosted(registry: dict | None, fmt: str, api: str = "chat", base_url: str = "",
@@ -483,8 +504,9 @@ def fit_upstream(up: dict, body: dict, fmt: str, api: str = "chat", base_url: st
         gone = {(spec.get("type"), spec.get("name")) for spec in registry["hosted"]
                 if hosted_kind(spec.get("type") or "") not in FREE_HOSTED and hosted_kind(spec.get("type") or "") not in (priced or {})}
         sent = {**registry, "native": [t for t in registry.get("native") or [] if (t.get("type"), t.get("name")) not in gone]}
-        if charged_hosted(registry, priced):
-            sent["max_tool_calls"] = HOSTED_CALLS_CAP
+        cap = calls_cap(registry, bool(charged_hosted(registry, priced)))
+        if cap:
+            sent["max_tool_calls"] = cap
         up[TOOLS_KEY] = sent
     return dropped
 

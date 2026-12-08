@@ -39,11 +39,12 @@ from .config import _allowed as allowed_by
 from .formats.shapes import bad_shape
 from .response_cache import cache_key, cacheable, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, json_kind, request_echo, responses_to_chat
-from .formats.responses_tools import HOSTED_CALLS_CAP, TOOLS_KEY, charged_hosted, dropped_tools, fit_upstream, without_internal
+from .formats.responses_tools import TOOLS_KEY, calls_cap, charged_hosted, dropped_tools, fit_upstream, without_internal
 from .formats.thinking import fit_thinking
 from .formats.responses_upstream import PROVIDER_CHAIN
 from .formats.sse import SSEEvent, event
 from .failover import CutOff, Reader, _started, check_body, error_in, start_stream
+from .guards import server_cut
 from .classifier import _recent_user_text, parse_floor
 from .learned import KEY_ENV, KEY_SETTING, LearnedRouter, Model, new_key
 from .judged import JUDGED_TAG, JudgedLabels, Sample, reply_text
@@ -136,6 +137,11 @@ MAX_CHOICES = 128  # OpenAI's own limit for ``n``
 # ``service_tier`` values that cost the route's price or less. ``priority`` (OpenAI) costs more per token than any price
 # the gateway holds, so it's refused rather than sent unpriced; ``flex`` costs less and is recorded at the route's price.
 PRICED_SERVICE_TIERS = {"auto", "default", "standard", "standard_only", "flex"}
+
+
+def one_reply(backend: Backend) -> bool:
+    """A backend whose API writes one reply a request, whatever ``n`` asks for: Claude's, Gemini's, the Responses API."""
+    return backend.format == "anthropic" or getattr(backend.cfg, "api", "chat") in ("gemini", "responses")
 
 
 def choices(body: dict, strict: bool = True) -> int:
@@ -455,6 +461,7 @@ class Gateway:
         self.config_version: int | None = None
         self.file_cfg = cfg  # the YAML-file config, used until a version is saved in the database
         self._tasks: set[asyncio.Task] = set()
+        self.stopping = False  # the server has cut the requests still open at shutdown (guards.Stopping)
         self._placements_pruned: dict[str, float] = {}  # GPU server without `serve` -> when this gateway last pruned it
         self._retired: dict[asyncio.Task, list[Backend]] = {}  # replaced backends, closed after a grace period
         self.gateway_id = f"{socket.gethostname()}-{os.getpid()}"
@@ -1320,12 +1327,15 @@ class Gateway:
         # An eval run's key may pin too: a run measures each model on one route (its own provider's API).
         if pinned and not (principal.at_least("admin") or principal.tags.get("eval_run")):
             raise GatewayError(403, "only admins can pin a backend with X-MeritOrder-Backend", "permission_error")
-        narrowed = self.narrow(decision, team, session, principal, pinned)
-        if narrowed.get("flagged") is False and decision.auto and not route_args["boundary"]:
+        # Several replies in one request (chat completions' n): only a Chat Completions backend writes them.
+        replies = choices(body, strict=False) if client_fmt == "openai" and not wire else 1
+        narrowed = self.narrow(decision, team, session, principal, pinned, replies)
+        if (narrowed.get("flagged") is False or narrowed.get("replies") is False) and decision.auto and not route_args["boundary"]:
             # Flagged in the middle of a task (a prompt beside a tool result), with the session kept on a model that isn't
-            # one of the safe ones: decided again as a task start, so it can move to one.
+            # one of the safe ones: decided again as a task start, so it can move to one. The same for several replies
+            # asked of a session kept on a model that writes one.
             decision = self.router.decide(**{**route_args, "boundary": True})
-            narrowed = self.narrow(decision, team, session, principal, pinned)
+            narrowed = self.narrow(decision, team, session, principal, pinned, replies)
         if narrowed.get("flagged") is False:
             raise GatewayError(400, f"this request was flagged by moderation ({what}), and none of the models team '{team.name}' "
                                     "sends flagged requests to (moderation.safe_models) can take it", "invalid_request_error")
@@ -1380,7 +1390,7 @@ class Gateway:
             if not within and ((decision.explore and decision.explore.get("arm") != "served") or decision.escalation):
                 # Exploring or escalating must never be why a request is refused: route it as it would have gone.
                 decision = self.router.decide(**route_args)
-                self.narrow(decision, team, session, principal, pinned)
+                self.narrow(decision, team, session, principal, pinned, replies)
                 decision.candidates = check_price_options(body, decision.candidates)
                 within = [c for c in decision.candidates if worst(c) <= max_usd and self.output_allowance(body, c, tokens(c))[0] > 0]
             if not within and decision.candidates:
@@ -1541,7 +1551,7 @@ class Gateway:
                         # As a task start (boundary), so a session kept on this model can move; all else as the first time.
                         again = self.router.decide(**{**route_args, "requested": decision.requested, "prompt_tokens": bigger_est,
                                                       "boundary": True})
-                        self.narrow(again, team, session, principal, pinned)
+                        self.narrow(again, team, session, principal, pinned, choices(body, strict=False) if client_fmt == "openai" and not wire else 1)
                         bigger = [c for c in again.candidates if roomier(c) and (max_usd is None or worst(c) <= max_usd)]
                     if decision.auto and bigger:
                         failed_over.append(f"{cand.backend.name}/{cand.route.model} prompt too long")
@@ -1569,9 +1579,10 @@ class Gateway:
                 self.failed_attempt(*cut)
                 cut = None
             ctx.provider_chained = resp.provider_chained
-            # A stream committed to before any content (routing.stream_commit_seconds) hasn't worked yet: its success is
-            # counted when content starts, and a failure before or after that is counted against the backend (stream()).
-            if resp.events is None or resp.content_started:
+            # A stream hasn't worked until it has ended as a reply does: its success is counted then, and a failure before
+            # that (an error in it, a cut-off) is counted against the backend (stream_response). Counted here, at the
+            # hand-over, a backend that broke every stream after its first words was cleared by each one and never skipped.
+            if resp.events is None:
                 self.backend_worked(cand.backend, cand.route.model)
             ctx.refused_by = list(refused)
             ctx.failed_over = failed_over
@@ -1581,6 +1592,8 @@ class Gateway:
             if decision.auto and team.refusal_fallback and others and attempts < self.cfg.routing.max_attempts:
                 was_refused, resp, usage = await self.detect_refusal(resp, cand.backend.format, stream)
                 if was_refused:
+                    if stream:  # a refusal is an answer: the backend worked (a reply read whole was counted above)
+                        self.backend_worked(cand.backend, cand.route.model)
                     log.info("%s refused an auto request; retrying on another model", cand.model.name)
                     refused.append(cand.model.name)
                     # Its cost with no baseline of its own: the answer's row carries the one baseline the request has.
@@ -1864,16 +1877,20 @@ class Gateway:
         resp.events = replay()
         return False, resp, tracker.usage
 
-    def narrow(self, decision: Decision, team: TeamConfig, session: Session, principal: Principal, pinned: str | None) -> dict[str, Any]:
+    def narrow(self, decision: Decision, team: TeamConfig, session: Session, principal: Principal, pinned: str | None,
+               replies: int = 1) -> dict[str, Any]:
         """Narrow a routing decision's candidates by what the router doesn't know, in place. Every decision of a request
         goes through here, the first and any made again, so a second decision can't reach a model the first couldn't:
 
         - a task moderation flagged (mode ``route``) goes only to ``moderation.safe_models``;
         - a session that has read untrusted content goes only to ``screening.untrusted_models``, when one can take it;
-        - a pinned backend (X-MeritOrder-Backend) is the only one.
+        - a pinned backend (X-MeritOrder-Backend) is the only one;
+        - an ``auto`` request for several replies (``replies``: chat completions' ``n`` above 1) goes only to backends
+          that write several: not Claude's API, Gemini's or the Responses API, which write one a request. When no other
+          can take it the candidates stay, and the request is refused by name as one for a named model is.
 
-        Returns what the caller reports: ``flagged`` (False when no safe model is left: the request is refused) and
-        ``untrusted`` ("routed" or "unavailable")."""
+        Returns what the caller reports: ``flagged`` (False when no safe model is left: the request is refused),
+        ``untrusted`` ("routed" or "unavailable") and ``replies`` (False when only one-reply backends are left)."""
         out: dict[str, Any] = {}
         mod = team.moderation
         if mod.mode == "route" and session.flagged:
@@ -1887,6 +1904,11 @@ class Gateway:
             out["untrusted"] = "routed" if safer else "unavailable"
         if pinned:
             decision.candidates = [c for c in decision.candidates if c.backend.name == pinned]
+        if replies > 1 and decision.auto and decision.candidates:
+            many = [c for c in decision.candidates if not one_reply(c.backend)]
+            if many:
+                decision.candidates = many
+            out["replies"] = bool(many)
         return out
 
     def output_allowance(self, body: dict, cand: Candidate, prompt_tokens: int = 0, price: Price | None = None) -> tuple[int, str]:
@@ -1950,7 +1972,8 @@ class Gateway:
         """The most this request can be charged on this candidate with this much output, for the per-request limit.
         The prompt counts at the highest price a prompt token can have: a cold prompt is written to the cache, at the
         cache-write price, or the 1-hour one when an hour marker is or will be sent (hour_marked). Hosted tools a
-        Responses backend is sent count at their cap of calls (HOSTED_CALLS_CAP), each at the dearest tool's price.
+        Responses backend is sent count at their cap of calls (HOSTED_CALLS_CAP, or the request's own max_tool_calls
+        when that's lower), each at the dearest tool's price.
         ``price``: the request's price at this prompt length, when the caller has it."""
         if price is None:
             price = self.request_price(body, cand).at(prompt_tokens)
@@ -1958,7 +1981,7 @@ class Gateway:
         if cand.backend.format == "openai" and cand.backend.cfg.api == "responses":
             charged = charged_hosted(body.get(TOOLS_KEY), price.hosted_tool_per_1k)
             if charged:
-                cost += HOSTED_CALLS_CAP * max(charged.values()) / 1000
+                cost += (calls_cap(body.get(TOOLS_KEY), True) or 0) * max(charged.values()) / 1000
         return cost
 
     def build_upstream(self, body: dict, client_fmt: str, cand: Candidate, sid: str, decision: Decision | None = None,
@@ -2228,10 +2251,15 @@ class Gateway:
         assert resp.events is not None
         src = Reader(resp.events)
         keepalive = self.cfg.routing.stream_keepalive_seconds or None
+        counted: list[bool] = []
 
         def failed_in_stream(e: BackendError) -> None:
             """A failure after the client got the stream: nothing can go elsewhere now, and the backend's breaker
-            hears of it as of one before (the same statuses as in the fallback loop)."""
+            hears of it as of one before (the same statuses as in the fallback loop). Once per stream: an error event
+            and then the connection breaking is one failed request."""
+            if counted:
+                return
+            counted.append(True)
             if e.retryable or e.status in NEXT_BACKEND_ON:
                 self.backend_failed(ctx.cand.backend, ctx.cand.route.model, e, ctx.cand.model, ctx.principal.user_id)
 
@@ -2254,9 +2282,10 @@ class Gateway:
                 return ANTHROPIC_PING if sent and ctx.client_fmt == "anthropic" and not ctx.wire else KEEPALIVE
 
             try:
-                if not begun:
+                if not begun and keepalive is not None:
                     # Committed to before any content (routing.stream_commit_seconds): bytes now, so the client and
-                    # whatever is between it and the gateway see a live connection while the model reasons.
+                    # whatever is between it and the gateway see a live connection while the model reasons. Not when
+                    # keepalives are turned off (routing.stream_keepalive_seconds: null).
                     yield KEEPALIVE
                     last = time.monotonic()
                 while True:
@@ -2277,10 +2306,7 @@ class Gateway:
                         # been had the error come before the client got the stream.
                         status, error = found[0], f"{ctx.cand.backend.name}: {found[1]}"
                         state.update(status=status, error=error)
-                        failed_in_stream(BackendError(status, error, retryable=status >= 500 or status in (408, 429)))
-                    if first and status < 400:
-                        # Committed to before any content, and here it is: the success that wasn't counted at the commit.
-                        self.backend_worked(ctx.cand.backend, ctx.cand.route.model)
+                        failed_in_stream(BackendError(status, error, retryable=status >= 500 or status in (408, 429), said=found[1]))
                     if sample is not None and sample.events is not None and (d := ev.json()) is not None:
                         sample.events.append(d)
                     # The guard may hold a tool call until it's complete, and replace it (response_guard.py).
@@ -2300,6 +2326,9 @@ class Gateway:
                     # The stream stopped without the event that ends a reply (a finish or stop reason, [DONE]): the
                     # provider or the connection cut it off. The client is told, and the ledger records a failure.
                     raise CutOff("the stream ended before the reply was finished")
+                if status < 400:
+                    # The reply ended as one does: only now has the backend worked (its breaker's count starts again).
+                    self.backend_worked(ctx.cand.backend, ctx.cand.route.model)
                 # After an error in the stream there is no normal finish: each API's stream ends with its error.
                 tail = converter.finish_events() if converter is not None and status < 400 else []
                 if to_responses is not None:
@@ -2308,10 +2337,22 @@ class Gateway:
                     await keep()
                 for o in tail:
                     yield o.encode()
-            except (asyncio.CancelledError, GeneratorExit):  # the client went away (HTTP), or stopped reading (WebSocket)
-                status, error = 499, "client disconnected"
+            except (asyncio.CancelledError, GeneratorExit) as e:
+                # The client went away (HTTP) or stopped reading (WebSocket); or the gateway is stopping, and the server
+                # cut the streams still open when its time was over (guards.Stopping sees that first and says so).
+                status, error = 499, "gateway stopping" if self.stopping or server_cut(e) else "client disconnected"
                 raise
             except Exception as e:  # upstream broke mid-stream
+                if status >= 400:
+                    # The provider's error was in the stream already, and the client has it: the connection breaking
+                    # after it is the same failure, not a second one to count or to tell the client of.
+                    log.warning("stream from %s ended after its error: %s: %s", ctx.cand.backend.name, type(e).__name__, e)
+                    if to_responses is not None:
+                        tail = to_responses.fail_events(error or "upstream error")
+                        await keep()
+                        for o in tail:
+                            yield o.encode()
+                    return
                 if isinstance(e, BackendError):  # a stream committed to before it sent anything, which then never did
                     status, error = e.status, e.message
                     failed_in_stream(e)

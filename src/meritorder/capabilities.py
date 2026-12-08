@@ -68,6 +68,31 @@ OPTIONS: dict[str, dict[str, str]] = {
 }
 
 
+# Each dialect in words, for a refusal: the names above are the gateway's own ("cohere" is the Cohere-style rerank API
+# that other providers serve, not Cohere's), and a person reading a 400 shouldn't need to know them.
+DIALECT_WORDS: dict[str, dict[str, str]] = {
+    "ocr": {"mistral": "Mistral's OCR API", "azure-di": "Azure Document Intelligence's read model",
+            "azure-di-layout": "Azure Document Intelligence's layout model", "vision": "a chat model reading the pages as images"},
+    "transcription": {"openai": "an OpenAI-style transcription API (Whisper and servers like it)", "mistral": "Mistral's transcription API"},
+    "speech": {"openai": "an OpenAI-style speech API", "mistral": "Mistral's speech API", "gemini": "Gemini's API"},
+    "image": {"openai": "an OpenAI-style images API", "openrouter": "OpenRouter's image API", "gemini": "Gemini's API"},
+    "rerank": {"cohere-api": "Cohere's own rerank API",
+               "cohere": "a Cohere-style rerank API as other providers serve it (OpenRouter, Jina, vLLM; not Cohere's own, which has it)",
+               "voyage": "Voyage's rerank API"},
+}
+
+
+def not_offered(kind: str, missing: list[str], model, name: str) -> str:
+    """Why a route can't take a request, in words: the options by the names a request uses, and whose API lacks them
+    (or that the model's own ``features`` in the config leave them out)."""
+    names = OPTIONS.get(kind, {})
+    what = ", ".join(names.get(f, f) for f in missing)
+    verb = "isn't" if len(missing) == 1 else "aren't"
+    if getattr(model, "features", None):
+        return f"{what} {verb} among this model's features (/v1/capabilities lists them)"
+    return f"{what} {verb} offered by {DIALECT_WORDS.get(kind, {}).get(name, name)}"
+
+
 def asked(kind: str, body: dict, edit: bool = False) -> set[str]:
     """The standard options a request asks for that not every model of its kind can honor."""
     want: set[str] = set()
@@ -150,8 +175,7 @@ def why_not(kind: str, model, backend, route, want: set[str]) -> str | None:
     missing = sorted(want - can(kind, model, backend, route))
     if not missing:
         return None
-    names = OPTIONS.get(kind, {})
-    return f"no {', '.join(names.get(f, f) for f in missing)} on {dialect(kind, backend, route)}"
+    return not_offered(kind, missing, model, dialect(kind, backend, route))
 
 
 def model_features(kind: str, model, backends: dict) -> list[str]:

@@ -116,9 +116,33 @@ def test_with_one_caller_enough_failures_in_a_row_open_the_breaker():
         assert b.record_failure(now, "m", 404, None, "x: No such File object: file-1", who="svc") is None
     out = b.record_failure(now, "m", 404, None, "x: No such File object: file-1", who="svc")
     assert out is not None and not b.healthy(now, "m") and b.healthy(now)  # the model, not the backend
+    assert out.until == now + 60  # a minute, for a 404 too: it may be one caller's doing (not a missing model's 5 minutes)
     # 0: only several callers open it.
     b = backend()
     assert not any(b.record_failure(now + i, "m", 403, None, DISABLED, who="svc", in_a_row=0) for i in range(200))
+
+
+def test_an_in_a_row_opening_is_a_minute_every_time_and_takes_a_whole_run_again():
+    """The run wasn't reset when the breaker opened: once it was tried again, each single 404 from the one caller opened
+    it again, for 10 minutes, then 20, then an hour."""
+    said = "File file_abc was not found."
+    for status, model in ((404, "m"), (403, None)):
+        b, t = backend(), 1000.0
+        outs = [b.record_failure(t, "m", status, None, f"x: {said}", who="mallory", said=said) for _ in range(SOFT_IN_A_ROW)]
+        assert outs[-1] is not None and outs[-1].until == t + 60
+        for _ in range(3):
+            t = outs[-1].until + 0.001  # the moment it's tried again
+            assert b.healthy(t, "m")
+            outs = [b.record_failure(t, "m", status, None, f"x: {said}", who="mallory", said=said) for _ in range(SOFT_IN_A_ROW)]
+            assert outs[:-1] == [None] * (SOFT_IN_A_ROW - 1) and b.skipped(t, "m").until == t + 60  # no doubling
+        assert b._failures == 0 and not b._model_failures  # nothing kept that would lengthen a real outage's wait
+
+
+def test_several_callers_still_get_the_usual_waits():
+    b, t = backend(), 1000.0
+    said = "File file_abc was not found."
+    outs = [b.record_failure(t, "m", 404, None, said, who=w, said=said) for w in ("a", "b", "a")]
+    assert outs[-1] is not None and outs[-1].until == t + 300
 
 
 async def test_the_number_in_a_row_is_a_setting(client, gateway, monkeypatch):
@@ -349,8 +373,8 @@ async def test_a_decision_made_again_and_narrowed_to_nothing_is_refused_in_words
     gw.router.rand = lambda: 0.03  # up: coding:4, which only big meets
     real, calls = gw.narrow, []
 
-    def narrow(decision, team, session, principal, pinned):
-        out = real(decision, team, session, principal, pinned)
+    def narrow(decision, team, session, principal, pinned, *more):
+        out = real(decision, team, session, principal, pinned, *more)
         calls.append(1)
         if len(calls) == 2:
             decision.candidates = []  # as a team's rules would, were they met only by the model explored

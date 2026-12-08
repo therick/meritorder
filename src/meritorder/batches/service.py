@@ -642,6 +642,12 @@ class Batches:
              "input_file_id": input_file["id"] if input_file else None, "request_count": len(lines), "estimated_cost": planned,
              "reserved_cost": planned, "reserve_month": month_key(now),
              "output_file_id": new_id("file-") if client_fmt == "openai" else None, "error_file_id": new_id("file-") if client_fmt == "openai" else None}
+        # The rows are put together before anything is reserved: this gives turns to other requests, and a request
+        # cancelled at one of them (the client went away) after the reservation would have kept it, with no batch.
+        rows = []
+        for ln in lines:
+            await turn()
+            rows.append(self._line_row(ln))
         await self._reserve(b, planned)  # the budget check seeded the counters, so this adds to the month's spend
         # Another batch may have reserved since that check: look again with this one counted, and refuse it if it no longer fits.
         try:
@@ -649,10 +655,6 @@ class Batches:
         except BatchError:
             await self._reserve(b, -planned)
             raise
-        rows = []
-        for ln in lines:
-            await turn()
-            rows.append(self._line_row(ln))
         try:
             await gw.store.create_batch(b, rows, [_public_job(j) for j in jobs])
         except BaseException:

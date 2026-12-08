@@ -1483,8 +1483,8 @@ one provider, and Codex can still fetch pages with its shell. Claude's newer `we
 newer models only and not on Vertex AI, and a route's model generation isn't known here. Passing the Responses body
 through to OpenAI untranslated: the rest of the pipeline (compression, cache shaping, failover to another provider)
 works on Chat Completions; restoring the tools and items keeps OpenAI's freeform tools without that. Turning Claude's
-searches into `web_search_call` items for the client: the Chat Completions layer has nowhere to carry them, and the
-answer's text is what Codex shows.
+searches into `web_search_call` items for the client: Claude's search results aren't OpenAI's items, and the
+answer's text is what Codex shows (a Responses backend's own items do go back, decision 107).
 
 **Revisit if:** Codex gives `apply_patch` to models its catalog doesn't know, or the gateway serves Codex a model
 catalog (`model_catalog_url`) that turns it on for `auto`; Claude gets a cached or indexed-only search; Claude's dynamic
@@ -2664,8 +2664,11 @@ gets nothing. Before the commit nothing changes: an error, a stream that never s
 the next backend. After it, a failure is reported in the stream and recorded, like one after content started, and a
 refusal isn't retried on another model.
 
-The backend's circuit breaker hears of both. A stream committed to before content counts as a success when its content
-starts, not at the commit. An error the provider sends in a stream the client already has, and a stream cut off before
+The backend's circuit breaker hears of both. A stream counts as a success when its reply has ended as one does (a
+finish reason, `message_stop`, `[DONE]`), whether or not it was committed to before content: not at the commit, and
+not when it is handed to the client. Counted at the hand-over, a backend that broke every stream after its first
+words had its count cleared by each one, and was never skipped. An error event followed by the connection breaking is
+one failure, and the client gets one error. An error the provider sends in a stream the client already has, and a stream cut off before
 its end, count against the backend like the same failure before the commit (the same statuses). Before, the commit
 itself was the success and what came after was never counted: a backend that answered `200` and then failed every
 stream looked healthy.
@@ -2705,6 +2708,13 @@ Where one key or one person makes every request there is no second caller, so th
 and never alerts: a revoked key answered 403 in unfamiliar words would be tried first by every request. So the
 breaker also opens after 10 of them in a row on a backend (a 404: on one model there) with no success in between,
 whoever sent them (`routing.breaker_soft_failures`; 0 turns this off).
+
+An opening that only the ten in a row made may be one caller's doing, so it is short and never grows: the backend
+(a 403) or the model on it (a 404) is skipped for 1 minute, every time, not for the 1 to 10 minutes of rejected
+credentials or the 5 minutes to an hour of a missing model. The run starts again from nothing when it opens: after
+the minute, it takes another ten in a row to open it again, not one. Before, a 404's opening lasted 5 minutes and
+doubled, and each single 404 after it opened it again for longer. Once several callers are seen failing (the first
+rule), the usual waits apply.
 
 **Not chosen:** never opening on 403 and 404 (a revoked key that answers 403 with unfamiliar wording, or a deployment
 that's gone, would be tried first by every request forever); counting callers only (the same, on an install with one
@@ -2968,7 +2978,9 @@ become an admin.
 GUID raises an alert. A SCIM group counts by its `externalId` only. For tenants where the mapping wasn't set, the two
 records are joined by the email address they share, in one direction: deactivating or deleting the SCIM record
 disables the others, revokes their keys and ends their sessions; a group change that lowers the role lowers it on the
-others. Nothing is ever enabled, raised or moved to a team by the match.
+others. Nothing is ever enabled, raised or moved to a team by the match. The same match is made once more at
+sign-in: a first sign-in under an id (no record yet) is refused when a disabled record has the address the token
+gives, so someone deactivated before they ever signed in doesn't get a fresh record later.
 
 **Not chosen:** refusing a non-GUID `externalId` (SCIM was never run against a real tenant, and a refusal would stop
 provisioning for a tenant whose ids differ for a reason we haven't seen; the alert says the same thing without that
@@ -2999,7 +3011,8 @@ nothing per call and pass; any other hosted tool is taken to be charged, so a ne
 `price.option_multipliers: {option: {value: factor}}`: a request with `inference_geo` or `speed` goes only to routes
 that declare the value, every token price is multiplied for the charge and for the worst case, and with no such route
 the request is refused with a 400 naming the option. A `price` that sets only these keeps the live list's token prices.
-No prices are shipped for either.
+No multipliers are shipped; of the hosted tools, two prices are
+([decision 107](#107-openais-web-search-and-file-search-prices-are-shipped-the-reply-keeps-the-hosted-calls)).
 
 **Not chosen:** refusing a request whose hosted tool has no price (Codex sends `web_search` on every turn, so every
 Codex turn on an OpenAI backend would fail until an admin wrote a price; leaving the tool out is what already happens
@@ -3011,7 +3024,7 @@ them). No cap on tool calls (then the per-request limit isn't a limit for these 
 
 **Revisit if:** the live price lists start carrying hosted-tool prices or fast-mode prices (then read them like any
 other price); OpenAI reports a hosted tool's cost in `usage` (charge that); the cap of 50 calls cuts real research
-turns short (make it a setting); a client's own `max_tool_calls` should be carried through (it isn't read today).
+turns short (make it a setting).
 
 ## 105. The commands a person runs against a gateway read no `.env` from the folder they're run in
 
@@ -3058,3 +3071,30 @@ from a Chat Completions backend (the reply passes through untouched; the ledger 
 
 **Revisit if:** a provider reports a total larger than prompt + completion for something that isn't output and isn't
 the cached count (the ledger would show output above what its bill says), or reports thinking nowhere in its usage.
+
+## 107. OpenAI's web search and file search prices are shipped; the reply keeps the hosted calls
+
+**Why:** decision 104 sends a hosted tool only to a route that prices it, and shipped no prices. Codex asks for web
+search on every turn, so on the shipped `openai` routes every turn went without it, with only a header to say so:
+search on GPT didn't work until an admin had found OpenAI's price and written it on four routes. Where a price was
+written, the client was charged for calls it never saw: the reply is rebuilt from Chat Completions' shape, which has
+nothing for a `web_search_call`. And a client's own `max_tool_calls` was dropped.
+
+**How:** the shipped `openai` routes carry `hosted_tool_per_1k: {web_search: 10, file_search: 2.5}`, the two tools
+OpenAI's pricing page lists per call, with the page and the date it was read beside them (December 8, 2026). The
+routes are reasoning models, where the preview search tool costs the same $10. Code interpreter is charged by the
+container's size and time, not the call, and image generation and computer use have no per-call price on the page: no
+price is shipped for them, so they still aren't sent. A hosted call's output item goes back to a Responses client as
+the provider wrote it: it rides beside the message through the Chat Completions layer (`hosted_items`) and is put back
+ahead of the answer, and in a stream as the item's `added` and `done` events when the provider finishes it. The
+request's `max_tool_calls` (a real Responses parameter: the most built-in tool calls in one response) is sent on,
+lowered to the gateway's 50 where calls are charged, and the cost limit's worst case counts the lower number.
+
+**Not chosen:** shipping nothing (decision 104's choice: a wrong shipped price is a wrong bill, but the tool agents
+use most didn't work as installed, and the price is one published number that has held since the tool left preview);
+a price for code interpreter at the 1 GB rate (a 64 GB container costs 64 times that, and the reply doesn't say which
+it was); fetching these prices live (no price list carries them); passing the provider's in-progress and searching
+events through a stream (the item whole, when it's done, is what a client needs to show and to send back).
+
+**Revisit if:** OpenAI changes either price (the bills page shows the difference; change the routes), publishes
+per-call prices for the others, or a client needs the hosted calls' progress events.

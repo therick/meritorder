@@ -577,7 +577,10 @@ export type Price = { input: number; output: number; cache_read: number | null; 
   per_page_addons?: Record<string, number>;
   /** Media models' (media.ts): their own unit's price, and tokens of an image or of audio, $/M. */
   per_second?: number | null; per_character?: number | null; per_image?: number | null; per_query?: number | null;
-  image_input?: number | null; image_output?: number | null; audio_input?: number | null; audio_output?: number | null };
+  image_input?: number | null; image_output?: number | null; audio_input?: number | null; audio_output?: number | null;
+  /** What the provider charges on top of tokens: a hosted tool's calls (dollars per 1,000), and request options that
+   *  multiply every token price ({option: {value: factor}}). A hosted tool or option value with none isn't sent there. */
+  hosted_tool_per_1k?: Record<string, number>; option_multipliers?: Record<string, Record<string, number>> };
 /** When prices were last checked against the live lists, and what that found. */
 export type PriceStatus = { checked_at?: string; refresh_minutes: number; priced_routes?: number; missing?: string[]; changed?: string[];
   sources?: Record<string, { ok: boolean; fetched_at?: string; error?: string }>;

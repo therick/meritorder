@@ -85,3 +85,23 @@ async def test_no_model_is_the_tier(client):
     r = await client.post("/v1/rerank", headers=auth(), json={"query": "capital of France", "documents": DOCS})
     # 6,000 tokens: $0.00012 at $0.02/M, $0.0003 at $0.05/M; a search at $0.002
     assert r.status_code == 200 and r.headers["x-meritorder-model"] == "ranker"
+
+
+async def test_an_option_a_model_cant_honour_is_refused_in_plain_words_naming_the_models_that_can(client, gateway):
+    """The refusal read "(mock-openrouter: no max_tokens_per_doc on cohere)": the gateway's own name for the Cohere-style
+    API other providers serve, which reads as if Cohere had no such option. It names the option, whose API lacks it, and
+    the models that take it."""
+    body = {"query": "capital of France", "documents": DOCS, "max_tokens_per_doc": 100}
+    r = await client.post("/v2/rerank", headers=auth(), json={**body, "model": "ranker"})
+    assert r.status_code == 400, r.text
+    msg = r.json()["error"]["message"]
+    assert "'ranker' can't take this request as asked: on backend 'mock-openrouter', max_tokens_per_doc isn't offered by a Cohere-style " \
+           "rerank API as other providers serve it" in msg
+    assert msg.endswith("Models that can: searcher") and " on cohere" not in msg
+    assert (await client.post("/v2/rerank", headers=auth(), json={**body, "model": "searcher"})).status_code == 200
+    # With no model that can, it says so; and a model whose own features leave the option out is told that.
+    searcher = gateway.cfg.model("searcher")
+    searcher.features = ["none-of-them"]
+    r = await client.post("/v2/rerank", headers=auth(), json={**body, "model": "searcher"})
+    msg = r.json()["error"]["message"]
+    assert r.status_code == 400 and "isn't among this model's features" in msg and msg.endswith("No other model configured here can")

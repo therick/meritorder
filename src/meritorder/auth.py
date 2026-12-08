@@ -512,6 +512,18 @@ class Authenticator:
         current = await self.store.get_user(principal.user_id)
         if current and current.get("disabled_at"):  # refuse before a key or session exists, not on its first use
             raise AuthError(403, "this account is disabled; contact your Merit Order admin")
+        if current is None and email and "@" in str(email):
+            # A first sign-in under this id, and the directory's address for the person is a disabled record's: the same
+            # person under another id (SCIM's, where its externalId wasn't the object ID, deactivated before they ever
+            # signed in). A new record here would let them in again. As elsewhere, a match by address only takes
+            # access away (decision 103); the record they already have, if any, isn't touched by this.
+            address = str(email).strip().lower()
+            for other in await self.store.list_users():
+                if other.get("disabled_at") and other["id"] != principal.user_id and str(other.get("email") or "").strip().lower() == address:
+                    log.warning("sign-in refused for %s: the record %s with the same email address is disabled", principal.user_id, other["id"])
+                    raise AuthError(403, f"an account with your email address ({address}) is disabled here, so a new one isn't made for "
+                                         "you; if you should have access, ask your Merit Order admin to enable or remove that account "
+                                         f"(People: '{other['id']}')")
         await self.store.upsert_user(principal.user_id, principal.team, principal.role, email, name)
         record = await self.store.get_user(principal.user_id) or {}
         self.forget_user(principal.user_id)  # the record may have changed: the next request reads it again

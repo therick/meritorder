@@ -117,7 +117,8 @@ export function Dispatch({ api, me, onNavigate }: { api: Api; me: Me; onNavigate
   const ov = useData(() => api.overview(), [api], 10_000);
   const merit = useData(() => api.merit(Number(window)), [api, window], 15_000);
   const feed = useData(() => (aggregatesOnly ? Promise.resolve({ events: [] }) : api.feed(40)), [api, aggregatesOnly], 3_000);
-  const backends = useData(() => api.backends(), [api], 10_000);
+  // Backend health is for admins and team leads (docs/08): the gateway refuses it to finance, so the panel is left out.
+  const backends = useData(() => (aggregatesOnly ? Promise.resolve(null) : api.backends()), [api, aggregatesOnly], 10_000);
   const att = useData(() => api.attention(), [api], 30_000);
   const gpu = useData(() => api.gpu(), [api], 15_000);
   const o = ov.data;
@@ -202,7 +203,7 @@ export function Dispatch({ api, me, onNavigate }: { api: Api; me: Me; onNavigate
             )}
           </Panel>
         </Grid.Col>
-        <Grid.Col span={{ base: 12, lg: 4 }}>
+        {!aggregatesOnly && <Grid.Col span={{ base: 12, lg: 4 }}>
           <Panel title="Backends" hint="last 5 min" right={backends.data && <Text className="mono" size="xs" c="var(--mo-fg-2)">{backends.data.backends.filter((b) => b.live).length}/{backends.data.backends.length} live</Text>}
             footer={<><span>Hover a backend for details</span><Anchor size="xs" onClick={() => onNavigate("backends")}>All backend details</Anchor></>}>
             <Loading loading={backends.loading && !backends.data} error={backends.error} />
@@ -213,7 +214,7 @@ export function Dispatch({ api, me, onNavigate }: { api: Api; me: Me; onNavigate
                 .map((b) => <BackendTile key={b.name} b={b} />)}
             </div>
           </Panel>
-        </Grid.Col>
+        </Grid.Col>}
       </Grid>
       {ov.error && <Paper><Status kind="bad">{ov.error}</Status></Paper>}
     </Stack>

@@ -19,11 +19,15 @@ MAX_CAPACITY_WAIT = 300.0
 # (404), it opens the shared breaker only after SOFT_FAILURES of them from at least SOFT_PRINCIPALS different callers
 # within SOFT_WINDOW seconds, with no success in between. A caller nobody named isn't counted as one of them.
 # Where there is one caller (a service key, one person's install) that never happens, so it also opens after
-# SOFT_IN_A_ROW of them in a row with no success in between, whoever sent them (routing.breaker_soft_failures).
+# SOFT_IN_A_ROW of them in a row with no success in between, whoever sent them (routing.breaker_soft_failures). An
+# opening that only the in-a-row rule made (one caller's requests may be all it is) lasts SOFT_IN_A_ROW_WAIT seconds,
+# every time, and the run starts again from nothing: one caller can't keep a backend away from the others for longer
+# and longer.
 SOFT_FAILURES = 3
 SOFT_PRINCIPALS = 2
 SOFT_WINDOW = 300.0
 SOFT_IN_A_ROW = 10
+SOFT_IN_A_ROW_WAIT = 60.0
 _CREDENTIALS = re.compile(r"api[ _-]?key|credential|permission|authori[sz]|authenticat|access[ _]?denied|billing|subscription", re.IGNORECASE)
 _MODEL_MISSING = re.compile(r"\b(model|deployment|engine)\b.{0,80}(not found|not exist|no such|unknown|not deployed)|"
                             r"(not found|not exist|no such|unknown).{0,40}\b(model|deployment|engine)\b|model_not_found|deploymentnotfound",
@@ -153,7 +157,8 @@ class Backend:
     #     1 minute doubling to 10
     #   any other 403 or 404 (it may be about one request's content): the request goes to the next backend, and the
     #     breaker opens as above only after 3 of them from 2 or more callers in 5 minutes with no success in between,
-    #     or after 10 of them in a row with no success in between, whoever sent them
+    #     or after 10 of them in a row with no success in between, whoever sent them (then for 1 minute, never longer,
+    #     and the next opening takes another 10)
     #   anything else (5xx, timeouts, network): after 3 in a row, skip the backend for 5 s doubling to 60 s
     def healthy(self, now: float, model: str | None = None) -> bool:
         if now < self._open_until:
@@ -190,6 +195,17 @@ class Backend:
             several = len(seen) >= SOFT_FAILURES and len({w for _, w in seen if w}) >= SOFT_PRINCIPALS
             if not several and not (in_a_row and run >= in_a_row):
                 return None
+            self._soft_run[key] = 0  # it opens: the next opening by this rule takes a whole run again
+            if not several:
+                # One caller may be all there is behind it: a short wait, the same every time, and no count kept that
+                # would lengthen the next one.
+                was_healthy = self.healthy(now, model if scoped else None)
+                outage = Outage(now + SOFT_IN_A_ROW_WAIT, status, message, capacity=False)
+                if scoped:
+                    self._model_open[model] = outage
+                else:
+                    self._open_until, self.outage = outage.until, outage
+                return outage if was_healthy else None
         n = (self._model_failures.get(model, 0) if scoped else self._failures) + 1
         if scoped:
             self._model_failures[model] = n

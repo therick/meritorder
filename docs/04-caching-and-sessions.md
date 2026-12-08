@@ -314,7 +314,7 @@ flowchart TD
 | Diffs | The lines of a unified diff's hunks (after `@@ -1,6 +1,6 @@`): context, added and removed lines alike; in a result with a diff in it, every line that starts like one (the rules may have cut a huge diff's middle) |
 | Data | Tables (`|`), log lines starting with a timestamp, `key: value` and `key=value` lines, headings, quotes, lines that are mostly not letters |
 | Short runs | Prose runs under 300 characters, and lines under 20 characters or 5 words |
-| Tools | Results of `skip_tools` (default: read, read_file, view and other file readers), since an agent edits from what it read. The rules leave them alone too |
+| Tools | Results of `skip_tools` (default: read, read_file, view and other file readers), since an agent edits from what it read. The rules leave them alone too, so the config editor shows the list with either kind of compression on |
 | Words inside prose | Anything with a digit, `/` or `\`, `_`, `::`, `->`, a hyphen inside it (`claude-code`, `X-Session-Id`, and `opt-in` too), brackets inside a word (`configure()`), operators, `a.b`, camelCase, CAPITALS, command-line flags (`--device`, `-d`); text in quotes of any kind (`"…"`, `'…'`, `“…”`, `‘…’`) or `` `backticks` ``; names (a capitalized word that doesn't start a sentence or a list item: Redis, Zürich, both words of Merit Order); negations (not, no, never, without, unless, …n't) and words that say how much or which (only, all, every, each, always, any, most, some, few, many, more, less, least, both, either, first, last, same) |
 
 **What it may drop:** ordinary words in sentences (articles, most adjectives and adverbs, repeated
@@ -638,6 +638,15 @@ rebuilt from a connection's memory, and warm-ups.
 
 `meritorder setup codex` points Codex CLI at the gateway with the WebSocket transport on
 ([00](00-how-it-all-works.md#11-setting-up-claude-code-and-pi)).
+
+At start, Codex asks its provider for a model catalog (`GET /v1/models?client_version=...`), in its own shape:
+`{"models": [...]}`, each entry with the model's base instructions and tool settings. The gateway answers that
+request with an empty catalog, and any other `GET /v1/models` with OpenAI's list. An entry for `auto` would have to
+carry Codex's own system prompt, which differs by Codex version and isn't the gateway's to write, and one with
+made-up instructions would replace it. So Codex keeps its bundled catalog and its fallback settings for `auto` (its
+own prompt, and the context window `setup codex` wrote as `model_context_window`), and says so once a turn:
+`Model metadata for auto not found. Defaulting to fallback metadata`. That line is expected. Before, the OpenAI list
+went back and Codex logged `failed to decode models response` twice at every start.
 
 **Codex's tools on any model.** Whatever backend a turn lands on, Codex's tools work: its custom (freeform) tools such
 as `apply_patch` become function tools with one string argument and come back as `custom_tool_call` items, its

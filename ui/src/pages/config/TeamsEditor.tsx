@@ -353,9 +353,12 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
             <Num label="Wait for the model at most (ms)" value={team.compression?.model?.deadline_ms} onChange={(v) => set(["compression", "model", "deadline_ms"], v)}
               min={1} step={100} placeholder="1,000" help={H.deadline_ms} />
           </SimpleGrid>
-          <TagsInput {...lbl("Never for these tools", H.skip_tools)} description="Blank: read, read_file, view and other file readers."
-            value={team.compression?.model?.skip_tools ?? []} onChange={(v) => set(["compression", "model", "skip_tools"], v.length ? v : undefined)} clearable />
         </Stack>
+      )}
+      {/* The rules leave these tools' results alone too, so the list shows with either kind of compression on. */}
+      {(team.compression?.enabled || team.compression?.model?.enabled) && (
+        <TagsInput {...lbl("Never compress these tools' results", H.skip_tools)} description="Blank: read, read_file, view and other file readers."
+          value={team.compression?.model?.skip_tools ?? []} onChange={(v) => set(["compression", "model", "skip_tools"], v.length ? v : undefined)} clearable />
       )}
       <Switch {...lbl("Response cache", H.response_cache)} description="Stores answers in Redis for exact repeats (FAQ bots, evals). Off for coding agents." checked={!!team.response_cache?.enabled}
         onChange={(e) => set(["response_cache", "enabled"], e.currentTarget.checked || undefined)} />

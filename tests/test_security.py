@@ -174,6 +174,16 @@ async def test_finance_gets_no_per_request_feed(client, gateway):
     assert any(e.get("user") == "alice" for e in events)
 
 
+async def test_backend_health_and_gpu_candidates_are_for_the_roles_the_docs_name(client, gateway):
+    """Docs/08: Backends is for admins and team leads, and the GPU pages for admins, finance and team leads. Finance got
+    backend health, and anyone signed in got the list of models that could be self-hosted."""
+    _, fin = await gateway.store.create_key("fin", "ops", "finance")
+    got = {role: ((await client.get("/v1/console/backends", headers=auth(key))).status_code,
+                  (await client.get("/v1/reports/gpu/candidates", headers=auth(key))).status_code)
+           for role, key in (("admin", ADMIN_KEY), ("team_lead", LEAD_KEY), ("finance", fin), ("user", TEST_KEY))}
+    assert got == {"admin": (200, 200), "team_lead": (200, 200), "finance": (403, 200), "user": (403, 403)}
+
+
 async def test_a_lead_revokes_only_their_teams_user_keys_and_their_own(client, durable):
     store = durable.store
     await store.upsert_user("boss", "default", "admin")

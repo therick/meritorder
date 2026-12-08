@@ -12,6 +12,7 @@ providers' own (512 MB a file, 256 MB a message batch), and documents for OCR Mi
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 
@@ -101,6 +102,71 @@ class BodyLimit:
 
 
 AUTH_FIRST = ("/v1/admin",)  # every route under these needs a signed-in person or a key
+
+
+SERVER_CUT = "graceful shutdown exceeded"  # in the message uvicorn cancels a request's task with, when its time to stop is over
+
+
+def server_cut(e: BaseException) -> bool:
+    """Whether a request's task was cancelled by the server stopping (and not by its client going away)."""
+    return isinstance(e, asyncio.CancelledError) and any(SERVER_CUT in str(a) for a in e.args)
+
+
+class Stopping:
+    """ASGI middleware, outermost: what happens to a request still open when the server's time to stop is over
+    (`serve --shutdown-seconds`) and it cancels the request's task.
+
+    It notes that on the gateway (``stopping``) the moment the cancellation arrives, before anything inside has seen
+    it: a stream's ledger row then says "gateway stopping", not "client disconnected" (the stream itself is cancelled
+    by Starlette's task group, with no word of why). And it ends the request quietly: a response not yet started is
+    answered 503, one under way is ended, and the cancellation stops here, where the server would log it as an
+    "Exception in ASGI application" with a traceback for every open request."""
+
+    def __init__(self, app, gateway):
+        self.app, self.gateway = app, gateway
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        sent = {"started": False, "done": False}
+
+        async def recv():
+            try:
+                return await receive()
+            except asyncio.CancelledError as e:
+                if server_cut(e):
+                    self.gateway.stopping = True
+                raise
+
+        async def snd(message):
+            if message["type"] == "http.response.start":
+                sent["started"] = True
+            elif message["type"] == "http.response.body" and not message.get("more_body"):
+                sent["done"] = True
+            await send(message)
+
+        try:
+            await self.app(scope, recv, snd)
+        except asyncio.CancelledError as e:
+            if not server_cut(e):
+                raise
+            self.gateway.stopping = True
+            task = asyncio.current_task()
+            while task is not None and task.cancelling():
+                task.uncancel()  # taken here: the request ends below, and nothing further is to be cancelled
+            try:
+                async with asyncio.timeout(2):
+                    if not sent["started"]:
+                        body = json.dumps({"error": {"message": "this gateway is stopping; send the request again", "type": "overloaded_error",
+                                                     "code": 503}}).encode()
+                        await send({"type": "http.response.start", "status": 503,
+                                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                                                (b"retry-after", b"1"), (b"connection", b"close")]})
+                        await send({"type": "http.response.body", "body": body, "more_body": False})
+                    elif not sent["done"]:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+            except Exception:  # noqa: BLE001 (the connection may be gone, or the response one that can't end here)
+                pass
 
 
 class AuthFirst:

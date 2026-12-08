@@ -542,7 +542,8 @@ that ends before any content. It waits for content at most `routing.stream_commi
 client gets what came and keepalives, and an error is passed through like one after content
 ([02](02-request-flow.md#while-a-stream-hasnt-started)). Once
 content has started, an error is passed through: switching then would repeat output. The ledger records that
-request with the provider's error and status, and the tokens it billed. A too-long prompt
+request with the provider's error and status, and the tokens it billed. A stream counts as a success for the
+backend when its reply has ended as one does, and as one failure when it is cut off or carries an error. A too-long prompt
 isn't counted against the backend, and with `X-MeritOrder-Backend` set it isn't re-decided.
 
 A request's routing can be decided a second time: for a bigger window, or without an exploration or escalation that
@@ -558,7 +559,7 @@ How long a failing backend or model is skipped:
 | Over capacity (429, 503, 529) | That model on that backend | The provider's `Retry-After` if it sends one, else 10 s doubling; at most 5 min either way. Still tried as a last resort |
 | Model or deployment not found: a 404 that says so (it speaks of the model or deployment, or names the model sent) | That model on that backend | 5 min, doubling to 1 hour while it stays missing (a model not deployed there yet is checked less and less often). Turn a backend off in `.env` (`MERITORDER_BEDROCK=false`, `MERITORDER_FOUNDRY_CLAUDE=false`) until its models exist |
 | Credentials rejected: a 401, or a 403 that speaks of the key, permissions, authorization, billing or the subscription (or says nothing) | The backend | 1 min doubling to 10 min |
-| Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know) | Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (`routing.breaker_soft_failures`), with no request succeeding there in between: the backend (403) or that model on it (404) | Then as the two rows above |
+| Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know) | Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (`routing.breaker_soft_failures`), with no request succeeding there in between: the backend (403) or that model on it (404) | Several callers: as the two rows above. Ten in a row only (it may be one caller): 1 min, every time, and another ten in a row to open it again |
 | Anything else (5xx, timeouts, network) | The model (408, 409, 425, 500) or the backend (402, 502, 504, network) | After 3 in a row: 5 s doubling to 60 s. A `Retry-After` on a retryable error (not 402) applies at once, up to 5 min |
 
 A 403 or a 404 can be about one request's content rather than the backend, so one of them must not stop everyone's

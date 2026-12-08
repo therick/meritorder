@@ -130,7 +130,9 @@ def build_router(gateway) -> APIRouter:
 
     @router.get("/backends")
     async def backends(request: Request, minutes: int = Query(5, ge=1, le=30)):
-        await principal(request)
+        p = await principal(request)
+        if p.role == "finance":  # each backend's errors, outages and addresses: operations, as the Backends page (docs/08)
+            raise HTTPException(403, "backend health is for admins and team leads")
         names = [b.name for b in gateway.cfg.backends]
         health = await gateway.state.backend_health(names, minutes=minutes)
         now = time.time()

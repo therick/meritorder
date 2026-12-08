@@ -91,7 +91,7 @@ async def test_errors_and_limits(client, gateway):
     r = await client.post("/v1/audio/speech", headers=auth(), json={"model": "voice", "input": "hi", "pitch": 2})
     assert r.status_code == 400 and "unknown field" in r.text
     r = await client.post("/v1/audio/speech", headers=auth(), json={"model": "voice", "input": "hi", "response_format": "aac"})
-    assert r.status_code == 400 and "no response_format=aac on mistral" in r.text and "Models that can: server-voice" in r.text
+    assert r.status_code == 400 and "response_format=aac isn't offered by Mistral's speech API" in r.text and "Models that can: server-voice" in r.text
     gateway.cfg.safeguards.max_request_usd = 0.01
     r = await client.post("/v1/audio/speech", headers=auth(), json={"model": "voice", "input": "x" * 1000})  # $0.013
     assert r.status_code == 400 and "per-request limit" in r.text

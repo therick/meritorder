@@ -119,9 +119,9 @@ async def test_a_prompt_too_long_keeps_an_untrusted_session_on_the_safer_models(
     seen = []
     real = gateway.narrow
 
-    def narrow(decision, team, session, principal, pinned):
+    def narrow(decision, team, session, principal, pinned, *more):
         session.untrusted = True  # as after a web fetch
-        out = real(decision, team, session, principal, pinned)
+        out = real(decision, team, session, principal, pinned, *more)
         seen.append([c.model.name for c in decision.candidates])
         return out
 

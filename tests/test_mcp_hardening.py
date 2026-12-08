@@ -30,6 +30,8 @@ class Fake:
     def __init__(self):
         self.seen: list = []
         self.raw: list[bytes] = []  # the bytes of each request, as they arrived
+        self.own: list = []  # the gateway's own requests (its tools/list before a call, when it holds no listing): not in seen
+        self.tools = copy.deepcopy(TOOLS)
         self.result_text = "ok"
         self.instructions: object = "Use search before answering."
         self.results: dict[str, dict] = {}  # method -> result, for anything but the three below
@@ -39,13 +41,16 @@ class Fake:
         @self.app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
         async def mcp(request: Request):
             body = await request.body()
-            self.raw.append(body)
             msg = json.loads(body) if body else None
-            self.seen.append(msg)
+            if isinstance(msg, dict) and msg.get("id") == mcp_module.LIST_ID:
+                self.own.append(msg)
+            else:
+                self.raw.append(body)
+                self.seen.append(msg)
             if not isinstance(msg, dict) or "id" not in msg:
                 return Response(status_code=202)
             if msg["method"] == "tools/list":
-                result = {"tools": copy.deepcopy(TOOLS)}
+                result = {"tools": copy.deepcopy(self.tools)}
             elif msg["method"] == "tools/call":
                 result = {"content": [{"type": "text", "text": self.result_text}], "isError": False}
             elif msg["method"] == "initialize":
@@ -207,10 +212,17 @@ async def test_an_answer_the_gateway_cannot_read_is_refused(client, mcp, fake, g
     fake.wrap = lambda a: Response(body if body is not None else json.dumps(a), media_type=None, headers={"content-type": ctype} if ctype else {})
     r = await post(client, rpc("tools/list"))
     assert r.status_code == 502 and "neither JSON-RPC nor an event stream" in r.json()["error"]["message"] and "delete_page" not in r.text
+    # A call is checked against the server's tool list, which the gateway can't read either: it isn't sent.
     r = await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, 2))
+    assert r.status_code == 200 and "couldn't read docs's tool list" in text_of(r) and len(fake.seen) == 1
+    await gateway.drain()
+    assert [(c["status"], c["reason"]) for c in await gateway.store.mcp_calls(10)] == [("refused", "list_unavailable")]
+    # With the list known (another client read it while the server still answered properly), the call's bad answer is refused.
+    await mcp.saw(gateway.cfg.mcp.server("docs"), TOOLS)
+    r = await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, 3))
     assert r.status_code == 502
     await gateway.drain()
-    assert [(c["status"], c["reason"]) for c in await gateway.store.mcp_calls(10)] == [("failed", "bad_answer")]
+    assert [(c["status"], c["reason"]) for c in await gateway.store.mcp_calls(10)][0] == ("failed", "bad_answer")
 
 
 async def test_an_error_page_keeps_its_status_but_not_its_body(client, mcp, fake):
@@ -401,3 +413,76 @@ def test_an_untrusted_servers_tools_are_recognized_as_agents_spell_them(gateway)
                              {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": tool, "input": {}}]},
                              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "text"}]}]}
         assert screening.scan(msgs, 1, untrusted_prefixes=prefixes)[1] is marked
+
+
+# ------------------------------------------------------------------ 6. only a tool the server lists, by its exact name
+
+
+async def test_a_tool_name_in_another_case_is_not_sent_on(client, mcp, fake, gateway):
+    """The allow-list and the pins compared names exactly, and any name they didn't know went to the server: with
+    "!docs/delete_*", a call to "Delete_page" passed, and a server that matches names without case would have run it."""
+    for name in ("Delete_page", "DELETE_PAGE", "delete_Page"):
+        r = await post(client, rpc("tools/call", {"name": name, "arguments": {}}, 2))
+        assert f"may not use docs/{name}" in text_of(r)  # an exclusion matches whatever the case
+    for name in ("Search", "search ", "searchx", "ſearch"):
+        r = await post(client, rpc("tools/call", {"name": name, "arguments": {}}, 3))
+        assert r.json()["result"]["isError"] and "lists no tool named" in text_of(r)
+    assert fake.seen == []
+    r = await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, 4))
+    assert text_of(r) == "ok" and len(fake.seen) == 1
+    await gateway.drain()
+    reasons = {(c["tool"], c["reason"]) for c in await gateway.store.mcp_calls(20)}
+    assert ("Delete_page", "not_allowed") in reasons and ("Search", "not_listed") in reasons and ("search", None) in reasons
+
+
+async def test_the_list_is_the_one_clients_were_given_and_asked_for_once(client, mcp, fake, gateway):
+    r = await post(client, rpc("tools/list"))
+    assert r.status_code == 200
+    for i in range(3):
+        assert text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, i + 2))) == "ok"
+    assert fake.own == []  # a client's own listing was enough: the gateway asked for none itself
+    await gateway.state.set_json("mcp:tools:docs", None, ttl=1)  # none held (a restart without Redis)
+    gateway.state._kv.pop("mcp:tools:docs", None)
+    for i in range(3):
+        assert text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, i + 9))) == "ok"
+    assert len(fake.own) == 1  # asked once, then remembered
+
+
+async def test_the_gateways_own_listing_reads_pages_and_event_streams(client, mcp, fake, gateway):
+    pages = {None: {"tools": [TOOLS[0]], "nextCursor": "p2"}, "p2": {"tools": [{"name": "fetch", "description": "Fetch."}]}}
+    real = fake.wrap
+
+    def wrap(answer):
+        if answer["id"] != mcp_module.LIST_ID:
+            return real(answer)
+        cursor = (fake.own[-1].get("params") or {}).get("cursor")
+        note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {}}
+        return sse(f"event: message\ndata: {json.dumps(note)}\n\nevent: message\ndata: {json.dumps({**answer, 'result': pages[cursor]})}\n\n")
+
+    fake.wrap = wrap
+    assert text_of(await post(client, rpc("tools/call", {"name": "fetch", "arguments": {}}, 2))) == "ok"
+    assert [(m.get("params") or {}).get("cursor") for m in fake.own] == [None, "p2"]
+    assert "lists no tool named" in text_of(await post(client, rpc("tools/call", {"name": "Fetch", "arguments": {}}, 3)))
+
+
+async def test_with_pinning_enforced_an_unlisted_name_is_refused_though_new_tools_are_allowed(client, mcp, fake, gateway):
+    """new_tools: allow took a name with no pin as approved: any name at all."""
+    r = await post(client, rpc("tools/call", {"name": "Search", "arguments": {}}, 2), server="strict")
+    assert "lists no tool named" in text_of(r) and fake.seen == []
+    assert text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, 3), server="strict")) == "ok"
+    assert {r["name"] for r in await gateway.store.mcp_pins("strict")} == {"search", "delete_page"}  # pinned as it was read
+
+
+async def test_a_call_refused_for_a_key_counts_against_no_limit(client, mcp, fake, gateway):
+    """The limits were counted first: calls that were never made used the person's calls up."""
+    from meritorder.config import ToolLimit
+
+    team = gateway.cfg.team("default")
+    team.mcp.calls_per_minute = 2
+    team.mcp.tool_limits = [ToolLimit(tools="docs/search", calls=2, per="hour")]
+    for i in range(5):
+        r = await post(client, rpc("tools/call", {"name": "search", "arguments": {"q": GH}}, i + 1))
+        assert "looks like a key" in text_of(r)
+    for i in range(2):
+        assert text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, i + 10))) == "ok"
+    assert "limited to" in text_of(await post(client, rpc("tools/call", {"name": "search", "arguments": {}}, 20)))

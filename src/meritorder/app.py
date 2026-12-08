@@ -37,7 +37,7 @@ from .controls import build_router as build_controls_router
 from .mcp import build_mcp_router
 from .oauth import build_oauth_router
 from .google_groups import follow as follow_google_groups
-from .guards import AuthFirst, BodyLimit, SecurityHeaders, max_body_bytes
+from .guards import AuthFirst, BodyLimit, SecurityHeaders, Stopping, max_body_bytes
 from .telemetry import setup_tracing
 from .reports import AnsweredBy, build_router as build_reports_router
 from .router import Router
@@ -174,6 +174,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.add_middleware(BodyLimit)
     app.add_middleware(SecurityHeaders)
     app.add_middleware(AnsweredBy)  # reports say which store answered them
+    app.add_middleware(Stopping, gateway=gw)  # outermost: a request the server cuts when it stops
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
@@ -243,6 +244,15 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             p = await gw.authn.authenticate({k.lower(): v for k, v in request.headers.items()})
         except AuthError as e:
             raise HTTPException(e.status, e.message)
+        if "client_version" in request.query_params:
+            # Codex asks for its own model catalog here (GET /models?client_version=..., codex-rs models-manager), not
+            # OpenAI's list: {"models": [ModelInfo]}, which it couldn't decode the list as ("failed to decode models
+            # response" at every start). Each entry of that catalog must carry the model's base instructions (the
+            # agent's system prompt) and its tool settings, which are Codex's own and differ by version: the gateway
+            # has none to give, and an entry with made-up ones would replace Codex's. So the catalog is empty. Codex
+            # keeps its bundled models and its fallback metadata for `auto` (its own prompt; the context window from
+            # `model_context_window`, which `meritorder setup codex` writes).
+            return {"models": []}
         cfg = gw.cfg
         team = cfg.team(p.team)
         usable = [m for m in cfg.models if team.allows_model(m.name) and any(r.backend in gw.backends for r in m.routes)]
@@ -285,6 +295,10 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 cost = {"price_per_mtok": None if price is None else {
                     "input": price.input, "output": price.output,
                     "cache_read": round(price.read(), 6)}}  # the input price where the model has no cache discount
+            if price is not None and price.hosted_tool_per_1k:  # charged per call on top of tokens; one with no price isn't sent
+                cost["hosted_tool_per_1k"] = dict(price.hosted_tool_per_1k)
+            if price is not None and price.option_multipliers:  # options that multiply every token price
+                cost["option_multipliers"] = {k: dict(v) for k, v in price.option_multipliers.items()}
             return {"backend": r.backend, "model": r.model, **datapolicy.facts(b.cfg), **cost, "available": bool(b.available and b.healthy(now))}
 
         def model_row(m) -> dict:

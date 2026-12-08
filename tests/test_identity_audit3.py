@@ -177,6 +177,29 @@ async def test_scim_deactivation_reaches_the_record_sign_in_made(client, scim):
     assert (await scim.store.get_user(OID))["disabled_at"] is not None
 
 
+async def test_no_new_record_at_sign_in_beside_a_disabled_one_with_the_same_address(client, scim):
+    """Provisioned with the wrong mapping (record "pat") and deactivated before ever signing in: no sign-in record
+    existed to disable with it, so a later sign-in (Entra may still issue a token) made a fresh, enabled one."""
+    await client.post("/scim/v2/Users", headers=SCIM, json={"externalId": "pat", "userName": "pat@example.com", "active": True})
+    await client.patch("/scim/v2/Users/pat", headers=SCIM, json={"Operations": [{"op": "replace", "value": {"active": False}}]})
+    claims = {"oid": OID, "sub": "x", "preferred_username": "Pat@Example.com"}
+    with pytest.raises(AuthError) as e:
+        await scim.authn.sign_in(claims)
+    assert e.value.status == 403 and "pat@example.com" in e.value.message and "is disabled" in e.value.message
+    assert await scim.store.get_user(OID) is None  # no record, so no key and no session
+    # Someone else's address, and no address at all: as before.
+    assert (await scim.authn.sign_in({"oid": "11111111-2222-3333-4444-555555555555", "preferred_username": "sam@example.com"}))[0].user_id
+    assert (await scim.authn.sign_in({"sub": "no-address"}))[0].user_id == "no-address"
+    # Active again in Entra: the person signs in.
+    await client.patch("/scim/v2/Users/pat", headers=SCIM, json={"Operations": [{"op": "replace", "value": {"active": True}}]})
+    assert (await scim.authn.sign_in(claims))[0].user_id == OID
+    # A record sign-in already made isn't refused for the other's sake: an admin may have enabled it on purpose.
+    await client.patch("/scim/v2/Users/pat", headers=SCIM, json={"Operations": [{"op": "replace", "value": {"active": False}}]})
+    assert (await scim.store.get_user(OID))["disabled_at"] is not None
+    await scim.store.update_user(OID, disabled=False)
+    assert (await scim.authn.sign_in(claims))[0].user_id == OID
+
+
 async def test_an_object_id_as_external_id_raises_no_alert(client, scim):
     r = await client.post("/scim/v2/Users", headers=SCIM, json={"externalId": OID, "userName": "pat@example.com"})
     assert r.status_code == 201 and await scim.state.recent_alerts() == []
