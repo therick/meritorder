@@ -84,7 +84,11 @@ class ResponsesTools:
             items = await self.items(principal, body)
             if not items:
                 raise ResponsesError("there is nothing to compact: send the conversation in `input`, or `previous_response_id`")
-            chat = responses_to_chat({"model": body["model"], "instructions": body.get("instructions"), "input": items})
+            # The request's tools go along (never to be called): the summarizing request then starts with the same
+            # tools and history as the conversation's own turns, so it reads their cache, and its tool calls and results
+            # stay what they are. Without tools they're sent to Claude as text (translate._without_tool_blocks).
+            chat = responses_to_chat({"model": body["model"], "instructions": body.get("instructions"), "input": items,
+                                      "tools": body.get("tools"), "tool_choice": "none" if body.get("tools") else None})
         except StoredError as e:
             return self.gw.reject("openai", e.status, e.message, e.kind)
         except ResponsesError as e:

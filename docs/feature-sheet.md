@@ -173,9 +173,10 @@ question; Merit Order doesn't report it as its own savings cause.
 
 **What it does.** Two methods, both off by default and turned on per team, both touching tool results only:
 
-- **The rules** (`compression: {enabled: true}`): strip terminal codes and trailing spaces, collapse repeated lines,
-  and keep the first 60% and last 40% of anything over 24,000 characters (`max_chars`, `head_fraction`). Results
-  under 4,000 characters (`min_chars`) are left alone.
+- **The rules** (`compression: {enabled: true}`): strip terminal codes and trailing spaces, collapse blank and
+  repeated lines, and keep the first 60% and last 40% of anything over 24,000 characters (`max_chars`,
+  `head_fraction`). Results under 4,000 characters (`min_chars`) are left alone, and so are the results of
+  file-reading tools (`skip_tools`), which an agent edits from.
 - **Model-based** (`compression.model`, LLMLingua-2 in its own service): drops the least useful words from prose such
   as web pages and docs. Paths, numbers, identifiers, flags, quotes and error lines are protected.
 

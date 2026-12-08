@@ -62,8 +62,9 @@ def cacheable(fmt: str, resp: dict) -> bool:
     return bool(choices) and all(isinstance(c, dict) and c.get("finish_reason") in NATURAL_FINISH for c in choices)
 
 
-def replay_stream(fmt: str, resp: dict) -> list[SSEEvent]:
-    """Turn a stored complete response into a stream in the client's format."""
+def replay_stream(fmt: str, resp: dict, include_usage: bool = False) -> list[SSEEvent]:
+    """Turn a stored complete response into a stream in the client's format. ``include_usage``: the Chat Completions
+    request set ``stream_options.include_usage``, so the stream ends with the usage chunk its client waits for."""
     if fmt == "anthropic":
         message = {**resp, "content": []}
         events = [event({"type": "message_start", "message": message}, "message_start")]
@@ -100,14 +101,24 @@ def replay_stream(fmt: str, resp: dict) -> list[SSEEvent]:
                              "usage": {"output_tokens": (resp.get("usage") or {}).get("output_tokens", 0)}}, "message_delta"))
         events.append(event({"type": "message_stop"}, "message_stop"))
         return events
-    choice = (resp.get("choices") or [{}])[0]
-    msg = choice.get("message") or {}
     base = {"id": resp.get("id"), "object": "chat.completion.chunk", "created": resp.get("created"), "model": resp.get("model")}
-    delta: dict = {"role": "assistant", "content": msg.get("content") or ""}
-    if msg.get("tool_calls"):
-        delta["tool_calls"] = [{**tc, "index": i} for i, tc in enumerate(msg["tool_calls"])]
-    return [
-        event({**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}),
-        event({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": choice.get("finish_reason") or "stop"}]}),
-        SSEEvent(data="[DONE]"),
-    ]
+    choices = [c for c in resp.get("choices") or [] if isinstance(c, dict)] or [{}]
+    events, ends = [], []
+    # Every choice (a reply to ``n`` above 1 has several) under its own index, with all its message said: reasoning, a
+    # refusal, annotations and whatever else the provider put there, not the text and tool calls alone.
+    for n, choice in enumerate(choices):
+        index = choice.get("index") if isinstance(choice.get("index"), int) else n
+        msg = choice.get("message") or {}
+        delta: dict = {"role": "assistant", "content": msg.get("content") or ""}
+        delta.update({k: v for k, v in msg.items() if k not in ("role", "content", "tool_calls") and v is not None})
+        if msg.get("tool_calls"):
+            delta["tool_calls"] = [{**tc, "index": i} for i, tc in enumerate(msg["tool_calls"])]
+        first = {"index": index, "delta": delta, "finish_reason": None}
+        if choice.get("logprobs") is not None:
+            first["logprobs"] = choice["logprobs"]
+        events.append(event({**base, "choices": [first]}))
+        ends.append(event({**base, "choices": [{"index": index, "delta": {}, "finish_reason": choice.get("finish_reason") or "stop"}]}))
+    events += ends
+    if include_usage and resp.get("usage"):
+        events.append(event({**base, "choices": [], "usage": resp["usage"]}))
+    return [*events, SSEEvent(data="[DONE]")]

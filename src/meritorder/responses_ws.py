@@ -347,16 +347,33 @@ class ResponsesSocket:
                 if lane is not None:
                     data["stream_id"] = lane
                 if data.get("type") in ("response.completed", "response.incomplete", "response.failed"):
+                    if final is not None and final.get("store") is False and history is None:
+                        items = await self.made_from(principal, body, items)
                     self.remember(lane, final, items)  # before the client sees the end: it may chain at once
                 await self.send(data)
         finally:
             await events.aclose()  # type: ignore[attr-defined]
 
-    def remember(self, lane: str | None, final: dict | None, items: list[dict]) -> None:
+    async def made_from(self, principal: Principal, body: dict, items: list[dict]) -> list[dict] | None:
+        """The conversation a turn was made from when the gateway rebuilt it from what it stored (a ``store: false`` turn
+        after a stored one, or in a conversation): the stored history, then the turn's own input, as prepare() keeps
+        it. None when it can't be read again: the response then isn't kept, and a turn that chains from it is told so."""
+        from .stored.service import StoredError
+
+        if not (body.get("previous_response_id") or body.get("conversation")
+                or any(i.get("type") == "item_reference" for i in items)):
+            return items
+        try:
+            turn = await self.gw.stored.begin(principal, {**body, "store": False})
+        except StoredError:
+            return None
+        return items if turn is None else turn.history + turn.input
+
+    def remember(self, lane: str | None, final: dict | None, items: list[dict] | None) -> None:
         """Keep a finished response for the next turn of its stream, unless the gateway stored it (stored mode chains it
         from what it stored, anywhere). A response that failed isn't continued."""
         self.latest.pop(lane, None)
-        if final is not None and final.get("store") is False:
+        if final is not None and final.get("store") is False and items is not None:
             self.latest[lane] = (final["id"], items + list(final.get("output") or []))
 
     async def prepare(self, lane: str | None, principal: Principal, body: dict, chained: str | None) -> None:

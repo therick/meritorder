@@ -218,8 +218,9 @@ router then splits the traffic. Revisit if that over-provisions in practice.
 ## 16. Deterministic, rule-based compression first
 
 **Why:** Compression must give identical output every turn or it breaks provider caching (and, on
-recent Claude models, edited history can invalidate thinking). Rules (strip ANSI codes, collapse
-repeated lines, keep head and tail of huge outputs) are deterministic, need no stored state, and add
+recent Claude models, edited history can invalidate thinking). Rules (strip ANSI codes and trailing spaces, collapse
+blank and repeated lines, keep head and tail of huge outputs; never on the results of file-reading tools,
+`skip_tools`, which an agent edits from) are deterministic, need no stored state, and add
 no ML dependency. A model-based compressor (LLMLingua-2) can come later behind a content-hash cache: decision 46.
 
 ## 17. Configuration versions in Postgres, YAML as the starting point
@@ -3034,3 +3035,26 @@ next to the config file (a clone of this repository is a normal place to run cli
 
 **Revisit if:** people who run a gateway from a clone miss `MERITORDER_URL` in `.env` for the client commands; a
 `meritorder login --gateway http://localhost:8080` once is the answer today.
+
+## 106. Output tokens are what the total shows, when it shows more than the completion
+
+**Why:** `completion_tokens` isn't the same number at every OpenAI-format provider. OpenAI counts reasoning inside it.
+Vertex's OpenAI-compatible endpoint, the default route of every Gemini model, leaves thinking out and adds it to
+`total_tokens` only: a live reply on 8 December 2026 had completion 6, reasoning 187, prompt 49, total 242 (streamed:
+6, 361, 49, 416). Billing `completion_tokens` alone recorded 6 output tokens for a reply the provider bills at 193, on
+every thinking Gemini reply. So the output count is `completion_tokens` plus the part of `total_tokens` that prompt and
+completion don't account for: up to `reasoning_tokens` when the provider reports them, all of it when it doesn't. Where
+total = prompt + completion (OpenAI, Azure, OpenRouter, Mistral, DeepSeek) nothing changes, so no list of providers is
+needed and a provider that starts doing this is counted right on its first reply.
+
+A stream's usage is the latest report that counts the prompt, not the larger of each field across reports: a prompt
+sent first without its cached part and later with it was counted as both.
+
+**Not chosen:** adding `reasoning_tokens` to `completion_tokens` for named providers (a list to keep, wrong the day a
+provider changes); `total_tokens - prompt_tokens` with no bound (a total that includes something else, such as cached
+tokens a provider left out of `prompt_tokens`, would be billed as output: the bound by `reasoning_tokens` and the
+check against the cached count keep the rule from overcounting); rewriting the `usage` a Chat Completions client gets
+from a Chat Completions backend (the reply passes through untouched; the ledger and the cost header carry the count).
+
+**Revisit if:** a provider reports a total larger than prompt + completion for something that isn't output and isn't
+the cached count (the ledger would show output above what its bill says), or reports thinking nowhere in its usage.

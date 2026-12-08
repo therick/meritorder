@@ -244,10 +244,26 @@ thinking docs, and OpenAI's Chat Completions and Responses references, November 
 Nothing the request carries is dropped without a word: content goes across in the other API's own form, or the request
 is refused with a 400 that says why.
 
+**Shapes are checked at the door.** Before routing, a Chat Completions or Messages request's fields are checked for
+what they are, not for what they say: `messages` entries and content parts are objects, `tools` and `tool_calls` are
+lists of objects, `system` is a string or a list of blocks, `stop` and `stop_sequences` are strings, `response_format`,
+`stream_options`, `thinking`, `metadata` and a Messages `tool_choice` are objects, `max_tokens` is a whole number
+(`formats/shapes.py`). A Responses request gets the same for `instructions`, `text`, `tools`, `max_output_tokens` and
+its input items. The first field that isn't gets a 400 naming it (`'messages[1].content[0]' must be an object (a content
+part), not null`), in the client's own error format. Values are the provider's to judge. A shape the check doesn't know
+that a converter can't read is a 400 too ("the request couldn't be read"), with a warning in the gateway's log.
+
 | Content | Anthropic client, OpenAI-format backend | OpenAI client, Claude backend |
 |---|---|---|
 | PDF | A `document` (base64 or URL) becomes a `file` part. A base64 PDF goes as a `data:application/pdf` URL in `file_data`; a URL goes as the URL in `file_data`, which OpenRouter fetches (OpenAI's own API takes only base64 or an uploaded file, and says so with its own 400) | A `file` part becomes a `document`: a PDF data URL as base64, a URL as a URL source, base64 PDF without a data URL when the filename ends in `.pdf`, and a plain-text file as a text document. `filename` becomes the document's `title` |
 | A file the other provider can't open | A `document` or `image` from Anthropic's Files API (`source.type: file`): 400 | A `file_id` (a file uploaded to OpenAI), or a file that isn't a PDF or text: 400 |
+| A file on its way to Gemini (`api: gemini`) | A URL document becomes `fileData` (`fileUri`, and a MIME type from the file's name, else PDF), which Gemini fetches; base64 goes as `inlineData` | The same for a `file` part whose `file_data` is a URL. A `file_id`: 400 |
+| Responses `input_image` by `file_id` | | Only a backend with `api: responses` gets it, as `file_id` again. Every other backend (Chat Completions, Claude, Gemini): 400, since no other API has images by OpenAI file id |
+| Search results (`search_result` blocks) | Become text in place: "Search result: title", "Source: …", then the passage. In a tool result they're the tool message's text. Claude's citations back to them don't carry over | |
+| Any other block in a user turn or a tool result (`container_upload`, a type the gateway doesn't know) | 400 naming the type. A `tool_reference` (a tool that a tool search found) becomes a line of text | |
+| JSON mode without a schema | | `response_format: {"type": "json_object"}` becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. `json_schema` becomes `output_config.format`. A Responses request's `text.format` (`json_object` or `json_schema`) is carried the same way, to every backend |
+| `n` above 1 | | 400: Claude writes one reply per request. The same on a backend with `api: gemini` or `api: responses`. With `auto`, the request is refused when the backend chosen for it is one of these: name a model on a Chat Completions backend, or send `n` requests |
+| Tool history without `tools` | | Claude refuses `tool_use` and `tool_result` blocks in a request that defines no tools, so the calls and results go as text ("[Called tool …]", "[Result of tool …]"), with a result's images after its text |
 | Responses `input_file` | | Becomes a `file` part (`file_url` goes as `file_data`), so it reaches Claude as a document; a backend with `api: responses` gets it back as `input_file`, with `file_url` again |
 | Images in a tool result | A tool message takes text only: the images and documents follow the run of tool messages as a user message ("Images returned by tool call …"), and the tool message says they follow. The same as a Responses tool output's images ([above](#responses-api-tools-on-any-backend)) | Images in a tool message's parts become image blocks in the `tool_result` |
 | System prompt in blocks | Joined with a blank line between blocks, so sections don't run together. On Claude through OpenRouter, blocks with a `cache_control` marker stay separate parts and keep the marker | Text blocks, as they are |
@@ -256,6 +272,13 @@ is refused with a 400 that says why.
 | Forced tool choice | `any` becomes `"required"`, a named tool becomes that function; `disable_parallel_tool_use` becomes `parallel_tool_calls: false` | `"required"` becomes `{"type": "any"}` and a named function `{"type": "tool", "name": …}`, with `parallel_tool_calls: false` as `disable_parallel_tool_use`. Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 refuse a forced choice on every request, as does any model with manual (`enabled`) thinking (`FORCED_TOOLS_REFUSED`). There the choice becomes `auto`, and a line at the end of the system prompt says to call that tool (or one of the tools), which is what Anthropic suggests for those models. The others, Opus 5 and Haiku 5.5 among them, take the forced choice and answer it without thinking first |
 | Thinking | Dropped: no Chat Completions field carries a signed thinking block back | |
 
+A `/v1/responses` client gets no `reasoning` items from a Claude backend or a Chat Completions backend, also with
+`reasoning.summary` or `include: ["reasoning.encrypted_content"]`: the reply has the message and the tool calls, and
+`usage.output_tokens_details.reasoning_tokens` says how much the model thought. The gateway can't make encrypted
+reasoning content, and a summary item would be stored and chained from, then sent to another provider as reasoning
+it never wrote ([decision 91](09-decisions.md)). Reasoning items a client sends in `input` are left out of what a
+Chat Completions or Claude backend gets. A backend with `api: responses` isn't asked for them either.
+
 Replies:
 
 | | Claude backend, OpenAI client | OpenAI-format backend, Anthropic client | Chat backend, Responses client |
@@ -263,7 +286,13 @@ Replies:
 | Stop reason | `refusal` becomes `content_filter`, `tool_use` becomes `tool_calls` | `tool_use` whenever the reply called tools, also when the provider ended it with `stop` (Gemini's OpenAI endpoint and some vLLM parsers do). A `refusal` becomes text with `stop_reason: refusal` | `content_filter` and `length` end the response `incomplete` (`content_filter`, `max_output_tokens`) |
 | Refusal | | | A refusal becomes a `refusal` content part, streamed as `response.refusal.delta` and `.done`. A `content_filter` stop with nothing said gets a refusal part saying the provider's filter stopped the response |
 | Usage | Claude's `output_tokens_details.thinking_tokens` becomes `completion_tokens_details.reasoning_tokens` | | `input_tokens_details` has `cached_tokens` and `cache_write_tokens`; `output_tokens_details.reasoning_tokens` is the provider's count |
-| An error in the stream | The error chunk, then `[DONE]`: no finish chunk after it | The `error` event ends the stream: no `message_delta` or `message_stop` after it | `error`, then `response.failed` with the error; no `response.completed` |
+| An error in the stream | The error chunk, then `[DONE]`: no finish chunk after it | The `error` event ends the stream: no `message_delta` or `message_stop` after it | `error`, then `response.failed` with the error; no `response.completed`. The same two events when the stream is cut off without an error of the provider's |
+
+A non-streaming request that may run long is read from the provider as a stream and put together by the gateway. The
+reply has what the same reply sent whole would: `logprobs` per choice, `annotations`, `audio`, and any field of the
+provider's own in the deltas, besides the text, reasoning and tool calls. And a backend with `api: responses` whose
+reply ends `incomplete` while it is writing a function call finishes with `length`, not `tool_calls`: the call's
+arguments aren't whole.
 
 Either way the ledger records the failure (status 400 or more), and a stream that broke off is costed as in
 [08](08-reporting.md#estimated-rows). A stream that stops without its end is handled the same way

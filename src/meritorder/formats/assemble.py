@@ -116,8 +116,34 @@ def _merge_details(parts: list[dict]) -> list[dict]:
     return list(out.values())
 
 
+_DELTA_KNOWN = ("role", "content", "reasoning_content", "reasoning", "refusal", "reasoning_details", "tool_calls")
+_CHOICE_KNOWN = ("index", "delta", "finish_reason", "logprobs", "message")
+
+
+def _keep(msg: dict, key: str, value: Any) -> None:
+    """One more piece of a delta field the assembler has no rule of its own for (``annotations``, ``audio``, a
+    provider's own field), added to the message as streams build them: lists grow, an object's strings (audio's
+    ``data`` and ``transcript``) and plain strings run on, anything else is the latest said."""
+    if isinstance(value, list):
+        msg[key] = (msg[key] if isinstance(msg.get(key), list) else []) + value
+    elif isinstance(value, dict):
+        cur = msg[key] if isinstance(msg.get(key), dict) else {}
+        for k, v in value.items():
+            if isinstance(v, str) and isinstance(cur.get(k), str) and k in ("data", "transcript", "text"):
+                cur[k] += v
+            elif v is not None:
+                cur[k] = v
+        msg[key] = cur
+    elif isinstance(value, str) and isinstance(msg.get(key), str):
+        msg[key] += value
+    else:
+        msg[key] = value
+
+
 def openai_completion(chunks: list[dict]) -> dict:
-    """A Chat Completions response from its stream chunks (content, reasoning and tool-call deltas, usage)."""
+    """A Chat Completions response from its stream chunks: content, reasoning and tool-call deltas, usage, and what
+    else a provider streams (logprobs per choice, annotations, audio, fields of its own), so a reply the gateway
+    streamed and assembled says what the same reply sent whole would have."""
     out: dict[str, Any] = {"object": "chat.completion", "choices": []}
     choices: dict[int, dict] = {}
     for c in chunks:
@@ -137,6 +163,19 @@ def openai_completion(chunks: list[dict]) -> dict:
                     msg[k] = (msg.get(k) or "") + delta[k]
             if delta.get("reasoning_details"):
                 msg.setdefault("reasoning_details", []).extend(delta["reasoning_details"])
+            for k, v in delta.items():
+                if k not in _DELTA_KNOWN and v is not None:
+                    _keep(msg, k, v)
+            for k, v in ch.items():
+                if k == "logprobs" and isinstance(v, dict):
+                    kept = slot.setdefault("logprobs", {})
+                    for name, tokens in v.items():  # content and refusal: one entry per token, in the order they came
+                        if isinstance(tokens, list):
+                            kept[name] = (kept.get(name) or []) + tokens
+                        else:
+                            kept.setdefault(name, tokens)
+                elif k not in _CHOICE_KNOWN and v is not None:
+                    slot[k] = v  # native_finish_reason, content_filter_results...: the latest said stands
             for tc in delta.get("tool_calls") or []:
                 j = int(tc.get("index", len(slot["_calls"])))
                 key = slot["_at"].get(j, (j, 0))

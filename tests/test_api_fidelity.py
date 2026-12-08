@@ -283,10 +283,11 @@ def test_tool_result_text_parts_keep_their_marker_where_markers_are_kept():
     hour = {"type": "ephemeral", "ttl": "1h"}
     body = {"messages": [{"role": "user", "content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": ["stray", {"type": "text", "text": "a"}, {"type": "text", "text": "b", "cache_control": hour}]},
-        {"type": "search_result", "source": "x", "title": "t", "content": []}]}]}  # nothing Chat Completions has
+        {"type": "search_result", "source": "x", "title": "t", "content": []}]}]}  # no part of its own: it goes as text
+    found = {"role": "user", "content": "Search result: t\nSource: x"}
     assert anthropic_to_openai_request(body, keep_cache_control=True)["messages"] == [
-        {"role": "tool", "tool_call_id": "t1", "content": [{"type": "text", "text": "a\nb", "cache_control": hour}]}]
-    assert anthropic_to_openai_request(body)["messages"] == [{"role": "tool", "tool_call_id": "t1", "content": "a\nb"}]
+        {"role": "tool", "tool_call_id": "t1", "content": [{"type": "text", "text": "a\nb", "cache_control": hour}]}, found]
+    assert anthropic_to_openai_request(body)["messages"] == [{"role": "tool", "tool_call_id": "t1", "content": "a\nb"}, found]
 
 
 def test_forced_tool_choice_from_openai_client_is_kept_on_claude():

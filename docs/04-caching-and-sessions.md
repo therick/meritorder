@@ -218,7 +218,7 @@ people or models wrote, and run on requests to any backend, GPU deployments incl
 
 | | Rules | Model-based (LLMLingua-2) |
 |---|---|---|
-| What it does | Strips terminal codes and trailing spaces, collapses repeated lines, keeps head and tail of huge outputs | Drops the least useful words from prose (web pages, docs, long explanations) |
+| What it does | Strips terminal codes and trailing spaces, collapses runs of blank lines and repeated lines, keeps head and tail of huge outputs | Drops the least useful words from prose (web pages, docs, long explanations) |
 | Same bytes every turn because | It's deterministic | Each result is decided once and the decision is stored (below) |
 | Stores | Nothing | Where each result was cut (character ranges), never the text |
 | Needs | Nothing | The `meritorder compressor` service ([07](07-deployment.md#containers)) |
@@ -227,6 +227,23 @@ people or models wrote, and run on requests to any backend, GPU deployments incl
 When both are on, the rules run first and the model gets what they leave.
 
 ### The rules
+
+A tool result of `min_chars` (4,000) characters or more is rewritten, in this order:
+
+1. Terminal escape codes (colours, cursor moves, window titles) are removed.
+2. Spaces and tabs at the end of each line are removed.
+3. Three or more line breaks in a row become two (one blank line).
+4. Three or more identical lines in a row become the line once and `[previous line repeated N more times]`.
+5. If it's still longer than `max_chars` (24,000), the first 60% (`head_fraction`) and the last 40% of that many
+   characters are kept, with `[... N lines, M characters omitted by Merit Order ...]` between them.
+
+Shorter results aren't touched. Steps 2 and 3 change a source file's bytes (PEP 8's two blank lines, trailing
+spaces in Markdown), and step 5 drops its middle, so results of the tools in `compression.model.skip_tools` are left
+exactly as they came, by the rules and by the model: by default `read`, `read_file`, `readfile`, `view`, `view_file`,
+`open_file`, `notebookread` and `str_replace_based_edit_tool`, matched by the name of the tool call in any case, glob
+patterns allowed. An agent builds its exact-match edits from what those returned. A file read another way (`cat` or
+`sed` through a shell tool) is a shell result like any other and goes through the rules: add the tool's name to
+`skip_tools` if your agents edit from it, at the price of leaving all its output alone.
 
 ```mermaid
 flowchart LR
@@ -297,7 +314,7 @@ flowchart TD
 | Diffs | The lines of a unified diff's hunks (after `@@ -1,6 +1,6 @@`): context, added and removed lines alike; in a result with a diff in it, every line that starts like one (the rules may have cut a huge diff's middle) |
 | Data | Tables (`|`), log lines starting with a timestamp, `key: value` and `key=value` lines, headings, quotes, lines that are mostly not letters |
 | Short runs | Prose runs under 300 characters, and lines under 20 characters or 5 words |
-| Tools | Results of `skip_tools` (default: read, read_file, view and other file readers), since an agent edits from what it read |
+| Tools | Results of `skip_tools` (default: read, read_file, view and other file readers), since an agent edits from what it read. The rules leave them alone too |
 | Words inside prose | Anything with a digit, `/` or `\`, `_`, `::`, `->`, a hyphen inside it (`claude-code`, `X-Session-Id`, and `opt-in` too), brackets inside a word (`configure()`), operators, `a.b`, camelCase, CAPITALS, command-line flags (`--device`, `-d`); text in quotes of any kind (`"…"`, `'…'`, `“…”`, `‘…’`) or `` `backticks` ``; names (a capitalized word that doesn't start a sentence or a list item: Redis, Zürich, both words of Merit Order); negations (not, no, never, without, unless, …n't) and words that say how much or which (only, all, every, each, always, any, most, some, few, many, more, less, least, both, either, first, last, same) |
 
 **What it may drop:** ordinary words in sentences (articles, most adjectives and adverbs, repeated
@@ -306,7 +323,7 @@ low. Line breaks and sentence ends (`.`, `?`, `!`) are kept, so line numbers sti
 lines. The text reads like notes. Meaning can still shift (a dropped adjective or verb: "a small team"
 becomes "team"), and quoting a compressed sentence back won't match the original: leave it off for teams
 whose agents quote web or document text exactly, or edit prose files read with a shell command (a file
-reader in `skip_tools`, or one that prints line numbers, is safe). Names in scripts without capital
+reader in `skip_tools` is never changed; one that prints line numbers is safe from the model, not from the rules). Names in scripts without capital
 letters (東京) aren't recognized as names, and the models drop them often.
 
 ```yaml
@@ -324,7 +341,7 @@ teams:
         rate: 0.5                  # keep about half of the prose's tokens (llmlingua's default)
         min_chars: 4000            # shorter results aren't sent to the model
         deadline_ms: 1000          # not done by then: sent as it is, for good
-        skip_tools: [read, read_file, view]
+        skip_tools: [read, read_file, view]   # left exactly as they came, by the rules too
 ```
 
 The console has the same settings in Config → Teams, with the service's status.
@@ -600,6 +617,8 @@ cache and compression treat it the same. This is what OpenAI keeps for `store: f
 sends `store: false` and, from its second turn, only the new items. Chaining from anything else (an older response, one
 from another connection) gets `previous_response_not_found`, and Codex then sends the whole conversation. In a team
 with stored mode, turns it stored chain as over HTTP, from any connection; `store: false` turns chain on the connection.
+A `store: false` turn that chains from a stored response (or belongs to a conversation) is kept with the stored history
+it was made from, so the turn after it sees all of it.
 
 **Upstream is HTTP.** The connection ends at the gateway; each turn goes to the backend chosen for it the way that
 backend takes requests, OpenAI's included (its HTTP Responses API, continuing its own stored response with
@@ -642,7 +661,10 @@ metered as one ledger row tagged `compaction: responses`. The item's `encrypted_
 not encrypted (it's the client's own conversation). A later turn carrying it is read as a user message with the
 summary, wherever it goes. A compaction item from OpenAI itself is refused (400) rather than dropped, and so is
 `compaction_trigger` (OpenAI's compaction inside a turn); Codex CLI compacts by summarizing on its own for a custom
-provider, which works through the gateway like any turn.
+provider, which works through the gateway like any turn. The request's `tools` go along with the summarizing request,
+never to be called (`tool_choice: none`), so it starts like the conversation's own turns and reads their prompt cache.
+Sent without `tools`, a conversation's tool calls and results reach a Claude model as text: Claude refuses tool blocks
+in a request that defines no tools.
 
 ### Batches
 
@@ -679,6 +701,8 @@ chatbots, RAG, evals, and repeated pipeline calls.
   [decision 13](09-decisions.md#13-opt-in-response-cache-may-store-responses).
 - Hits cost $0 and are recorded with the original cost as `savings_response_cache`. Streaming
   requests can be served from the cache (replayed as a stream); only non-streaming responses are
-  written to it. A replayed Messages reply has every block it was stored with, in order: thinking with its
+  written to it. A replayed Chat Completions reply has every choice under its own index (a reply to `n` above 1 has
+  several), with its reasoning, refusal, annotations and logprobs, and ends with a usage chunk when the request set
+  `stream_options.include_usage`. A replayed Messages reply has every block it was stored with, in order: thinking with its
   signature, redacted thinking and server-tool blocks included, so it can be sent back in the next turn.
   `/v1/responses` requests don't use it.

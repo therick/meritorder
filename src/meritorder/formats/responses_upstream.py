@@ -22,6 +22,7 @@ from typing import Any
 from .responses_tools import (DEFAULT_NAMESPACE, HOSTED_CALLS_KEY, INPUT, LOCAL_SHELL, TOOL_SEARCH, TOOLS_KEY, custom_input, dumps,
                               entry_for, history_call, hosted_calls, local_shell_action)
 from .sse import SSEEvent, event
+from .translate import FILE_ID_URL
 
 _PASS_THROUGH = ("temperature", "top_p", "parallel_tool_calls", "user", "prompt_cache_key", "safety_identifier",
                  "service_tier", "metadata")
@@ -47,7 +48,9 @@ def _user_content(content: Any) -> Any:
             parts.append({"type": "input_text", "text": p.get("text", "")})
         elif t == "image_url":
             url = (p.get("image_url") or {}).get("url") if isinstance(p.get("image_url"), dict) else p.get("image_url")
-            if url:
+            if isinstance(url, str) and url.startswith(FILE_ID_URL):
+                parts.append({"type": "input_image", "file_id": url[len(FILE_ID_URL):]})  # as the client named it
+            elif url:
                 parts.append({"type": "input_image", "image_url": url, "detail": (p.get("image_url") or {}).get("detail", "auto")
                               if isinstance(p.get("image_url"), dict) else "auto"})
         elif t == "file":
@@ -188,6 +191,9 @@ def chat_to_responses_request(body: dict) -> dict:
     return out
 
 
+_CALLS = ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call")
+
+
 def chat_usage(u: dict | None, output: list | None = None) -> dict | None:
     """A Responses reply's usage as Chat Completions'. ``output``: the reply's items, whose hosted-tool calls (web search,
     code interpreter, ...) are counted into it, by tool: OpenAI bills them on top of the tokens, and reports them nowhere
@@ -206,9 +212,14 @@ def chat_usage(u: dict | None, output: list | None = None) -> dict | None:
 
 
 def _finish(resp: dict, has_calls: bool) -> str:
-    if has_calls:
+    """The Chat Completions finish reason. A reply cut off (``incomplete``) while it was writing a call says so
+    ("length"), as Chat Completions does: "tool_calls" would hand the client cut-off arguments as a finished call."""
+    cut = resp.get("status") == "incomplete"
+    unfinished = any(isinstance(i, dict) and i.get("type") in _CALLS and i.get("status") in ("incomplete", "in_progress")
+                     for i in resp.get("output") or [])
+    if has_calls and not (cut and unfinished):
         return "tool_calls"
-    if resp.get("status") == "incomplete":
+    if cut:
         reason = (resp.get("incomplete_details") or {}).get("reason")
         return "content_filter" if reason == "content_filter" else "length"
     return "stop"
@@ -238,9 +249,6 @@ def responses_to_chat_completion(resp: dict) -> dict:
     if usage:
         out["usage"] = usage
     return out
-
-
-_CALLS = ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call")
 
 
 def _escaped(text: str) -> str:

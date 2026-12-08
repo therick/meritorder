@@ -96,7 +96,7 @@ def custom_description(spec: dict) -> str:
     own = (spec.get("description") or "").strip()
     how = ("Call this tool with one argument, `input`: the tool's raw input as a single string. The text in it is the "
            "tool's own format, not JSON.")
-    fmt = spec.get("format") or {}
+    fmt = spec.get("format") if isinstance(spec.get("format"), dict) else {}
     if fmt.get("type") == "grammar" and fmt.get("definition"):
         syntax = f" ({fmt['syntax']})" if fmt.get("syntax") else ""
         how += f" It must match this grammar{syntax}:\n\n{fmt['definition'].strip()}"

@@ -76,7 +76,7 @@ def text_of(content: Any, sep: str = "") -> str:
     parts = []
     for p in content:
         if isinstance(p, dict) and p.get("type") in ("text", "input_text", "output_text"):
-            parts.append(p.get("text", ""))
+            parts.append(p["text"] if isinstance(p.get("text"), str) else "")
         elif isinstance(p, str):
             parts.append(p)
     return sep.join(parts)
@@ -115,18 +115,34 @@ def usage_from_anthropic(u: dict | None) -> Usage:
     )
 
 
+def _count(v: Any) -> int:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
+
+
 def usage_from_openai(u: dict | None) -> Usage:
-    u = u or {}
-    details = u.get("prompt_tokens_details") or {}
-    cached = details.get("cached_tokens") or 0
-    written = details.get("cache_write_tokens") or 0
-    prompt = u.get("prompt_tokens") or 0
+    """Chat Completions usage as ours. ``completion_tokens`` is the output, except where a provider leaves the
+    model's thinking out of it and counts it in ``total_tokens`` only (Vertex's OpenAI-compatible endpoint for Gemini:
+    completion 6, reasoning 187, prompt 49, total 242). Thinking is billed as output, so the part of the total that
+    prompt and completion don't account for is added: up to ``reasoning_tokens`` where the provider reports them, all
+    of it where it doesn't. A gap that equals the cached tokens is a prompt count that left them out, not output.
+    Where total = prompt + completion (OpenAI, Azure, OpenRouter, Mistral, DeepSeek) nothing changes."""
+    u = u if isinstance(u, dict) else {}
+    details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    cached = _count(details.get("cached_tokens"))
+    written = _count(details.get("cache_write_tokens"))
+    prompt = _count(u.get("prompt_tokens"))
+    output = _count(u.get("completion_tokens"))
+    out_details = u.get("completion_tokens_details") if isinstance(u.get("completion_tokens_details"), dict) else {}
+    reasoning = _count(out_details.get("reasoning_tokens"))
+    gap = _count(u.get("total_tokens")) - prompt - output
+    if gap > 0 and gap != cached + written:
+        output += min(gap, reasoning) if reasoning else gap
     return Usage(
         input_tokens=max(prompt - cached - written, 0),
         cache_read_tokens=cached,
         cache_write_tokens=written,
-        output_tokens=u.get("completion_tokens") or 0,
-        reasoning_tokens=int((u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0),
+        output_tokens=output,
+        reasoning_tokens=reasoning,
         billed_usd=_billed(u),
     )
 
@@ -139,6 +155,22 @@ def usage_from_chat(u: dict | None) -> Usage:
     if isinstance(calls, dict):
         usage.hosted_calls = {str(k): int(v) for k, v in calls.items() if isinstance(v, int) and not isinstance(v, bool) and v > 0}
     return usage
+
+
+def latest_openai_usage(current: Usage, u: Any) -> Usage:
+    """The usage a Chat Completions stream has reported so far, after one more usage object. Each one that counts the
+    prompt is the whole count to date, so the latest replaces what came before: taking the larger of each field
+    (Usage.merge) would add a prompt sent first without its cached part to the cached part sent later. One without a
+    prompt count only adds to what is known. A cost reported earlier is kept."""
+    new = usage_from_chat(u)
+    if not new.prompt_tokens:
+        current.merge(new)
+        return current
+    if new.billed_usd is None:
+        new.billed_usd = current.billed_usd
+    if not new.hosted_calls:
+        new.hosted_calls = current.hosted_calls
+    return new
 
 
 def _billed(u: dict) -> float | None:
@@ -217,7 +249,7 @@ class UsageTracker:
                 self.written += [block[k] for k in ("text", "name") if isinstance(block.get(k), str)]
             return
         if d.get("usage"):
-            self.usage.merge(usage_from_chat(d["usage"]))
+            self.usage = latest_openai_usage(self.usage, d["usage"])
             # Some providers send the prompt's count first, with completion_tokens 0: that doesn't count the output.
             self.output_reported = self.output_reported or bool(isinstance(d["usage"], dict) and d["usage"].get("completion_tokens"))
         for ch in d.get("choices") or []:
@@ -273,6 +305,40 @@ def file_to_document(f: dict) -> dict:
     return block
 
 
+# A Responses ``input_image`` given by ``file_id`` rides through the Chat form as an image URL with this scheme
+# (responses._content_to_chat): only a backend speaking the Responses API turns it back into a file id.
+FILE_ID_URL = "file:"
+
+
+def _openai_file_error(file_id: Any, where: str) -> TranslationError:
+    return TranslationError(f"file_id {file_id} names a file uploaded to OpenAI, which {where} can't open: send the file "
+                            "itself (a data: URL, or a URL the provider can fetch)")
+
+
+def _image_url(p: dict) -> str:
+    img = p.get("image_url")
+    url = img.get("url") if isinstance(img, dict) else img
+    return url if isinstance(url, str) else ""
+
+
+def check_file_ids(up: dict, fmt: str, api: str = "chat") -> None:
+    """Refuses (TranslationError) a request whose files are named by an OpenAI file id on a backend that can't open
+    one. An image by file id exists in the Responses API alone. A ``file`` part by id is Chat Completions' own, so a
+    Chat backend gets it as the client sent it; Gemini's API and Claude (file_to_document) have no such files."""
+    if fmt != "openai" or api == "responses":
+        return
+    for m in up.get("messages") or []:
+        content = m.get("content") if isinstance(m, dict) else None
+        for p in content if isinstance(content, list) else []:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "image_url" and _image_url(p).startswith(FILE_ID_URL):
+                raise _openai_file_error(_image_url(p)[len(FILE_ID_URL):], "this backend")
+            f = p.get("file") if p.get("type") == "file" else None
+            if api == "gemini" and isinstance(f, dict) and f.get("file_id") and not f.get("file_data"):
+                raise _openai_file_error(f["file_id"], "Gemini")
+
+
 def _file_id_error(src: dict, what: str) -> TranslationError:
     return TranslationError(f"file_id {src.get('file_id')} names a file in Anthropic's Files API, which only Claude can open: "
                             f"send the {what} itself (base64 or a URL)")
@@ -303,11 +369,28 @@ def _document_parts(b: dict) -> list[dict]:
     raise TranslationError(f"a document with source type {kind!r} can't be sent to this model")
 
 
+def _search_result_text(b: dict) -> str:
+    """An Anthropic ``search_result`` block (a retrieved passage, with where it came from) as the text another model
+    reads: its title and source, then its text. Citations back to it are Claude's own and don't carry over."""
+    content = b.get("content")
+    body = content if isinstance(content, str) else "\n".join(
+        c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str))
+    head = [f"Search result: {b['title']}" if b.get("title") else "Search result", *([f"Source: {b['source']}"] if b.get("source") else [])]
+    return "\n".join([*head, body]).strip()
+
+
 def media_parts(b: dict) -> list[dict]:
-    """One Anthropic content block (text, image or document) as Chat Completions parts; [] for any other block."""
+    """One Anthropic content block of a user turn or a tool result as Chat Completions parts: text, an image, a document,
+    a search result (as text), a tool reference (the name of a tool a tool search found, as text). Any other block
+    carries something Chat Completions has no part for: the request is refused by name (TranslationError), never sent
+    without it."""
     t = b.get("type")
     if t == "text":
         return [{"type": "text", "text": b.get("text", "")}]
+    if t == "search_result":
+        return [{"type": "text", "text": _search_result_text(b)}]
+    if t == "tool_reference":
+        return [{"type": "text", "text": f"Tool found: {b.get('tool_name')}"}] if b.get("tool_name") else []
     if t == "image":
         src = b.get("source") or {}
         if src.get("type") == "file":
@@ -316,7 +399,8 @@ def media_parts(b: dict) -> list[dict]:
         return [{"type": "image_url", "image_url": {"url": url}}] if url else []
     if t == "document":
         return _document_parts(b)
-    return []
+    raise TranslationError(f"a content block of type {t!r} can't be sent to this model: only Claude reads it. Send its "
+                           "content as text, or use a Claude model")
 
 
 def tool_media(text: str, call_id: str, media: list[dict]) -> tuple[str, dict | None]:
@@ -365,7 +449,9 @@ def _openai_parts_to_blocks(content: Any) -> list[dict]:
                     block["cache_control"] = p["cache_control"]
                 blocks.append(block)
         elif t == "image_url":
-            url = (p.get("image_url") or {}).get("url", "")
+            url = _image_url(p)
+            if url.startswith(FILE_ID_URL):
+                raise _openai_file_error(url[len(FILE_ID_URL):], "Claude")
             if url.startswith("data:") and ";base64," in url:
                 media_type, data = url[5:].split(";base64,", 1)
                 blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
@@ -374,6 +460,44 @@ def _openai_parts_to_blocks(content: Any) -> list[dict]:
         elif t == "file":
             blocks.append(file_to_document(p.get("file") or {}))
     return blocks
+
+
+JSON_OBJECT_INSTRUCTION = ("Answer with one valid JSON object and nothing else: no text before or after it, and no "
+                           "code fences.")
+
+
+def _without_tool_blocks(messages: list[dict]) -> list[dict]:
+    """A conversation's tool calls and results as text, for a request that has tool history and no tools (a
+    summarizing request made from an agent's conversation): Claude refuses tool_use and tool_result blocks in a
+    request that defines no tools. What a result carried besides text (images, documents) stays, after its text."""
+    if not any(b.get("type") in ("tool_use", "tool_result") for m in messages for b in m["content"]):
+        return messages
+    names = {b.get("id"): b.get("name") for m in messages for b in m["content"] if b.get("type") == "tool_use"}
+    out: list[dict] = []
+    for m in messages:
+        blocks: list[dict] = []
+        for b in m["content"]:
+            if b.get("type") == "tool_use":
+                blocks.append({"type": "text", "text": f"[Called tool {b.get('name')} with input {_dumps(b.get('input') or {})}]"})
+            elif b.get("type") == "tool_result":
+                content = b.get("content")
+                text = content if isinstance(content, str) else text_of([c for c in content or [] if c.get("type") == "text"], "\n")
+                name = names.get(b.get("tool_use_id"))
+                blocks.append({"type": "text", "text": f"[Result of tool {name}]\n{text}" if name else f"[Tool result]\n{text}"})
+                blocks += [c for c in (content if isinstance(content, list) else []) if c.get("type") != "text"]
+            else:
+                blocks.append(b)
+        out.append({**m, "content": blocks})
+    return out
+
+
+def check_choices(body: dict, api: str) -> None:
+    """Refuses (TranslationError) ``n`` above 1 on a backend API the gateway reads one reply from: Gemini's and the
+    Responses API (Claude's is refused in openai_to_anthropic_request). A Chat Completions backend gets ``n`` as sent."""
+    asked = body.get("n")
+    if api in ("gemini", "responses") and isinstance(asked, int) and not isinstance(asked, bool) and asked > 1:
+        raise TranslationError(f"'n': {asked} asks for {asked} replies, and this backend writes one per request: send {asked} "
+                               "requests, or leave 'n' out")
 
 
 def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str = "") -> dict:
@@ -412,6 +536,14 @@ def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str 
             result: Any = content if isinstance(content, str) else _openai_parts_to_blocks(content)
             push("user", [{"type": "tool_result", "tool_use_id": m.get("tool_call_id", ""), "content": result}])
 
+    asked = body.get("n")
+    if isinstance(asked, int) and not isinstance(asked, bool) and asked > 1:
+        raise TranslationError(f"'n': {asked} asks for {asked} replies, and Claude writes one per request: send {asked} "
+                               "requests, or leave 'n' out")
+    rf = body.get("response_format") if isinstance(body.get("response_format"), dict) else {}
+    if rf.get("type") == "json_object":
+        # Claude has no JSON mode without a schema: asked for in words, at the end of the system prompt.
+        system.append({"type": "text", "text": JSON_OBJECT_INSTRUCTION})
     out: dict[str, Any] = {
         "model": body.get("model"),
         "messages": messages,
@@ -437,6 +569,8 @@ def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str 
         if fn.get("strict"):
             tool["strict"] = True
         tools.append(tool)
+    if not tools:
+        out["messages"] = _without_tool_blocks(messages)
     if tools:
         out["tools"] = tools
         choice = body.get("tool_choice")
@@ -467,7 +601,6 @@ def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str 
     effort = body.get("reasoning_effort")
     if effort in EFFORTS:
         output_config["effort"] = EFFORTS[effort]
-    rf = body.get("response_format") or {}
     if rf.get("type") == "json_schema" and (rf.get("json_schema") or {}).get("schema"):
         output_config["format"] = {"type": "json_schema", "schema": rf["json_schema"]["schema"]}
     if output_config:
@@ -635,7 +768,11 @@ def _tool_result(block: dict, keep: bool) -> tuple[Any, dict | None]:
             if keep and isinstance(c.get("cache_control"), dict):
                 marker = c["cache_control"]
         else:
-            media += media_parts(c)
+            for p in media_parts(c):  # a search result or a tool reference is text; images and documents follow the results
+                if p["type"] == "text":
+                    texts.append(p["text"])
+                else:
+                    media.append(p)
     text = "\n".join(texts)
     text, extra = tool_media(f"Error: {text}" if block.get("is_error") else text, block.get("tool_use_id", ""), media)
     return ([{"type": "text", "text": text, "cache_control": marker}] if marker else text), extra
@@ -825,7 +962,7 @@ class OpenAIToAnthropicStream:
             self.done = True  # nothing follows an error event, so the SDK doesn't take the reply for a whole one
             return out
         if d.get("usage"):
-            self.usage.merge(usage_from_openai(d["usage"]))
+            self.usage = latest_openai_usage(self.usage, d["usage"])
         for ch in d.get("choices") or []:
             delta = ch.get("delta") or {}
             text = delta.get("content")
