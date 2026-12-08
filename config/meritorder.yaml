@@ -220,7 +220,8 @@ backends:
       # weights_cache_gb: 50
       # The gateways send each request to a replica themselves (there's no load balancer), and a session's turns back
       # to the one that holds its KV cache. To see evictions exactly instead of estimating them, follow vLLM's KV events
-      # (vLLM 0.30 or later), only where the events port is on a private network: they carry token ids.
+      # (vLLM 0.30 or later). They carry token ids: on SkyPilot no port is opened, and each replica's gate relays them
+      # to the controller with the deployment's key.
       # kv_events: true
 
   gpu-small:                    # one A10 on Lambda (about $1.29 an hour): the smallest real SkyPilot deployment, for scripts/skypilot_check.py

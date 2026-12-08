@@ -1,7 +1,7 @@
 """The gate on every SkyPilot replica: the only thing listening on its open port, and its dead-man switch.
 
 It runs on the GPU machine, in vLLM's container, as the SkyPilot task itself (``python3 replica_gate.py -- vllm serve
-...``), so it uses nothing but the standard library. It does four things:
+...``), so it uses nothing but the standard library. It does five things:
 
 - **Starts vLLM** on 127.0.0.1 and waits on it. When vLLM exits, so does the gate, which ends the task: at once when the
   lease ran out or it was asked to stop; after vLLM exited by itself, once the controller has read why
@@ -20,6 +20,11 @@ It runs on the GPU machine, in vLLM's container, as the SkyPilot task itself (``
   ``TAIL_LINES`` lines are also kept in memory, with anything that looks like a key or token redacted.
   ``GET /meritorder/status`` (with the key) returns them, with vLLM's exit status and uptime, and the NVIDIA driver and
   CUDA versions (``nvidia-smi``, run once at start). When the driver is too old for the image's CUDA, it says so plainly.
+
+- **Relays vLLM's KV-cache events** (``serve.kv_events``). vLLM publishes them on a ZeroMQ socket that has no
+  authentication, and they carry the token ids of every prompt. So vLLM binds a Unix socket inside the container
+  (``MERITORDER_KV_EVENTS``, no port), and ``GET /meritorder/kv-events`` with the key streams them to the controller:
+  the gate reads the socket itself (ZMTP 3.0, a few lines of it) and passes each message on.
 
 It also times its own start (``startup`` in ``/meritorder/status`` and the lease reply, unix seconds on this machine's
 clock): when the machine booted and the container started (from ``/proc``), when the gate and vLLM started, when vLLM
@@ -41,6 +46,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -49,9 +55,14 @@ LEASE_PATH = "/meritorder/lease"
 STATUS_PATH = "/meritorder/status"
 MAX_HEAD = 64 * 1024  # a request head bigger than this is refused
 HEAD_TIMEOUT = 5  # seconds a connection has to send its first request head (a gateway sends it at once)
-# Connections that haven't yet shown the deployment's key, at most: past this a new one is closed at once, so a scan or a
-# flood of idle connections can't use up the replica's sockets. Connections that showed the key aren't counted.
+# Connections that haven't yet shown the deployment's key, at most, so a scan or a flood of idle connections can't use up
+# the replica's sockets. Past this, the one that has waited longest is closed to make room for the new one: the
+# controller's lease renewal sends its key at once, so it always gets in. Connections that showed the key aren't counted.
 MAX_UNVERIFIED = 256
+KV_EVENTS_PATH = "/meritorder/kv-events"
+KV_KEEPALIVE = 15  # seconds without an event before the relay sends an empty record, so a dead connection is noticed
+KV_NO_SEQ = b"\xff" * 8  # the sequence number of that empty record (-1)
+KV_MAX_FRAME = 256 * 1024 * 1024
 TAIL_LINES = 200  # vLLM output lines kept for /meritorder/status
 LINE_MAX = 2000  # characters kept of one line
 # The oldest driver each CUDA major version runs on (NVIDIA's CUDA Toolkit release notes, "minor version compatibility").
@@ -240,15 +251,65 @@ def drop_broken_optional_packages(run=subprocess.run, python: str = sys.executab
     return dropped
 
 
+# ---- vLLM's KV events: a ZeroMQ PUB socket, read here without pyzmq (ZMTP 3.0, NULL mechanism; RFC 23)
+
+_ZMTP_GREETING = b"\xff" + b"\x00" * 8 + b"\x7f" + b"\x03\x00" + b"NULL".ljust(20, b"\x00") + b"\x00" + b"\x00" * 31
+_ZMTP_READY = b"\x05READY\x0bSocket-Type" + struct.pack(">I", 3) + b"SUB"
+
+
+async def zmtp_frame(reader: asyncio.StreamReader) -> tuple[int, bytes]:
+    """One frame: its flags (1: more frames follow, 2: long size, 4: a command) and body."""
+    flags = (await reader.readexactly(1))[0]
+    size = struct.unpack(">Q", await reader.readexactly(8))[0] if flags & 2 else (await reader.readexactly(1))[0]
+    if size > KV_MAX_FRAME:
+        raise ValueError(f"a ZeroMQ frame of {size} bytes")
+    return flags, await reader.readexactly(size)
+
+
+async def zmtp_subscribe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Shake hands with a PUB socket as a SUB socket and subscribe to everything."""
+    writer.write(_ZMTP_GREETING)
+    await writer.drain()
+    theirs = await reader.readexactly(64)
+    if theirs[0] != 0xFF or theirs[9] != 0x7F or theirs[10] < 3 or theirs[12:16] != b"NULL":
+        raise ValueError("not a ZeroMQ 3 socket without authentication")
+    writer.write(b"\x04" + bytes([len(_ZMTP_READY)]) + _ZMTP_READY)
+    await writer.drain()
+    flags, body = await zmtp_frame(reader)
+    if not flags & 4 or body[:6] != b"\x05READY":
+        raise ValueError("the ZeroMQ socket didn't answer READY")
+    writer.write(b"\x00\x01\x01")  # ZMTP 3.0's subscribe: a message of one byte, 1, then the topic prefix (none: everything)
+    await writer.drain()
+
+
+async def zmtp_message(reader: asyncio.StreamReader) -> list[bytes]:
+    """The next message's frames; commands (a heartbeat) are skipped."""
+    frames: list[bytes] = []
+    while True:
+        flags, body = await zmtp_frame(reader)
+        if flags & 4:
+            continue
+        frames.append(body)
+        if not flags & 1:
+            return frames
+
+
+def kv_record(seq: bytes, payload: bytes) -> bytes:
+    """One relayed event batch: vLLM's 8-byte sequence number, the payload's length (4 bytes), the payload (msgpack)."""
+    return seq + struct.pack(">I", len(payload)) + payload
+
+
 class Gate:
     def __init__(self, cmd: list[str], key_sha256: str, lease_seconds: float, port: int, upstream_port: int,
                  grace_seconds: float = 30.0, host: str = "0.0.0.0", linger_seconds: float = 120.0, gpu=gpu_info,
-                 preflight=drop_broken_optional_packages, times=machine_times):
+                 preflight=drop_broken_optional_packages, times=machine_times, kv_events: str | None = None):
         self.cmd, self.key_sha256, self.lease_seconds = cmd, key_sha256, lease_seconds
         self.port, self.upstream_port, self.grace, self.host = port, upstream_port, grace_seconds, host
         self.linger, self.gpu_probe, self.preflight = linger_seconds, gpu, preflight
         self.expires = time.monotonic() + lease_seconds  # the lease starts when the gate does
-        self.unverified = asyncio.Semaphore(MAX_UNVERIFIED)
+        self.kv_events = kv_events  # the Unix socket vLLM publishes its KV events on, when it does
+        # Connections still to show the key, oldest first.
+        self.unverified: collections.OrderedDict[asyncio.StreamWriter, None] = collections.OrderedDict()
         self.renewed = 0
         self.proc: asyncio.subprocess.Process | None = None
         self.stopping: str | None = None
@@ -319,11 +380,21 @@ class Gate:
             if not chunk:
                 return
 
+    def admit(self, writer: asyncio.StreamWriter) -> None:
+        """Count a new connection among those still to show the key. When there are too many, the one that has waited
+        longest is closed, never the new one: idle connections can't keep a caller with the key out."""
+        while len(self.unverified) >= MAX_UNVERIFIED:
+            oldest, _ = self.unverified.popitem(last=False)
+            try:
+                oldest.transport.abort()
+            except Exception:  # noqa: BLE001
+                pass
+        self.unverified[writer] = None
+
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            if self.unverified.locked():
-                return  # too many connections still to show the key: this one is closed (finally) without a read
-            async with self.unverified:
+            self.admit(writer)
+            try:
                 try:
                     head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT)
                 except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, ConnectionError):
@@ -332,6 +403,8 @@ class Gate:
                     writer.write(reply("401 Unauthorized", {"error": "this replica needs its deployment's key"}))
                     await writer.drain()
                     return
+            finally:
+                self.unverified.pop(writer, None)
             method, _, rest = head.partition(b" ")
             path = rest.partition(b" ")[0].split(b"?")[0].decode("latin-1")
             if path == STATUS_PATH:
@@ -352,10 +425,61 @@ class Gate:
                                               "startup": dict(self.startup)}))
                 await writer.drain()
                 return
+            if path == KV_EVENTS_PATH:
+                await self.relay_kv_events(reader, writer)
+                return
             await self.forward(head, reader, writer)
+        except (ConnectionError, OSError):
+            pass
         finally:
             try:
                 writer.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def relay_kv_events(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Stream vLLM's KV events to a caller that showed the key: one record per message (kv_record), and an empty one
+        every KV_KEEPALIVE seconds without any. Ends when either side closes; the controller then connects again."""
+        if not self.kv_events:
+            writer.write(reply("404 Not Found", {"error": "this replica doesn't publish KV events (serve.kv_events is off)"}))
+            await writer.drain()
+            return
+        try:
+            up_reader, up_writer = await asyncio.open_unix_connection(self.kv_events)
+        except OSError:
+            writer.write(reply("503 Service Unavailable", {"error": "vLLM isn't publishing KV events yet"}))
+            await writer.drain()
+            return
+        gone = asyncio.ensure_future(reader.read())  # the caller sends nothing more: this ends when it closes
+        try:
+            await asyncio.wait_for(zmtp_subscribe(up_reader, up_writer), HEAD_TIMEOUT)
+            writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\nconnection: close\r\n\r\n")
+            await writer.drain()
+            nxt = asyncio.ensure_future(zmtp_message(up_reader))
+            try:
+                while True:
+                    done, _ = await asyncio.wait({nxt, gone}, timeout=KV_KEEPALIVE, return_when=asyncio.FIRST_COMPLETED)
+                    if gone in done:
+                        return
+                    if nxt in done:
+                        frames = nxt.result()
+                        nxt = asyncio.ensure_future(zmtp_message(up_reader))
+                        if len(frames) < 3 or len(frames[1]) != 8:
+                            continue
+                        writer.write(kv_record(frames[1], frames[2]))
+                    else:
+                        writer.write(kv_record(KV_NO_SEQ, b""))
+                    await writer.drain()
+            finally:
+                nxt.cancel()
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError, ConnectionError, OSError):
+            return  # vLLM's socket closed or isn't what was expected: the caller sees the stream end
+        finally:
+            if gone.done() and not gone.cancelled():
+                gone.exception()  # a reset connection: read here so it isn't reported as never retrieved
+            gone.cancel()
+            try:
+                up_writer.close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -487,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     gate = Gate(args, key, float(os.environ.get("MERITORDER_LEASE_SECONDS", "900")), int(os.environ.get("MERITORDER_PORT", "8000")),
                 int(os.environ.get("MERITORDER_UPSTREAM_PORT", "8001")), float(os.environ.get("MERITORDER_GRACE_SECONDS", "30")),
-                linger_seconds=float(os.environ.get("MERITORDER_LINGER_SECONDS", "120")))
+                linger_seconds=float(os.environ.get("MERITORDER_LINGER_SECONDS", "120")),
+                kv_events=os.environ.get("MERITORDER_KV_EVENTS") or None)
     return asyncio.run(gate.run())
 
 

@@ -383,14 +383,21 @@ async def test_tunnels_listen_only_where_gateways_reach_them(monkeypatch):
 # ------------------------------------------------------------------ the replica gate and backends' answers
 
 
-async def test_the_replica_gate_closes_connections_past_its_unverified_cap():
+async def test_the_replica_gate_closes_the_oldest_connection_past_its_unverified_cap():
+    """Past the cap the connection that has waited longest goes, not the new one (which may be the controller's lease
+    renewal): tests/test_gpu_gate_kv_events.py runs it over real sockets."""
     gate = replica_gate.Gate(["true"], "0" * 64, 60, 1, 2, gpu=lambda: {}, times=lambda: {})
     assert replica_gate.HEAD_TIMEOUT <= 5
-    gate.unverified = asyncio.Semaphore(0)  # every slot taken by connections yet to show the key
+
+    class Transport:
+        aborted = False
+
+        def abort(self):
+            self.aborted = True
 
     class Writer:
-        closed = False
-        written = b""
+        def __init__(self):
+            self.closed, self.written, self.transport = False, b"", Transport()
 
         def write(self, data):
             self.written += data
@@ -401,11 +408,16 @@ async def test_the_replica_gate_closes_connections_past_its_unverified_cap():
         def close(self):
             self.closed = True
 
+    waiting = [Writer() for _ in range(replica_gate.MAX_UNVERIFIED)]
+    for w in waiting:
+        gate.admit(w)
     reader = asyncio.StreamReader()
     reader.feed_data(b"GET /meritorder/status HTTP/1.1\r\n\r\n")
     w = Writer()
     await asyncio.wait_for(gate.handle(reader, w), 1)
-    assert w.closed and w.written == b""
+    assert w.closed and b"401 Unauthorized" in w.written  # it was read and answered (no key), not dropped unread
+    assert waiting[0].transport.aborted and not waiting[1].transport.aborted
+    assert len(gate.unverified) == replica_gate.MAX_UNVERIFIED - 1 and w not in gate.unverified
 
 
 async def test_a_backends_answer_is_capped(monkeypatch):

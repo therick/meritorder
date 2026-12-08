@@ -476,8 +476,11 @@ async def test_controller_samples_each_replica_and_its_kv_cache(monkeypatch):
     r1, r2, r3 = reps
     assert r1["url"] == "http://r1.test/v1" and r1["utilization"] == 0.4 and r1["kv_written_per_second"] == 100.0
     assert r1["prefix_hit_rate"] == 0.8 and "utilization" not in r2 and r3["url"] is None
-    serve = ServeConfig(model="m", kv_events=True)
+    serve = ServeConfig(model="m", provisioner="static", kv_events=True)
     assert controller.kv_endpoints(serve, reps) == {"1": "tcp://r1.test:5557", "2": "tcp://r2.test:5557"}
+    # A SkyPilot replica has no events port: its gate relays the events, on the port the key guards.
+    sky = ServeConfig(model="m", kv_events=True)
+    assert controller.kv_endpoints(sky, reps) == {"1": "http://r1.test/meritorder/kv-events", "2": "http://r2.test/meritorder/kv-events"}
     assert controller.cache_signal(serve, {"replicas_info": reps}, set())["source"] == "estimate"
     assert controller.cache_signal(serve, {"replicas_info": reps}, {"1"})["source"] == "events"
     off = controller.cache_signal(ServeConfig(model="m", provisioner="static", replica_affinity=False), {}, set())
@@ -508,7 +511,7 @@ async def test_controller_tick_publishes_replicas_follows_kv_events_and_prunes(m
         def __init__(self):
             self.synced = {}
 
-        def sync(self, backend, endpoints):
+        def sync(self, backend, endpoints, headers=None):
             self.synced[backend] = endpoints
 
         def following(self, backend):
@@ -574,13 +577,17 @@ def test_skypilot_task_publishes_kv_events_when_asked():
 
     prov = SkyPilotProvisioner(b, Config(backends=[b], models=[model]), Fleet(Identity("ab12", "s")))
     task = yaml.safe_load(yaml.safe_dump(prov.task_config(prov.cluster(2))))
-    assert task["resources"]["ports"] == [8000, 6000]  # the gate, and the KV events
+    # The gate's port and nothing else: the events carry every prompt's token ids, and vLLM's socket has no key.
+    assert task["resources"]["ports"] == [8000]
     assert "--enable-prompt-tokens-details" in task["run"]
     cfg = json.loads(task["run"].split("--kv-events-config ")[1].split()[0].strip("'"))
-    assert cfg == {"enable_kv_cache_events": True, "publisher": "zmq", "endpoint": "tcp://*:6000"}
+    # A Unix socket in the container (vLLM binds ipc:// endpoints), which the gate reads and relays with the key.
+    assert cfg == {"enable_kv_cache_events": True, "publisher": "zmq", "endpoint": "ipc:///tmp/meritorder-kv-events.sock"}
+    assert task["envs"]["MERITORDER_KV_EVENTS"] == "/tmp/meritorder-kv-events.sock"
+    assert "tcp://" not in task["run"].split("MERITORDER_GATE_EOF\n")[-1] and "6000" not in task["run"].split("MERITORDER_GATE_EOF\n")[-1]
     b.serve.kv_events = False
     plain = prov.task_config(prov.cluster(1))
-    assert plain["resources"]["ports"] == [8000] and "kv-events" not in plain["run"]
+    assert plain["resources"]["ports"] == [8000] and "--kv-events-config" not in plain["run"] and "MERITORDER_KV_EVENTS" not in plain["envs"]
 
 
 async def test_http_backend_sends_to_the_replica_with_the_session_tag():

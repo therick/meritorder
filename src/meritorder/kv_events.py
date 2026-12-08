@@ -2,7 +2,11 @@
 
 vLLM publishes a batch of events per engine step on a ZeroMQ PUB socket when started with
 ``--kv-events-config '{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "tcp://*:5557"}'``
-(the SkyPilot provisioner adds it when ``serve.kv_events`` is on). Each message is three frames: topic, an 8-byte
+(the SkyPilot and Kubernetes provisioners add it when ``serve.kv_events`` is on). The socket has no authentication and
+the events carry token ids. On a SkyPilot replica vLLM therefore binds a Unix socket, the replica's gate reads it, and
+the controller follows it through the gate with the deployment's key (``GET /meritorder/kv-events``, GateStream below):
+no events port is opened. Elsewhere (a pod, your own server) the controller connects to the socket itself, which must
+then be reachable from the controller only. Each message is three frames: topic, an 8-byte
 big-endian sequence number, and a msgpack payload: ``[ts, [event, ...], data_parallel_rank]``. Events are
 ``BlockStored`` (block hashes, the parent block's hash, token ids, block size, medium, and since vLLM 0.30 the
 ``session_id`` the request came with, which the gateway sets to ``affinity.kv_session_id`` through
@@ -24,11 +28,16 @@ estimate until they're seen again.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+import httpx
+
+from .replica_gate import KV_EVENTS_PATH, KV_KEEPALIVE, KV_NO_SEQ
 
 log = logging.getLogger("meritorder.kv_events")
 
@@ -212,18 +221,26 @@ class DeploymentEvents:
         return max(notes, key=lambda n: n["updated"]) if notes else None
 
     async def flush(self) -> int:
-        """Publish a note for every session that changed; returns how many."""
-        dirty, self.dirty = self.dirty, set()
+        """Publish a note for every session that changed; returns how many. A session stays marked as changed until its
+        note is written: when Redis fails, this raises, and the next flush publishes it and the ones not reached."""
         now = self.clock()
-        for sid in dirty:
-            n = self.latest(sid)
-            rec = await self.state.get_json(f"kv:{sid}") or {}
-            if n:
-                rec[self.backend] = {"replica": n["replica"], "held": n["held"], "tokens": n["tokens"], "at": now}
-            else:  # no longer known here (events lost, replica gone): the gateways estimate instead
-                rec.pop(self.backend, None)
-            await self.state.set_json(f"kv:{sid}", rec, NOTE_TTL)
-        return len(dirty)
+        done = 0
+        for sid in list(self.dirty):
+            # Unmarked before its note is put together, so a change that arrives while it's being written marks it again.
+            self.dirty.discard(sid)
+            try:
+                n = self.latest(sid)
+                rec = await self.state.get_json(f"kv:{sid}") or {}
+                if n:
+                    rec[self.backend] = {"replica": n["replica"], "held": n["held"], "tokens": n["tokens"], "at": now}
+                else:  # no longer known here (events lost, replica gone): the gateways estimate instead
+                    rec.pop(self.backend, None)
+                await self.state.set_json(f"kv:{sid}", rec, NOTE_TTL)
+            except BaseException:
+                self.dirty.add(sid)
+                raise
+            done += 1
+        return done
 
     def sessions(self, replica: str) -> int:
         idx = self.indexes.get(replica)
@@ -240,6 +257,51 @@ def _zmq_socket(endpoint: str):
     sock.setsockopt(zmq.RCVHWM, 100_000)
     sock.connect(endpoint)
     return sock
+
+
+class GateStream:
+    """A SkyPilot replica's KV events, relayed by its gate to callers with the deployment's key (replica_gate.py): one
+    HTTP response that doesn't end, a record per message (sequence number, length, payload), and an empty record every
+    KV_KEEPALIVE seconds, so a connection that died is noticed. Read like a ZeroMQ socket."""
+
+    def __init__(self, url: str, headers: dict | None = None, transport: httpx.AsyncBaseTransport | None = None):
+        self.url, self.headers = url, dict(headers or {})
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=KV_KEEPALIVE * 4), transport=transport)
+        self.response: httpx.Response | None = None
+        self.chunks = None
+        self.buf = bytearray()
+
+    async def _need(self, n: int) -> None:
+        while len(self.buf) < n:
+            try:
+                self.buf += await self.chunks.__anext__()
+            except StopAsyncIteration:
+                raise ConnectionError("the replica's gate closed the stream") from None
+
+    async def recv_multipart(self) -> list[bytes]:
+        if self.response is None:
+            self.response = await self.client.send(self.client.build_request("GET", self.url, headers=self.headers), stream=True)
+            if self.response.status_code != 200:
+                raise ConnectionError(f"the replica's gate answered {self.response.status_code}")
+            self.chunks = self.response.aiter_raw()
+        while True:
+            await self._need(12)
+            seq, size = bytes(self.buf[:8]), int.from_bytes(self.buf[8:12], "big")
+            await self._need(12 + size)
+            payload = bytes(self.buf[12:12 + size])
+            del self.buf[:12 + size]
+            if seq != KV_NO_SEQ:
+                return [b"", seq, payload]
+
+    async def close(self) -> None:
+        if self.response is not None:
+            await self.response.aclose()
+        await self.client.aclose()
+
+
+def gate_endpoint(url: str) -> str:
+    """Where a SkyPilot replica's gate relays its KV events, from the replica's /v1 URL."""
+    return url.rstrip("/").removesuffix("/v1") + KV_EVENTS_PATH
 
 
 def _msgpack_unpack():
@@ -261,16 +323,21 @@ def available() -> str | None:
 class Subscriber:
     """Follows the KV events of every ready replica of the deployments that ask for it, in the controller."""
 
-    def __init__(self, state, socket: Callable[[str], Any] | None = None, unpack: Callable[[bytes], Any] | None = None):
+    def __init__(self, state, socket: Callable[[str], Any] | None = None, unpack: Callable[[bytes], Any] | None = None,
+                 gate: Callable[[str, dict | None], Any] = GateStream):
         self.state = state
         self.socket = socket
         self.unpack = unpack
+        self.gate = gate
+        self.headers: dict[str, dict | None] = {}  # backend -> what its replicas' gates ask for (the deployment's key)
         self.deployments: dict[str, DeploymentEvents] = {}
         self.tasks: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}  # (backend, replica) -> (endpoint, reader)
         self.flusher: asyncio.Task | None = None
 
-    def sync(self, backend: str, endpoints: dict[str, str]) -> None:
-        """Follow these replicas of ``backend`` (replica id -> tcp:// endpoint), and stop following any others."""
+    def sync(self, backend: str, endpoints: dict[str, str], headers: dict | None = None) -> None:
+        """Follow these replicas of ``backend``, and stop following any others. Replica id -> endpoint: ``http(s)://``
+        for a replica's gate (asked with ``headers``, the deployment's key), ``tcp://`` for vLLM's own socket."""
+        self.headers[backend] = headers
         if self.socket is None:
             if available():
                 return
@@ -292,7 +359,12 @@ class Subscriber:
         return {rid for (b, rid), (_, task) in self.tasks.items() if b == backend and not task.done()}
 
     async def _read(self, dep: DeploymentEvents, rid: str, endpoint: str) -> None:
-        sock = self.socket(endpoint)
+        try:
+            sock = self.gate(endpoint, self.headers.get(dep.backend)) if endpoint.startswith(("http://", "https://")) else self.socket(endpoint)
+        except Exception as e:  # noqa: BLE001 (tried again by the next sync)
+            log.warning("%s replica %s: can't follow its KV events (%s)", dep.backend, rid, e)
+            dep.forget(rid)
+            return
         try:
             while True:
                 frames = await sock.recv_multipart()
@@ -306,8 +378,12 @@ class Subscriber:
             dep.forget(rid)
         finally:
             close = getattr(sock, "close", None)
-            if close is not None:
-                close()
+            closing = close() if close is not None else None
+            if inspect.isawaitable(closing):
+                try:
+                    await closing
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _flush_forever(self) -> None:
         while True:
@@ -315,7 +391,7 @@ class Subscriber:
             for dep in list(self.deployments.values()):
                 try:
                     await dep.flush()
-                except Exception:  # noqa: BLE001 (Redis hiccup: the next flush publishes them)
+                except Exception:  # noqa: BLE001 (Redis hiccup: they stay marked, and the next flush publishes them)
                     log.exception("could not publish KV-event notes for %s", dep.backend)
 
     async def close(self) -> None:

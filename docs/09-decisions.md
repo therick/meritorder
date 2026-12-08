@@ -42,7 +42,7 @@ What we decided, why, and what would make us revisit it. Newest decisions go at 
 | 36 | Gemini's native API behind Chat Completions; thought signatures ride on the tool calls | Accepted |
 | 37 | Google sign-in: a Workspace domain is required, and email lists stand in for groups | Accepted; Google Groups added by 48 |
 | 38 | Levels come from the work; a long context only rules out models too small for it | Accepted |
-| 39 | The gateway picks the GPU replica; eviction from vLLM's KV events, else estimated from its metrics | Accepted; replicas are plain SkyPilot clusters since 56 |
+| 39 | The gateway picks the GPU replica; eviction from vLLM's KV events, else estimated from its metrics | Accepted; replicas are plain SkyPilot clusters since 56; events go through the gate since 98 |
 | 40 | Costs are checked against providers' own cost APIs, daily, by model | Accepted; batch tier matched since 45, exports added by 50 |
 | 41 | Token counts: an estimate by content, calibrated per model from what replies report | Accepted |
 | 42 | GPUs on your own Kubernetes cluster: KServe or llm-d, over plain HTTP, priced per node type | Accepted |
@@ -651,6 +651,9 @@ steer, or measured hit rates (`meritorder_gpu_cache_turns_total`) show the estim
 
 **Changed by 56:** SkyServe is gone. Each SkyPilot replica is a cluster of its own, and the controller publishes
 its address, so the gateway still picks the replica.
+
+**Changed by 98:** the events port is never opened on SkyPilot (the replica's gate relays the events with the
+deployment's key), and Kubernetes needs `kv_events_private_network`.
 
 ## 40. Costs are checked against providers' own cost APIs, daily, by model
 
@@ -2725,7 +2728,9 @@ down.
 reads Redis first, and Postgres when Redis has no record, can't be read, or has an older one (a snapshot). With no
 record in either it asks the provisioner what exists and tracks that again, rather than taking "no record" for "nothing
 runs"; when the provisioner can't say, it leaves the deployment alone. No sweep runs on a cycle where Redis had lost a
-record. Gateways still read Redis only: one round trip, and a minute without GPU routing after a restart costs API
+record. While a deployment's provisioner can't say, cycle after cycle, only the sweep of its kind waits (SkyPilot's
+clusters, or the Kubernetes resources); the other still runs. A Kubernetes resource with the deployment's name and
+another install's label isn't "what exists": it's not tracked, billed or deleted. Gateways still read Redis only: one round trip, and a minute without GPU routing after a restart costs API
 prices, nothing else.
 
 **Not chosen:** turning Redis persistence on (the spend counters would come back behind the ledger, which is what
@@ -2784,3 +2789,30 @@ afterwards (the provider's reply doesn't say what the add-ons cost, and a limit 
 
 **Revisit if:** LiteLLM's list starts carrying add-on prices (then they come from the list like the page price), or
 another provider's passthrough option turns out to be billed: it should get the same rule, not a second mechanism.
+
+## 98. KV events leave a SkyPilot replica only through its gate
+
+**Why:** with `serve.kv_events` on, vLLM bound its ZeroMQ events socket on every interface and the SkyPilot task opened
+that port next to the gate's. The socket has no authentication, and each `BlockStored` event carries the token ids of
+the blocks it stores and the session's id: anyone who could reach the replica could read every team's prompts as they
+were served, past the gate that guards everything else. The docs said to use it only on a private network; SkyPilot
+opens a port to whoever can reach the machine (on Lambda, the whole account), and nothing checked.
+
+**How:** on SkyPilot, vLLM publishes on a Unix socket in its container (`ipc://`, which vLLM binds; a `tcp://127.0.0.1`
+endpoint would make it connect out instead). The gate reads that socket itself, with the few lines of ZeroMQ's wire
+protocol a subscriber needs, so it still uses only the standard library, and streams the messages on
+`GET /meritorder/kv-events` to callers with the deployment's key: the same check as the lease and the API. The
+controller follows that stream; a lost connection is a gap, handled as before (that replica's index is dropped). The
+task opens the gate's port and nothing else, and events now also reach the controller through an SSH tunnel. On
+Kubernetes there's no gate: the events port is open to whatever reaches the pod, so the configuration is refused with
+`kv_events` until `kv_events_private_network: true` says a NetworkPolicy limits it to the controller. A static
+server's vLLM is yours to start and to fence.
+
+**Not chosen:** keeping the port and requiring a "private network" flag on SkyPilot too (the gate can carry it, so no
+one has to get a firewall right); pyzmq in the gate (vLLM's image has it, but the gate would then depend on which
+Python runs it); CURVE encryption on vLLM's socket (vLLM has no option for it); a gate sidecar in each Kubernetes pod
+(a second image and a key to hand to the pod, for a port a NetworkPolicy closes); Merit Order writing that
+NetworkPolicy itself (it's only enforced where the network plugin does, and the controller may sit outside the
+cluster: the operator knows, the controller can't check).
+
+**Revisit if:** vLLM's events socket gains authentication, or Kubernetes deployments get a gate of their own.

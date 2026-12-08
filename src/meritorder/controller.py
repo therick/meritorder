@@ -192,12 +192,16 @@ async def sample_replicas(reps: list[dict], before: list[dict], now: float, head
 
 
 def kv_endpoints(serve, reps: list[dict]) -> dict[str, str]:
-    """Where each ready replica publishes its KV events: its host, on the configured port."""
+    """Where to follow each ready replica's KV events. A SkyPilot replica: its gate, which relays them to callers with
+    the deployment's key (through an SSH tunnel too; no events port is open). Any other: vLLM's own socket, on the
+    replica's host and the configured port."""
     out = {}
     for r in reps:
-        host = urlparse(r.get("url") or "").hostname
-        if host and r.get("status") == "READY" and not r.get("tunnel"):  # a tunnel carries the replica's gate alone
-            out[str(r["id"])] = f"tcp://{host}:{serve.kv_events_port}"
+        url = r.get("url") or ""
+        host = urlparse(url).hostname
+        if not host or r.get("status") != "READY":
+            continue
+        out[str(r["id"])] = kv_events.gate_endpoint(url) if serve.provisioner == "skypilot" else f"tcp://{host}:{serve.kv_events_port}"
     return out
 
 
@@ -375,6 +379,7 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
     # rebuilt from what the provisioner finds running; a deployment nobody can say anything about sits this cycle out.
     recs: dict[str, dict] = {}
     absent: list[str] = []  # deployments Redis had no (current) record of: no sweep this cycle
+    unsure: set[str] = set()  # provisioner kinds with a deployment nobody can say anything about: no sweep of that kind
     for dep in list(deps):
         name = dep.backend.name
         rec, published = await read_record(store, state, name)
@@ -386,6 +391,10 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             except Exception as e:  # noqa: BLE001 (asked again next cycle)
                 log.warning("%s: no record of it, and its provisioner can't say what runs (%s): leaving it alone this cycle", name, e)
                 deps = [d for d in deps if d is not dep]
+                # It isn't decided, saved or swept, cycle after cycle if need be. The other kind's sweep still runs: a
+                # Kubernetes cluster that can't be asked doesn't keep SkyPilot's leftovers billing, and the reverse.
+                absent.remove(name)
+                unsure.add(dep.backend.serve.provisioner)
                 continue
             if rec:
                 await store.gpu_event("state", name, "controller", {"from": "unknown", "to": rec["state"], "reason": rec["reason"]})
@@ -552,7 +561,7 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             new["sampled_at"] = now
         following: set[str] = set()
         if kv is not None and serve.kv_events:
-            kv.sync(b.name, kv_endpoints(serve, new.get("replicas_info") or []) if live else {})
+            kv.sync(b.name, kv_endpoints(serve, new.get("replicas_info") or []) if live else {}, headers)
             following = kv.following(b.name)
             for r in new.get("replicas_info") or []:
                 r["kv_events"] = str(r.get("id")) in following
@@ -584,8 +593,9 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
         # wanted: it waits for a cycle that starts from records Redis has.
         log.info("no sweep this cycle: Redis had no current record of %s", ", ".join(absent))
         return published
-    await sweep(cfg, store, deps, fleet)
-    if ksweep is not None:
+    if "skypilot" not in unsure:
+        await sweep(cfg, store, deps, fleet)
+    if ksweep is not None and "kubernetes" not in unsure:
         await ksweep.sweep(cfg, store, deps, {r["backend"]: r.get("state", API_ONLY) for r in published})
     return published
 

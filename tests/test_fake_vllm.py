@@ -30,6 +30,7 @@ def server():
 
 def test_takes_the_command_the_provisioner_writes():
     serve = ServeConfig(provisioner="kubernetes", model="ow", accelerators="L4:2", vllm_args="--max-model-len 4096", kv_events=True,
+                        kv_events_private_network=True,
                         kubernetes=KubernetesServe(cpu="4", memory="16Gi"))
     backend = BackendConfig(name="gpu", kind="self_hosted", format="openai", gpu_cost_per_hour=1.0, serve=serve)
     cfg = Config(backends=[backend], models=[ModelConfig(name="ow", hf_id="org/open-model", routes=[Route(backend="gpu", model="open-model")])])

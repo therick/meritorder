@@ -310,11 +310,11 @@ async def test_task_pairs_regions_only_with_their_own_cloud(monkeypatch):
     prov = SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT))
     task = prov.task_config(prov.cluster(1), await prov._pairs())
     res = task["resources"]
-    ports = [8000, 8001]
+    ports = [8000]  # the gate alone: KV events have no port (the gate relays them)
     assert res["any_of"] == [{"infra": "aws/us-east-1", "ports": ports}, {"infra": "lambda/us-east-1", "ports": ports}]  # no gcp/us-east-1
     assert await prov.expected_price() == {"usd_per_hour": 1.29, "cloud": "Lambda"} and len(calls) == 1  # one lookup for both
     assert res["autostop"] == {"idle_minutes": 5, "down": True, "wait_for": "jobs"} and "ports" not in res  # with each cloud
-    assert task["envs"]["MERITORDER_UPSTREAM_PORT"] == "8002" and task["envs"]["MERITORDER_LEASE_SECONDS"] == "900"  # clear of KV events
+    assert task["envs"]["MERITORDER_UPSTREAM_PORT"] == "8001" and task["envs"]["MERITORDER_LEASE_SECONDS"] == "900"
     assert res["image_id"] == "docker:vllm/vllm-openai:v0.32.0-cu129" and res["labels"][skypilot.INSTALL_LABEL] == "ab12"
     monkeypatch.setattr(gpu, "catalog_placements", lambda *a: None)
     prov._expected = None
@@ -346,8 +346,7 @@ def test_config_rules():
     with pytest.raises(ValueError, match=r"request logging \(--enable-log-requests\)"):
         ServeConfig(model="ow", vllm_args="--max-model-len 8192 --enable-log-requests")  # prompts would reach the logs
     assert "--enable-log-requests" not in " ".join(gpu.vllm_command(sky_config().backends[0], sky_config()))
-    with pytest.raises(ValueError, match="must differ"):
-        ServeConfig(model="ow", kv_events=True, kv_events_port=8000)
+    assert ServeConfig(model="ow", kv_events=True, kv_events_port=8000).kv_events  # SkyPilot opens no events port: nothing to clash
     with pytest.raises(ValueError):
         ServeConfig(model="ow", lease_minutes=1)
 
@@ -844,7 +843,9 @@ async def test_ssh_tunnel_where_the_port_cant_be_reached(fake_sky, replicas, mon
     assert by_id[1]["status"] == "STARTING"
     st = await prov.status()
     assert {r["id"]: r.get("tunnel") for r in st.replicas_info} == {1: True, 2: True} and st.replicas == 2
-    assert controller.kv_endpoints(ServeConfig(model="ow"), [{**r, "url": r["endpoint"]} for r in st.replicas_info]) == {}
+    # KV events come through the gate, so through the tunnel too.
+    kv = controller.kv_endpoints(ServeConfig(model="ow"), [{**r, "url": r["endpoint"]} for r in st.replicas_info])
+    assert kv["2"] == "http://controller:40001/meritorder/kv-events" and set(kv) == {"1", "2"}
     cfg.backends[0].serve.ssh_tunnel = "never"
     assert not prov._tunnel_for({"name": "mo-ab12-gpu-2", "cloud": "lambda", "region": "us-south-1"})
     cfg.backends[0].serve.ssh_tunnel = "always"

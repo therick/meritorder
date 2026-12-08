@@ -115,6 +115,7 @@ _TOO_LONG = re.compile(r"prompt is too long|input is too long|context.length|con
 def too_long(e: "BackendError") -> bool:
     """The prompt doesn't fit the model: a model with a bigger window can take it; the same one can't."""
     return e.status in (400, 413) and bool(_TOO_LONG.search(e.message or ""))
+PLACEMENT_PRUNE_SECONDS = 600  # how often a gateway prunes the placements of a GPU server the controller doesn't run
 AFFORD_TRIES = 3  # retries of one route at what its account can afford (see _handle)
 _AFFORD = re.compile(r"can only afford (\d+)")  # OpenRouter: "You requested up to 599400 tokens, but can only afford 538612"
 
@@ -393,6 +394,7 @@ class Gateway:
         self.config_version: int | None = None
         self.file_cfg = cfg  # the YAML-file config, used until a version is saved in the database
         self._tasks: set[asyncio.Task] = set()
+        self._placements_pruned: dict[str, float] = {}  # GPU server without `serve` -> when this gateway last pruned it
         self._retired: dict[asyncio.Task, list[Backend]] = {}  # replaced backends, closed after a grace period
         self.gateway_id = f"{socket.gethostname()}-{os.getpid()}"
         self.inflight = InFlight()
@@ -467,6 +469,17 @@ class Gateway:
         names = {n for s in self.cfg.mcp.servers if s.enabled and s.untrusted_content
                  for n in (s.name.lower(), re.sub(r"[^a-z0-9_-]", "_", s.name.lower()))}
         return tuple(f"mcp__{n}__" for n in sorted(names))
+
+    async def prune_placements(self, backend: str, now: float) -> None:
+        """Forget where sessions sat on a GPU server once the sessions themselves have expired."""
+        try:
+            placed = await self.state.hgetall_json(f"placements:{backend}")
+            old = [sid for sid, p in placed.items() if (p or {}).get("at", 0) < now - SESSION_TTL]
+            if old:
+                await self.state.hdel(f"placements:{backend}", old)
+        except Exception as e:  # noqa: BLE001 (Redis hiccup: tried again after the next turn there)
+            self._placements_pruned.pop(backend, None)
+            log.debug("couldn't prune placements:%s (%s)", backend, e)
 
     def spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -2349,6 +2362,11 @@ class Gateway:
                 "user": ctx.principal.user_id, "team": ctx.principal.team, "model": ctx.cand.model.name,
                 "expected": round(ctx.cand.warmth.share, 3) if ctx.cand.warmth else None,
                 "source": ctx.cand.warmth.source if ctx.cand.warmth else None}))
+            if backend.cfg.serve is None and now - self._placements_pruned.get(backend.name, 0.0) >= PLACEMENT_PRUNE_SECONDS:
+                # The controller forgets expired entries of the deployments it runs. A GPU server without a `serve:`
+                # section isn't one of them, so the gateway does it, now and then.
+                self._placements_pruned[backend.name] = now
+                self.spawn(self.prune_placements(backend.name, now))
         s.placement = {k: v for k, v in s.placement.items() if v.get("at", 0) > now - SESSION_TTL}
         await self.state.put_session(session_key(ctx.principal.user_id, s.state_id), s.to_dict(), SESSION_TTL)
 
