@@ -148,7 +148,10 @@ publishes a note for the session (`kv:<id>` in Redis: replica, tokens held, toke
 which the gateway reads with the session in the same round trip. A note older than the session's last turn
 is ignored (that turn rebuilt the cache). Lost events (a gap in the sequence numbers), a replica that goes
 away, or a reader that stops drop what was known for that replica, and its sessions fall back to the
-estimate. Only blocks on the GPU count, and only the first KV-cache group of hybrid models.
+estimate. Only blocks on the GPU count, and of a hybrid model's KV-cache groups only its full-attention one: vLLM
+numbers the groups in the order it meets the layers, so group 0 can be a Mamba or sliding-window group (Qwen3.5's is
+Mamba, which keeps about one block per request), and it tags each store with its group's kind. Without that tag (an
+older vLLM), group 0.
 
 The events carry token ids, which are the prompts' content, with each session's id, and vLLM's ZeroMQ
 socket has no authentication. Who can read them depends on where vLLM runs:

@@ -17,7 +17,12 @@ The controller keeps, per replica, each session's chain of blocks in the order t
 are still held. A store whose parent is unknown (or none) starts a new chain: a new conversation, or one whose start
 is shared with another session. A store whose parent is inside the chain cuts the chain there first (the
 conversation was edited from that point). What's held is the chain up to its first missing block, which is what a
-prefix-cache lookup would find. Only blocks on the GPU count (``medium`` GPU, or unset).
+prefix-cache lookup would find. Only blocks on the GPU count (``medium`` GPU, or unset), and only one KV-cache
+group's: a hybrid model has a group per kind of layer, and vLLM numbers them in the order it meets the layers, so group
+0 isn't always full attention (Qwen3.5's first layer is linear attention: group 0 is a Mamba group, which in vLLM's
+``align`` cache mode keeps about one block per request, and a session would look as if almost nothing were cached).
+vLLM tags each store with its group's ``kv_cache_spec_kind``; the first full-attention group seen is the one followed.
+Without that tag (vLLM before it), group 0, as before.
 
 When a session's held share changes, the controller publishes a note for it (``kv:<session id>``, per deployment:
 replica, tokens held, tokens in the chain, when), which gateways read with the session (affinity.share_on). A gap in
@@ -45,6 +50,8 @@ MAX_SESSIONS = 20_000  # chains kept per replica; the least recently stored are 
 NOTE_TTL = 6 * 3600  # as long as the gateway keeps the session itself
 FLUSH_SECONDS = 1.0
 GPU_MEDIA = (None, "GPU", "gpu")
+# Groups whose blocks are the prompt's prefix, every block kept until evicted: what a prefix-cache lookup walks.
+FULL_KINDS = ("full_attention", "mla_attention", "sink_full_attention")
 
 # Field order of the array encoding (vLLM before mid-2026: msgspec array_like structs, tag first).
 _STORED = ("block_hashes", "parent_block_hash", "token_ids", "block_size", "lora_id", "medium", "lora_name", "extra_keys",
@@ -97,6 +104,27 @@ class ReplicaIndex:
         self.chains: OrderedDict[str, Chain] = OrderedDict()
         self.owners: dict[Any, set[str]] = {}  # block hash -> sessions whose chain has it
         self.held: set = set()
+        self.kinds: dict[int, str] = {}  # group index -> its kv_cache_spec_kind, as store events say
+        self.group = 0  # the group followed: the first full-attention one seen, else 0
+
+    def _follow(self, ev: dict) -> tuple[bool, set[str]]:
+        """Whether ``ev`` is in the followed group, learning group kinds from stores. When a full-attention group is
+        first seen and another group was followed, what was known came from the wrong group: it's forgotten (and those
+        sessions returned as changed)."""
+        group = ev.get("group_idx") or 0
+        kind = ev.get("kv_cache_spec_kind")
+        dirty: set[str] = set()
+        if isinstance(kind, str) and self.kinds.get(group) != kind:
+            self.kinds[group] = kind
+            full = [g for g, k in self.kinds.items() if k in FULL_KINDS]
+            want = min(full) if full else 0
+            if want != self.group:
+                dirty = set(self.chains)
+                self.chains.clear()
+                self.owners.clear()
+                self.held.clear()
+                self.group = want
+        return group == self.group, dirty
 
     def _drop(self, sid: str) -> None:
         chain = self.chains.pop(sid, None)
@@ -124,18 +152,19 @@ class ReplicaIndex:
         if kind == "AllBlocksCleared":
             self.held.clear()
             return set(self.chains)
-        if ev.get("medium") not in GPU_MEDIA or (ev.get("group_idx") or 0) != 0:
-            return set()  # offloaded copies, and the extra KV groups of hybrid models, aren't tracked
+        if ev.get("medium") not in GPU_MEDIA:
+            return set()  # offloaded copies aren't tracked
+        followed, dirty = self._follow(ev)
+        if not followed:
+            return dirty  # another KV-cache group of a hybrid model (Mamba, sliding window): one group is followed
         hashes = [_key(h) for h in ev.get("block_hashes") or []]
         if kind == "BlockRemoved":
-            dirty: set[str] = set()
             for h in hashes:
                 if h in self.held:
                     self.held.discard(h)
                     dirty |= self.owners.get(h, set())
             return dirty
         # BlockStored
-        dirty = set()
         for h in hashes:  # blocks some chain has, stored again (by this session or another): held again
             if h in self.owners and h not in self.held:
                 self.held.add(h)

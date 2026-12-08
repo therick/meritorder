@@ -364,6 +364,41 @@ def test_replica_index_tracks_each_sessions_chain():
     assert small.note("s4")["tokens"] == 32
 
 
+def test_a_hybrid_models_full_attention_group_is_followed_not_group_0():
+    """Qwen3.5 on vLLM 0.32 (seen live on a Lambda A10, December 2026): four KV groups of 528-token blocks, numbered in the
+    order vLLM meets the layers. Its first layer is linear attention, so groups 0-2 are Mamba groups, which in the
+    `align` cache mode keep about one block per request, and group 3 is full attention. Following group 0 said 528
+    tokens were held for a prompt whose 6,336-token prefix the next turn found cached."""
+    full = [f"f{i}" for i in range(12)]
+
+    def turn(group, kind, hashes, parent=None):
+        return stored(hashes, parent=parent, group_idx=group, kv_cache_spec_kind=kind, block_size=528, token_ids=[0] * 528 * len(hashes))
+
+    idx = ReplicaIndex("1")
+    for g in (0, 1, 2):
+        idx.apply(turn(g, "mamba", [f"m{g}-last"]), 1.0)  # each Mamba group: the last block's state only
+    idx.apply(turn(3, "full_attention", full), 1.0)
+    assert idx.note("s1") == {"replica": "1", "held": 12 * 528, "tokens": 12 * 528, "updated": 1.0}
+    # A Mamba group frees its block for the next one: nothing the prefix lookup walks.
+    assert idx.apply({"type": "BlockRemoved", "block_hashes": ["m0-last"], "medium": "GPU", "group_idx": 0}, 2.0) == set()
+    assert idx.note("s1")["held"] == 12 * 528
+    # An eviction in the followed group still cuts what's held there.
+    assert idx.apply({"type": "BlockRemoved", "block_hashes": ["f5"], "medium": "GPU", "group_idx": 3}, 3.0) == {"s1"}
+    assert idx.note("s1")["held"] == 5 * 528
+
+    # Group 0 was followed until the full-attention group's first store said what the groups are: what came from
+    # group 0 is forgotten, and those sessions are returned as changed.
+    late = ReplicaIndex("2")
+    late.apply(turn(0, "mamba", ["m0"], ), 1.0)
+    assert late.note("s1")["tokens"] == 528
+    assert late.apply(turn(3, "full_attention", full), 2.0) == {"s1"}
+    assert late.group == 3 and late.note("s1")["tokens"] == 12 * 528 and "m0" not in late.owners
+    # vLLM without the tags (or a model with one group): group 0, as before.
+    plain = ReplicaIndex("3")
+    plain.apply(stored([1, 2]), 1.0)
+    assert plain.group == 0 and plain.note("s1")["held"] == 32 and plain.apply(stored([9], group_idx=1), 2.0) == set()
+
+
 async def test_notes_follow_the_latest_replica_and_lost_events_fall_back():
     state = MemoryState()
     clock = [100.0]
