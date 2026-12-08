@@ -170,7 +170,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      KUBECONFIG_FILE: ${{ runner.temp }}/meritorder-kind.kubeconfig
+      KUBECONFIG_FILE: /tmp/meritorder-kind.kubeconfig
       KIND_CHECKS: gpu-kserve gpu-llmd gpu-no-secret gpu-bad-image netpol
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
