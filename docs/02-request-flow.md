@@ -55,11 +55,14 @@ connection. So the wait is limited:
   gateway commits to the stream. The client gets the response headers and whatever the backend sent so far (the role
   chunk, `message_start`), and a keepalive. From then on a failure can't go to another backend: the client has the
   start of this reply. It's reported in the stream, as an error in the client's API format, and the ledger records
-  it. `null` waits for content however long it takes, as before.
-- **`routing.stream_keepalive_seconds`** (15): whenever the backend sends nothing for this long, before the first
-  content or between two events later on, the client gets a keepalive: an SSE comment (`: keepalive`), which no
-  client reads as an event, or `ping` on `/v1/messages` once the message has started, as Anthropic's own API sends.
-  `null` sends none.
+  it. The backend is counted as failing for it, as for a failure before the commit, and as working only once content
+  starts. `null` waits for content however long it takes, as before.
+- **`routing.stream_keepalive_seconds`** (15): whenever the client has been sent nothing for this long, before the
+  first content or later on, it gets a keepalive: an SSE comment (`: keepalive`), which no client reads as an event,
+  or `ping` on `/v1/messages` once the message has started, as Anthropic's own API sends. The time is counted from
+  the last bytes the client got, not from the backend's last event: a backend can be sending events that don't reach
+  the client (reasoning, which `/v1/responses` has no event for here; a tool call the response guard holds until
+  it's whole). `null` sends none.
 
 A backend that answers `200` and then sends nothing at all is still given up on after its
 `first_byte_timeout_seconds` (120): before the commit by going to the next backend, after it with an error in the

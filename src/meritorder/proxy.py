@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -728,7 +729,9 @@ class Gateway:
         ones still open after `serve --shutdown-seconds`, and goes on at once). Each closes its upstream connection and
         only then starts its ledger write: until it has, there's no task here to wait for, and the row would be lost."""
         deadline = time.monotonic() + streams
-        while streams and any(self.inflight.counts().values()) and time.monotonic() < deadline:
+        # A stream gives its in-flight slot back when its upstream connection is closed, a moment before its ledger
+        # write starts: it's counted as ending until then, so there's no gap in which neither shows.
+        while streams and (any(self.inflight.counts().values()) or self.__dict__.get("_ending")) and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
         while self._tasks:  # a task may start another (a stream's row, then its replay)
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
@@ -741,6 +744,12 @@ class Gateway:
         self._retired.clear()
 
     # ------------------------------------------------------------------ failures
+
+    def backend_worked(self, backend: Backend, model: str) -> None:
+        """Count a success for the backend and the model on it, and say so when it was being skipped."""
+        if backend.record_success(model):
+            self.spawn(alerts.recovered(self.state, backend.name, None))
+            self.spawn(alerts.recovered(self.state, backend.name, model))
 
     def backend_failed(self, backend: Backend, model: str, e: BackendError, served: ModelConfig | None, who: str | None = None) -> None:
         """Count a failure against the backend (or the model on it), and alert when it starts being skipped.
@@ -1084,7 +1093,7 @@ class Gateway:
         row["list_cost"] = cost
         month = _month_key()
         self.observe(row, spend_keys=[f"{month}:user:{user_id}", f"{month}:team:{team}", f"{month}:org:all"])
-        self.spawn(self.store.record(row))
+        self.spawn(self.ledger_queue.write(row))
 
     async def embed_for(self, team: TeamConfig, model_name: str, texts: list[str], user_prefix: str,
                         headers: dict[str, str] | None = None) -> list[list[float]] | None:
@@ -1492,9 +1501,10 @@ class Gateway:
             else:
                 resp._close = _then(resp._close, release)  # streams count until they finish
             ctx.provider_chained = resp.provider_chained
-            if cand.backend.record_success(cand.route.model):
-                self.spawn(alerts.recovered(self.state, cand.backend.name, None))
-                self.spawn(alerts.recovered(self.state, cand.backend.name, cand.route.model))
+            # A stream committed to before any content (routing.stream_commit_seconds) hasn't worked yet: its success is
+            # counted when content starts, and a failure before or after that is counted against the backend (stream()).
+            if resp.events is None or resp.content_started:
+                self.backend_worked(cand.backend, cand.route.model)
             ctx.refused_by = list(refused)
             ctx.failed_over = failed_over
             # Another model still to be tried: one tried already (and failed) would only bring back its error.
@@ -2014,7 +2024,7 @@ class Gateway:
                    proxy_cache=False, latency_ms=int((time.monotonic() - t0) * 1000), ttft_ms=None,
                    baseline_cost=saved, savings_response_cache=saved)
         self.observe(row)
-        self.spawn(self.store.record(row))
+        self.spawn(self.ledger_queue.write(row))
         headers = {"x-meritorder-backend": "response-cache", "x-meritorder-model": str(hit.get("model")),
                    "x-meritorder-request-id": str(rid), "x-meritorder-cost-usd": "0.000000",
                    "x-meritorder-savings-usd": f"{saved:.6f}"}
@@ -2082,31 +2092,58 @@ class Gateway:
         src = Reader(resp.events)
         keepalive = self.cfg.routing.stream_keepalive_seconds or None
 
+        def failed_in_stream(e: BackendError) -> None:
+            """A failure after the client got the stream: nothing can go elsewhere now, and the backend's breaker
+            hears of it as of one before (the same statuses as in the fallback loop)."""
+            if e.retryable or e.status in NEXT_BACKEND_ON:
+                self.backend_failed(ctx.cand.backend, ctx.cand.route.model, e, ctx.cand.model, ctx.principal.user_id)
+
         async def gen():
             ttft: int | None = None
             status, error = 200, None
             begun = resp.content_started  # the reply's content has started: the time to the first token is counted from it
             sent = False
+            # Keepalives are timed from the last bytes the client got, not the backend's last event: events the client's
+            # API has nothing for (reasoning on the Responses API) or that are held back (a tool call the response guard
+            # is reading) leave the client with silence all the same.
+            last = time.monotonic()
+
+            def quiet() -> bytes | None:
+                """A keepalive, when the client has had nothing for routing.stream_keepalive_seconds."""
+                nonlocal last
+                if keepalive is None or time.monotonic() - last < keepalive:
+                    return None
+                last = time.monotonic()
+                return ANTHROPIC_PING if sent and ctx.client_fmt == "anthropic" and not ctx.wire else KEEPALIVE
+
             try:
                 if not begun:
                     # Committed to before any content (routing.stream_commit_seconds): bytes now, so the client and
                     # whatever is between it and the gateway see a live connection while the model reasons.
                     yield KEEPALIVE
+                    last = time.monotonic()
                 while True:
                     try:
-                        ev = await src.next(keepalive)
+                        ev = await src.next(max(0.001, last + keepalive - time.monotonic()) if keepalive else None)
                     except StopAsyncIteration:
                         break
-                    if ev is None:  # silent for a while: say the stream is alive
-                        yield ANTHROPIC_PING if sent and ctx.client_fmt == "anthropic" and not ctx.wire else KEEPALIVE
+                    if ev is None:  # the client has had nothing for a while: say the stream is alive
+                        if (ping := quiet()) is not None:
+                            yield ping
                         continue
-                    begun = begun or _started(ev, backend_fmt)
+                    first = not begun and _started(ev, backend_fmt)
+                    begun = begun or first
                     tracker.feed(ev)
                     if status < 400 and '"error"' in ev.data and (found := error_in(ev.json(), backend_fmt)):
-                        # The provider failed after the stream started: the client gets its error as it came, and the
-                        # ledger records a failure, not a 200.
+                        # The provider failed after the stream started: the client gets its error as it came, the
+                        # ledger records a failure, not a 200, and the backend is counted as failing as it would have
+                        # been had the error come before the client got the stream.
                         status, error = found[0], f"{ctx.cand.backend.name}: {found[1]}"
                         state.update(status=status, error=error)
+                        failed_in_stream(BackendError(status, error, retryable=status >= 500 or status in (408, 429)))
+                    if first and status < 400:
+                        # Committed to before any content, and here it is: the success that wasn't counted at the commit.
+                        self.backend_worked(ctx.cand.backend, ctx.cand.route.model)
                     if sample is not None and sample.events is not None and (d := ev.json()) is not None:
                         sample.events.append(d)
                     # The guard may hold a tool call until it's complete, and replace it (response_guard.py).
@@ -2116,6 +2153,9 @@ class Gateway:
                                 ttft = int((time.monotonic() - ctx.t0) * 1000)
                             sent = True
                             yield o.encode()
+                            last = time.monotonic()
+                    if (ping := quiet()) is not None:  # events came, and none of them reached the client
+                        yield ping
                 for g in (guard.finish() if guard is not None else []):
                     for o in await relay(g):
                         yield o.encode()
@@ -2137,11 +2177,14 @@ class Gateway:
             except Exception as e:  # upstream broke mid-stream
                 if isinstance(e, BackendError):  # a stream committed to before it sent anything, which then never did
                     status, error = e.status, e.message
-                    self.backend_failed(ctx.cand.backend, ctx.cand.route.model, e, ctx.cand.model, ctx.principal.user_id)
+                    failed_in_stream(e)
                 elif isinstance(e, CutOff):
                     status, error = 502, f"{ctx.cand.backend.name}: {e}"
+                    failed_in_stream(BackendError(status, error, retryable=True))
                 else:
                     status, error = 502, f"{type(e).__name__}: {e}"
+                    if isinstance(e, httpx.HTTPError):  # the connection broke; anything else may be the gateway's own
+                        failed_in_stream(BackendError(status, f"{ctx.cand.backend.name}: {error}", retryable=True))
                 log.warning("stream from %s failed: %s", ctx.cand.backend.name, error)
                 if to_responses is not None:  # the Responses API's own way of saying so, kept as failed when stored
                     tail = to_responses.fail_events(f"upstream stream failed: {error}")
@@ -2152,6 +2195,7 @@ class Gateway:
                     body = error_body(ctx.client_fmt, 502, f"upstream stream failed: {error}", "api_error")
                     yield event(body, "error" if ctx.client_fmt == "anthropic" else None).encode()
             finally:
+                self._ending = self.__dict__.get("_ending", 0) + 1  # until its ledger write has started (drain waits)
                 try:
                     try:
                         await resp.aclose()
@@ -2160,6 +2204,7 @@ class Gateway:
                 except Exception as e:  # noqa: BLE001 (closing a broken upstream mustn't lose the request's ledger row)
                     log.warning("closing the stream from %s failed: %s", ctx.cand.backend.name, e)
                 finally:  # runs on a cancellation during the close too
+                    self._ending -= 1
                     if sample is not None and sample.events is not None:
                         events, sample.events = sample.events, None
                         if status == 200:

@@ -1069,13 +1069,16 @@ flowchart TD
     recomputed for the last three hours only, so after a worker outage it can be short, and the counter would be
     corrected down to it. The check doesn't read the month's GPU time any more (two more scans it never used).
 - **A ledger row that can't be written is kept and written again.** A request's cost goes into the counters, then its
-  row into the ledger. If that write fails (Postgres restarting, a failover), the gateway keeps the row in memory and
+  row into the ledger: every row, a chat request's, an embedding's, a media request's, a cache hit's. If that write
+  fails (Postgres restarting, a failover) or takes more than 10 seconds, the gateway keeps the row in memory and
   tries again after 1 second, then 2, up to every 30, until it's written; a gateway that's shut down tries for 10 more
   seconds. A row is written once however often it's tried (the ledger's key is the request's time and id). While rows
   wait, the counters are ahead of the ledger by real requests, so the gateway says so in Redis and the worker corrects
   no counter downwards meanwhile. At most 10,000 rows wait; beyond that, and for a row Postgres refuses for what's
-  in it, the row is dropped and logged with its cost. `meritorder_ledger_rows_retried_total` and
-  `meritorder_ledger_rows_dropped_total{reason}` (full, refused, shutdown) count them: alert on the second. A gateway
+  in it, the row is dropped and logged with its cost. A row whose write keeps failing for another reason while other
+  rows are written goes behind them, so it holds nothing up, and is dropped after 10 such failures; while nothing can
+  be written, no row is counted against. `meritorder_ledger_rows_retried_total` and
+  `meritorder_ledger_rows_dropped_total{reason}` (full, refused, failed, shutdown) count them: alert on the second. A gateway
   that's killed with rows waiting loses them; the worker then brings the counters down to the ledger.
 - **A batch** is checked once, against its estimated cost at batch prices, and refused if that doesn't fit what's left of
   any budget it counts against. The estimate is reserved in the same counters (so live requests see it) until the worker

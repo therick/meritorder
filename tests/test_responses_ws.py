@@ -386,3 +386,75 @@ async def test_input_items_that_arent_objects_are_refused_by_name(gateway):
             assert out[0]["type"] == "error" and out[0]["status"] == 400 and out[0]["error"]["message"] == message, out
     assert (await ws.turn(model="small", input="still works", store=False))[-1]["type"] == "response.completed"
     await ws.close()
+
+
+# ------------------------------------------------------------------ a gateway that's stopping
+
+
+def slowly(gateway, pause: float = 0.02, backend: str = "mock-openai") -> None:
+    """Make the backend's stream take a while: a pause before each event."""
+    b = gateway.backends[backend]
+    original = b.send
+
+    async def send(body, stream, headers, **kw):
+        resp = await original(body, stream, headers, **kw)
+        events = resp.events
+
+        async def slow():
+            async for ev in events:
+                await asyncio.sleep(pause)
+                yield ev
+
+        resp.events = slow()
+        return resp
+
+    b.send = send
+
+
+async def test_a_stopping_gateway_lets_the_running_turn_finish_and_turns_the_rest_down(gateway, monkeypatch):
+    """What responses_ws.stop_all() does when the server says it's stopping (SIGTERM; tests/test_shutdown.py has the
+    real process): the turn that's running finishes, the one waiting behind it and one sent afterwards get an error a
+    client can act on, and the connection is closed (1012) once nothing is running."""
+    from meritorder import responses_ws
+
+    monkeypatch.setitem(responses_ws._stop, "stopping", False)  # put back after the test: the module's, not a gateway's
+    slowly(gateway)
+    ws = await connect(gateway).open()
+    await ws.send({"type": "response.create", "model": "small", "input": "a long answer please", "store": False})
+    assert (await ws.recv())["type"] == "response.created"  # the turn is running
+    await ws.send({"type": "response.create", "model": "small", "input": "waiting behind it", "store": False})
+    await asyncio.sleep(0.01)  # read, and queued behind the first
+    responses_ws.stop_all()
+    await asyncio.sleep(0.01)
+    await ws.send({"type": "response.create", "model": "small", "input": "sent while it stops", "store": False})
+    events = []
+    while True:
+        msg = await asyncio.wait_for(ws.outbox.get(), 5)
+        if msg["type"] == "websocket.close":
+            break
+        events.append(json.loads(msg["text"]))
+    assert msg["code"] == 1012 and "stopping" in msg["reason"]
+    errors = [e for e in events if e["type"] == "error"]
+    assert [(e["status"], e["error"]["code"]) for e in errors] == [(503, "gateway_stopping")] * 2
+    assert "reconnect" in errors[0]["error"]["message"]
+    assert events[-1]["type"] == "response.completed"  # the running turn, whole, and nothing after it
+    await ws.close()  # the client's side of the close
+    rows = await ledger(gateway)
+    assert [r["status"] for r in rows] == [200]  # one request reached a backend: the turn that was running
+
+
+async def test_a_stopping_gateway_closes_an_idle_connection_and_one_opened_meanwhile(gateway, monkeypatch):
+    from meritorder import responses_ws
+
+    monkeypatch.setitem(responses_ws._stop, "stopping", False)
+    ws = await connect(gateway).open()
+    assert (await ws.turn(model="small", input="hi", store=False))[-1]["type"] == "response.completed"
+    responses_ws.stop_all()
+    closed = await asyncio.wait_for(ws.outbox.get(), 5)
+    assert closed["type"] == "websocket.close" and closed["code"] == 1012
+    await ws.close()
+    assert not responses_ws.OPEN
+    late = await connect(gateway).open()  # its handshake was under way when the gateway was told to stop
+    closed = await asyncio.wait_for(late.outbox.get(), 5)
+    assert closed["type"] == "websocket.close" and closed["code"] == 1012
+    await late.close()

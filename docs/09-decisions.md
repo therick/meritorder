@@ -2655,11 +2655,19 @@ before it writes therefore looked like a dead connection, and load balancers and
 closed it: the request failed, was paid for, and was often sent again.
 
 **How:** the wait for content is limited to `routing.stream_commit_seconds` (10) from the backend's `200`. Past it the
-gateway commits: the response headers and what the backend sent so far go to the client, then a keepalive every
-`routing.stream_keepalive_seconds` (15) of silence (an SSE comment, or Anthropic's `ping` once a message has started).
-Before the commit nothing changes: an error, a stream that never starts or one that ends empty goes to the next
-backend. After it, a failure is reported in the stream and recorded, like one after content started, and a refusal
-isn't retried on another model.
+gateway commits: the response headers and what the backend sent so far go to the client, then a keepalive whenever
+the client has been sent nothing for `routing.stream_keepalive_seconds` (15) (an SSE comment, or Anthropic's `ping`
+once a message has started). The silence is the client's, counted from the last bytes it got: a backend that streams
+reasoning to a `/v1/responses` client, or a tool call the response guard is holding, sends events and the client still
+gets nothing. Before the commit nothing changes: an error, a stream that never starts or one that ends empty goes to
+the next backend. After it, a failure is reported in the stream and recorded, like one after content started, and a
+refusal isn't retried on another model.
+
+The backend's circuit breaker hears of both. A stream committed to before content counts as a success when its content
+starts, not at the commit. An error the provider sends in a stream the client already has, and a stream cut off before
+its end, count against the backend like the same failure before the commit (the same statuses). Before, the commit
+itself was the success and what came after was never counted: a backend that answered `200` and then failed every
+stream looked healthy.
 
 **The trade-off:** a backend that fails more than 10 seconds into a silent stream is no longer failed over from. Most
 failures before content come at once (an overload or an error chunk in the first events), and a stream already silent
@@ -2669,7 +2677,10 @@ request through a proxy with an idle timeout was lost.
 **Not chosen:** sending the headers as soon as the backend answers (no failover at all after a `200`, which is where
 Anthropic's and OpenRouter's overloads arrive); keepalives without committing (the status line and headers go out
 with the first byte, so a later failover would have to be an error anyway); committing only once the backend has
-sent some event (a backend that sends nothing while it reasons is the case that needs it most).
+sent some event (a backend that sends nothing while it reasons is the case that needs it most); passing a chat
+backend's reasoning to `/v1/responses` clients as reasoning items (it would end the silence, but the items would then
+be part of the response that's stored and chained from, and a turn continued on another provider would be sent
+reasoning that provider never wrote: the keepalive covers the silence without that).
 
 **Revisit if:** providers report overload late in silent streams often enough to matter (the ledger's failed rows with
 no time to first token and a latency over 10 s would show it), or clients need a different keepalive.

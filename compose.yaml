@@ -20,6 +20,9 @@ x-meritorder: &meritorder
   environment:
     MERITORDER_DATABASE_URL: postgresql://meritorder:meritorder@postgres:5432/meritorder
     MERITORDER_REDIS_URL: redis://redis:6379/0
+    # How long a gateway told to stop lets open streams finish (see the gateway's stop_grace_period below). 60 here, not
+    # the 570 of `meritorder serve` and the Helm chart: this file runs one gateway, and while it stops nothing serves.
+    MERITORDER_SHUTDOWN_SECONDS: ${MERITORDER_SHUTDOWN_SECONDS:-60}
     # ClickHouse (profile clickhouse): used only when MERITORDER_CLICKHOUSE_URL is set in .env; the profile's server has this user
     MERITORDER_CLICKHOUSE_USER: ${MERITORDER_CLICKHOUSE_USER:-meritorder}
     MERITORDER_CLICKHOUSE_PASSWORD: ${MERITORDER_CLICKHOUSE_PASSWORD:-meritorder}
@@ -71,9 +74,12 @@ services:
       - "${MERITORDER_BIND:-127.0.0.1}:${MERITORDER_PORT:-8080}:8080"   # MERITORDER_BIND=0.0.0.0 to open it to your network
     restart: unless-stopped
     # Stopping it (docker compose up after a change, down, restart): open streams get MERITORDER_SHUTDOWN_SECONDS
-    # (default 570) to finish, then they're cut and written to the ledger as broken off. Docker kills the container
-    # after stop_grace_period, 10 seconds unless set: keep it above the shutdown time. With nothing open it stops at once.
-    stop_grace_period: ${MERITORDER_STOP_GRACE_PERIOD:-10m}
+    # (60 here) to finish, then they're cut and written to the ledger as broken off. Docker kills the container after
+    # stop_grace_period: keep it half a minute above the shutdown time. With nothing open it stops at once.
+    # A stopping gateway takes no new requests, and Compose starts the new container only when the old one has gone:
+    # for as long as one stream is open, up to the shutdown time, every new request is refused. Longer streams
+    # survive a restart with a higher value (both settings, in .env), at the price of a longer gap.
+    stop_grace_period: ${MERITORDER_STOP_GRACE_PERIOD:-90s}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}

@@ -87,13 +87,16 @@ def cmd_serve(args) -> None:
                 timeout_graceful_shutdown=shutdown_seconds(args))
 
 
-SHUTDOWN_SECONDS = 570  # just under the 10 minutes the chart and the compose file give a gateway to stop
+# Just under the 10 minutes the chart gives a gateway to stop. compose.yaml sets 60 (and Docker's kill after 90 s): it
+# runs one gateway, which serves nothing while it stops.
+SHUTDOWN_SECONDS = 570
 
 
 def shutdown_seconds(args=None) -> int:
     """How long a gateway told to stop (SIGTERM) lets open requests finish. New connections are refused at once and
     idle ones closed; streams still open after this are cut, each recorded as broken off (status 499, what it used so
-    far), and then background work is finished (Gateway.drain: ledger rows, telemetry). Without a limit the gateway
+    far), and then background work is finished (Gateway.drain: ledger rows, telemetry). A Responses WebSocket gets
+    the same time for the turns it's running, and takes no new one (responses_ws.py). Without a limit the gateway
     waited for the last stream for ever, and whatever stops it (Kubernetes after terminationGracePeriodSeconds, Docker
     after stop_grace_period) killed it first: the streams died anyway, and their ledger rows with them. So set it below
     that grace period, with room for the drain. ``--shutdown-seconds``, else MERITORDER_SHUTDOWN_SECONDS."""
