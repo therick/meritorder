@@ -379,7 +379,7 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 </thead>
 <tbody>
 <tr>
-<td>3,309 tests (2,570 run anywhere; the other 739, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
+<td>3,536 tests (2,755 run anywhere; the other 781, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
 <td>The smoke test on Bedrock (blocked: the account's applied Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
 </tr>
 <tr>
@@ -1790,7 +1790,7 @@ compressor takes only its command-line flags.</p>
 <tr>
 <td>Worker</td>
 <td><code>meritorder worker</code> (a cycle every 60 s, <code>--interval</code>; <code>--metrics-port</code>, or <code>MERITORDER_WORKER_METRICS_PORT</code>, for its <code>/metrics</code>)</td>
-<td>Postgres (it refuses to start without it), Redis</td>
+<td>Postgres (it refuses to start without it), Redis (without it the worker's alerts reach the log and the webhook but not the console, which reads them from Redis)</td>
 <td>One or more: batch jobs and eval runs are claimed with a lease, so several share them</td>
 </tr>
 <tr>
@@ -1844,8 +1844,8 @@ through these steps.</p>
 <td>Conversation content otherwise (never stored, except in the opt-in response cache, batch uploads until they're submitted, and batch work for GPUs until it runs and its results until retention ends, all sealed, in Postgres or the operator's bucket)</td>
 </tr>
 <tr>
-<td><strong>Redis</strong></td>
-<td>Session metadata, spend and rate-limit counters, published GPU state and controls, each gateway's in-flight counts, backend health, the live feed, compression decisions (by content hash), notes on which GPU replica holds a session's cache, people's Google groups as last read, opt-in response cache</td>
+<td><strong>Redis</strong> (6.2 or newer)</td>
+<td>Session metadata, spend and rate-limit counters, published GPU state and controls, each gateway's in-flight counts, each backend's last results (for the console; the circuit breakers that skip a failing backend are each gateway's own, in memory, and not shared), alerts and what the console's attention list shows, the live feed, compression decisions (by content hash), notes on which GPU replica holds a session's cache, people's Google groups as last read, opt-in response cache</td>
 <td>Anything that must survive a flush (a missing spend counter is seeded again from the ledger)</td>
 </tr>
 <tr>
@@ -1927,7 +1927,8 @@ adapter to that contract (<a href="#decisions-88-every-endpoint-is-provider-neut
   <code>features</code>). <code>/v1/capabilities</code> lists every kind's standard options and each model's features; <code>/v1/routes</code> and the
   Models page show them too.</li>
 <li><strong>An option is never dropped silently.</strong> A request asking for one a model can't honor skips that model's routes; if
-  no route can, it's refused with a 400 naming the option, the provider that can't, and the models that can.</li>
+  no route can, it's refused with a 400 naming the option as the request spells it, each route's backend and in
+  plain words whose API lacks it, and the models that can (or that no other model configured can).</li>
 <li><strong>A provider's own extras are explicit.</strong> Options outside the standard go in <code>provider_options</code>, passed to the
   provider as they are and tagged on the ledger, so a request that depends on one provider says so. They add to a
   request and never replace part of it: one that names a standard field, or what the gateway sets itself (the model,
@@ -2204,9 +2205,9 @@ connection. So the wait is limited:</p>
   gateway commits to the stream. The client gets the response headers and whatever the backend sent so far (the role
   chunk, <code>message_start</code>), and a keepalive. From then on a failure can't go to another backend: the client has the
   start of this reply. It's reported in the stream, as an error in the client's API format, and the ledger records
-  it. The backend is counted as failing for it, as for a failure before the commit, and as working only once content
-  starts. <code>null</code> waits for content however long it takes, as before.</li>
-<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15): whenever the client has been sent nothing for this long, before the
+  it. The backend is counted as failing for it, as for a failure before the commit. <code>null</code> waits for content however
+  long it takes, as before.</li>
+<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15; <code>null</code>: none are sent, at the commit or later): whenever the client has been sent nothing for this long, before the
   first content or later on, it gets a keepalive: an SSE comment (<code>: keepalive</code>), which no client reads as an event,
   or <code>ping</code> on <code>/v1/messages</code> once the message has started, as Anthropic's own API sends. The time is counted from
   the last bytes the client got, not from the backend's last event: a backend can be sending events that don't reach
@@ -2224,7 +2225,11 @@ stream that stops without it was cut off (the provider or a connection in betwee
 the whole reply. Before any content that's a failure like any other, and the next backend is tried. After content,
 the client gets what came and then an error in its API's format, never a made-up stop reason; the ledger records
 status 502 with the cost estimated (<a href="#reporting-estimated-rows">08</a>); a stored response is kept as <code>failed</code>. A
-non-streaming request the gateway reads as a stream (a long reply) fails with 502 and can go to the next backend.</p>
+non-streaming request the gateway reads as a stream (a long reply) fails with 502 and can go to the next backend.
+If the provider had written something by then (or sent an error event after text), it bills the prompt and what it
+wrote: that attempt gets a ledger row of its own with the cost estimated the same way, as a refused attempt does, with
+the failure's status, the tag <code>usage: estimated</code>, and no baseline of its own (the answer's row carries the request's).
+When no backend answers, the request's own row carries the last attempt's cost.</p>
 <h3 id="request-flow-hot-path-budget">Hot-path budget</h3>
 <p>The gateway should add <strong>single-digit milliseconds</strong> before the first byte goes upstream.
 Everything on the hot path is in-memory or one Redis round trip:</p>
@@ -2428,8 +2433,8 @@ November 2026) define them:</p>
 </tr>
 <tr>
 <td>Hosted: <code>web_search</code>, <code>image_generation</code>, <code>file_search</code>, ...</td>
-<td>Claude (not on Bedrock) gets live web search as its own server tool (<code>web_search_20250305</code>, with the allowed domains and the user's location). Everything else is left out, named in <code>x-meritorder-dropped-tools</code> and logged: Codex's default search, cached-only (<code>external_web_access: false</code>), among them</td>
-<td>Claude's search runs inside its reply; the answer comes back as text</td>
+<td>Claude (not on Bedrock) gets live web search as its own server tool (<code>web_search_20250305</code>, with the allowed domains and the user's location). A backend with <code>api: responses</code> gets the ones its route has a price for (<code>price.hosted_tool_per_1k</code>, <a href="#auth-and-spend-what-gets-charged">06</a>), with <code>max_tool_calls: 50</code> (or the request's own, when lower), and remote MCP and tool search, which cost nothing per call. The shipped <code>openai</code> routes price web search and file search. Everything else is left out, named in <code>x-meritorder-dropped-tools</code> and logged: Codex's default search, cached-only (<code>external_web_access: false</code>), among them</td>
+<td>Claude's search runs inside its reply; the answer comes back as text. A Responses backend's hosted calls come back as their own items (<code>web_search_call</code>, <code>file_search_call</code>...), ahead of the answer</td>
 </tr>
 </tbody>
 </table></div>
@@ -2450,6 +2455,14 @@ the streams accumulate in the SDKs' own stream handlers and the objects validate
 thinking docs, and OpenAI's Chat Completions and Responses references, November 2026.</p>
 <p>Nothing the request carries is dropped without a word: content goes across in the other API's own form, or the request
 is refused with a 400 that says why.</p>
+<p><strong>Shapes are checked at the door.</strong> Before routing, a Chat Completions or Messages request's fields are checked for
+what they are, not for what they say: <code>messages</code> entries and content parts are objects, <code>tools</code> and <code>tool_calls</code> are
+lists of objects, <code>system</code> is a string or a list of blocks, <code>stop</code> and <code>stop_sequences</code> are strings, <code>response_format</code>,
+<code>stream_options</code>, <code>thinking</code>, <code>metadata</code> and a Messages <code>tool_choice</code> are objects, <code>max_tokens</code> is a whole number
+(<code>formats/shapes.py</code>). A Responses request gets the same for <code>instructions</code>, <code>text</code>, <code>tools</code>, <code>max_output_tokens</code> and
+its input items. The first field that isn't gets a 400 naming it (<code>'messages[1].content[0]' must be an object (a content
+part), not null</code>), in the client's own error format. Values are the provider's to judge. A shape the check doesn't know
+that a converter can't read is a 400 too ("the request couldn't be read"), with a warning in the gateway's log.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -2468,6 +2481,41 @@ is refused with a 400 that says why.</p>
 <td>A file the other provider can't open</td>
 <td>A <code>document</code> or <code>image</code> from Anthropic's Files API (<code>source.type: file</code>): 400</td>
 <td>A <code>file_id</code> (a file uploaded to OpenAI), or a file that isn't a PDF or text: 400</td>
+</tr>
+<tr>
+<td>A file on its way to Gemini (<code>api: gemini</code>)</td>
+<td>A URL document becomes <code>fileData</code> (<code>fileUri</code>, and a MIME type from the file's name, else PDF), which Gemini fetches; base64 goes as <code>inlineData</code></td>
+<td>The same for a <code>file</code> part whose <code>file_data</code> is a URL. A <code>file_id</code>: 400</td>
+</tr>
+<tr>
+<td>Responses <code>input_image</code> by <code>file_id</code></td>
+<td></td>
+<td>Only a backend with <code>api: responses</code> gets it, as <code>file_id</code> again. Every other backend (Chat Completions, Claude, Gemini): 400, since no other API has images by OpenAI file id</td>
+</tr>
+<tr>
+<td>Search results (<code>search_result</code> blocks)</td>
+<td>Become text in place: "Search result: title", "Source: …", then the passage. In a tool result they're the tool message's text. Claude's citations back to them don't carry over</td>
+<td></td>
+</tr>
+<tr>
+<td>Any other block in a user turn or a tool result (<code>container_upload</code>, a type the gateway doesn't know)</td>
+<td>400 naming the type. A <code>tool_reference</code> (a tool that a tool search found) becomes a line of text</td>
+<td></td>
+</tr>
+<tr>
+<td>JSON mode without a schema</td>
+<td></td>
+<td><code>response_format: {"type": "json_object"}</code> becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. <code>json_schema</code> becomes <code>output_config.format</code>. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend</td>
+</tr>
+<tr>
+<td><code>n</code> above 1</td>
+<td></td>
+<td>400: Claude writes one reply per request. The same on a backend with <code>api: gemini</code> or <code>api: responses</code>. With <code>auto</code>, these backends are left out for such a request, so it goes to the best model on a Chat Completions backend (a session kept on Claude moves for it); it's refused only when no other backend can take it. A model asked for by name isn't swapped: name one on a Chat Completions backend, or send <code>n</code> requests</td>
+</tr>
+<tr>
+<td>Tool history without <code>tools</code></td>
+<td></td>
+<td>Claude refuses <code>tool_use</code> and <code>tool_result</code> blocks in a request that defines no tools, so the calls and results go as text ("[Called tool …]", "[Result of tool …]"), with a result's images after its text</td>
 </tr>
 <tr>
 <td>Responses <code>input_file</code></td>
@@ -2506,6 +2554,12 @@ is refused with a 400 that says why.</p>
 </tr>
 </tbody>
 </table></div>
+<p>A <code>/v1/responses</code> client gets no <code>reasoning</code> items from a Claude backend or a Chat Completions backend, also with
+<code>reasoning.summary</code> or <code>include: ["reasoning.encrypted_content"]</code>: the reply has the message and the tool calls, and
+<code>usage.output_tokens_details.reasoning_tokens</code> says how much the model thought. The gateway can't make encrypted
+reasoning content, and a summary item would be stored and chained from, then sent to another provider as reasoning
+it never wrote (<a href="#decisions">decision 91</a>). Reasoning items a client sends in <code>input</code> are left out of what a
+Chat Completions or Claude backend gets. A backend with <code>api: responses</code> isn't asked for them either.</p>
 <p>Replies:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -2539,10 +2593,15 @@ is refused with a 400 that says why.</p>
 <td>An error in the stream</td>
 <td>The error chunk, then <code>[DONE]</code>: no finish chunk after it</td>
 <td>The <code>error</code> event ends the stream: no <code>message_delta</code> or <code>message_stop</code> after it</td>
-<td><code>error</code>, then <code>response.failed</code> with the error; no <code>response.completed</code></td>
+<td><code>error</code>, then <code>response.failed</code> with the error; no <code>response.completed</code>. The same two events when the stream is cut off without an error of the provider's</td>
 </tr>
 </tbody>
 </table></div>
+<p>A non-streaming request that may run long is read from the provider as a stream and put together by the gateway. The
+reply has what the same reply sent whole would: <code>logprobs</code> per choice, <code>annotations</code>, <code>audio</code>, and any field of the
+provider's own in the deltas, besides the text, reasoning and tool calls. And a backend with <code>api: responses</code> whose
+reply ends <code>incomplete</code> while it is writing a function call finishes with <code>length</code>, not <code>tool_calls</code>: the call's
+arguments aren't whole.</p>
 <p>Either way the ledger records the failure (status 400 or more), and a stream that broke off is costed as in
 <a href="#reporting-estimated-rows">08</a>. A stream that stops without its end is handled the same way
 (<a href="#request-flow-while-a-stream-hasnt-started">above</a>).</p>
@@ -2804,6 +2863,10 @@ and the worker runs them, a slice of a minute at a time while it holds the job's
   the deployment stops, starts draining or leaves the configuration, and a request the GPU refuses (a 4xx) or fails twice.
   A request with no fallback (a model only on your GPUs) waits for the GPU until the batch's deadline, then expires; one
   the GPU can't run fails with the GPU's error.</li>
+<li><strong>Handed on once.</strong> The requests move to the provider's job in the same write that makes it, and only while the
+  worker still holds the GPU job's lease. A second worker that takes the GPU job afterwards (the first stalled or died)
+  finds nothing on it to hand on, so no request reaches a provider twice. The provider gets the same 20 minutes to take
+  the job as at submission; past that its requests fail, and a job it did make is cancelled.</li>
 <li><strong>The client's deadline holds.</strong> A provider gives the handed-on job a fresh 24-hour window, which would end after the
   client's. So the worker checks a handed-on job again at the batch's deadline at the latest, cancels it there if it's
   still running, and what the provider hadn't run comes back expired (504), as from a provider whose window closed; what
@@ -2928,13 +2991,25 @@ and <code>meritorder batch storage</code> show the key ids, until when the old o
 Content from before key ids existed is tried with each key.</p>
 <h4 id="request-flow-the-worker">The worker</h4>
 <p>Jobs are claimed from Postgres with a lease per job (<code>FOR UPDATE SKIP LOCKED</code>, as eval runs are), so several workers share
-them, and one that dies mid-job hands it on when its lease runs out (15 minutes). The first check comes
+them, and one that dies mid-job hands it on when its lease runs out (15 minutes). A worker renews the leases of the
+jobs it has claimed every 5 minutes while it works through them, so a long GPU slice or a slow upload doesn't lose a
+job to another worker; it checks that a job is still its own before starting on it, and stops if it isn't. An eval run
+has a lease too: the worker running it renews it every 30 seconds, and a run whose lease is 3 minutes old is marked
+failed (its worker stopped) by whichever worker looks next. A worker that starts leaves the runs of the others alone.</p>
+<p>Each step of the worker's cycle (partitions, rollup, spend counters, alerts, prices, bills, router training, stored
+responses' retention, the MCP log) runs on its own: one that fails is logged and the rest still run. The first check comes
 <code>batches.poll_seconds</code> (60) after a job is submitted, and the wait doubles while nothing changes, up to <code>max_poll_seconds</code>
 (1,800). Provider errors back off the same way, honoring <code>Retry-After</code>, and alert after five in a row. A job the provider no
 longer knows (404) fails its requests at no cost. The gateway gives a provider 20 minutes to take a job (counted from
-when it starts sending it, not while it waits its turn), then counts it as refused. A job still "submitting" 30 minutes
-after that start (the gateway stopped before the provider answered) fails too, and a provider job it may have made isn't
-tracked. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
+when it starts sending it, not while it waits its turn), then counts it as refused. A provider's job id is stored the moment
+the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job, and
+an upload made for a job that was never created is deleted. A job still "submitting" 30 minutes after that start (the
+gateway or worker stopped) is followed like any other if its provider id was stored: the provider is running it and
+will bill it. Without an id it fails. One gap is left: a process that dies while the provider's create call is in
+flight can leave a job the gateway never heard of. An ended job whose results can't be read is tried again; if the
+provider no longer has them (404 or 410, five times), or anything else still fails 24 hours after the job ended, its
+remaining requests fail at no cost, the batch ends, its reservation is released, and an alert says the provider's bill
+for that job isn't in the ledger. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
 picks up where it stopped. A GPU job is worked on a slice at a time and asked again within seconds while it has requests
 and the deployment has room (15 seconds when it has none); the worker follows the GPUs' state as the gateways do, from
 what the controller publishes. Without Postgres
@@ -3172,6 +3247,8 @@ day. <code>agent_by_tools: true</code> brings that rule back for a team that wan
 </tr>
 </tbody>
 </table></div>
+<p><code>X-Route-Floor</code> is a task type and a level: <code>coding:&lt;1-5&gt;</code> or <code>general:&lt;1-5&gt;</code>. Anything else (<code>coding:9</code>, a typo in the
+task type) is refused with a 400 that names the header, as an invalid <code>X-MeritOrder-Priority</code> is, rather than ignored.</p>
 <p>When the wording matches more than one list, the hardest wins: "write tests for the deadlock fix" is hard wording
 (level 4), not simple. Each sign of hard work counts: "the importer deadlocks under load" is two (level 5). Words for
 how big a person thinks a task is ("quick fix", "small change", "one-liner") aren't on the simple list: on the routing
@@ -3316,7 +3393,9 @@ overrides a tier's level. The ledger records the tier's name as the requested mo
   pinned: {model: claude-sonnet}      # a fixed model
 </code></pre>
 <p><code>GET /v1/routes</code> lists each tier's candidate models and where each can send a request: provider, price, and the data
-facts in <a href="#auth-and-spend-data-policy">06</a>.</p>
+facts in <a href="#auth-and-spend-data-policy">06</a>. Where a route prices what a provider charges on top of tokens, it
+lists that too (<code>hosted_tool_per_1k</code>, <code>option_multipliers</code>, <a href="#auth-and-spend-what-gets-charged">06</a>); the
+console's Models page shows both under the route.</p>
 <h3 id="routing-the-cost-function">The cost function</h3>
 <p>For each candidate backend <code>b</code>, over the session's expected remaining turns:</p>
 <pre><code>cost(b) = rebuild(b) + expected_remaining_turns × per_turn(b)
@@ -4993,11 +5072,15 @@ gets the strong model at ~zero cost. Three guardrails keep this from backfiring:
 model's context window (below).</p>
 <h3 id="routing-older-model-names">Older model names</h3>
 <p>A request that names another version of a configured model, such as <code>claude-sonnet-4-5</code> from a settings file, a script
-or an older client, matches the model through its aliases (<code>claude-sonnet-*</code>) and gets the model's current version
+or an older client, matches the model through its aliases (<code>claude-sonnet-[0-9]*</code>) and gets the model's current version
 (<code>claude-sonnet-5-5</code>). The response says so: <code>x-meritorder-upgraded-from: claude-sonnet-4-5</code>. <code>routing.upgrade_versions</code>
 (on by default; Configuration → Routing) turns it off: then only the model's name, aliases without a version
 (<code>sonnet</code>) and the version its routes serve are accepted, and another version gets a 404 that names the current one.
 To serve an older version on purpose, configure it as its own model.</p>
+<p>Write an alias for other versions with a separator and a digit, <code>gpt-6-astra-[0-9]*</code> or <code>claude-sonnet-[0-9]*</code>, not
+<code>gpt-6-astra*</code>. A bare <code>*</code> also matches a sibling model (<code>gpt-6-astra-mini</code>, a <code>-lite</code>, <code>-fast</code> or <code>-nano</code>), which
+would then be answered by the flagship at the flagship's price. The shipped configuration's aliases are written this
+way, and a test keeps them so; a sibling that isn't configured gets a 404.</p>
 <p>Settings the current version refuses are fitted to it on the way out (formats/thinking.py). An old thinking budget
 (<code>thinking: {type: enabled, budget_tokens}</code>), which Fable, Opus 4.7 and later, Sonnet 5 and later and Haiku 5.5 refuse,
 becomes adaptive thinking; when the request names no effort, the budget sets one (under 4,096 tokens <code>low</code>, under 16,384
@@ -5010,7 +5093,11 @@ Models that take the settings as sent aren't touched.</p>
 tool results included. When <code>auto</code> or a tier chooses, the models known not to read what the request carries are ruled
 out, as a model whose window is too small is, and the route reason says so ("ruled out qwen3-coder (no image input)").
 When no model at the level reads it, the best model the team may use that does is taken, as when nothing meets the
-floor. A model the client names is sent the request anyway, with a note in the route reason: the provider decides
+floor. Mid-task too: when an image arrives in a tool result (a screenshot an agent read) and the session's model is
+known not to read it, the task moves at its own level to the cheapest model that does, and the route reason says
+"session model X doesn't read image; re-routed at coding:2". If no model the team may use reads it, the session keeps
+its model and the provider decides. A model the client names is sent the request anyway, with a note in the route
+reason: the provider decides
 (<a href="#decisions-87-a-chat-request-with-images-pdfs-or-audio-goes-to-a-model-that-reads-them">decision 87</a>).</p>
 <p>What each model reads (<code>inputs</code>: text, image, pdf, audio, video) comes from OpenRouter's list (<code>input_modalities</code>) and
 LiteLLM's (<code>supports_vision</code>, <code>supports_pdf_input</code>, <code>supports_audio_input</code>, <code>supports_video_input</code>) when prices are
@@ -5042,7 +5129,9 @@ the request is sent anyway. A model the client names always gets the request.</p
   its reason says its window may be too small.</li>
 <li><strong>Outgrowing mid-task.</strong> A session normally keeps its model until the next human prompt. If the
   conversation no longer fits that model, the router re-routes at the session's floor, and the routing
-  reason says "session outgrew X's context window".</li>
+  reason says "session outgrew X's context window". A level that was set (a tier, <code>X-Route-Floor</code>, a budget's cap)
+  stays a minimum for the move, as at the task's start: only models that meet it qualify, also for a team routing by
+  cost per success or expected cost.</li>
 <li><strong>"Too long" from a provider.</strong> A 400/413 that says the prompt doesn't fit (Anthropic's "prompt is too
   long", OpenAI's "maximum context length", and the like) isn't a backend failure: for <code>auto</code> the request
   goes to a qualifying model with a bigger window (re-deciding when no remaining candidate has one, e.g.
@@ -5284,8 +5373,12 @@ what it contains: <code>x-meritorder-ocr-provider</code> and <code>x-meritorder-
 </table></div>
 <p>A model can declare otherwise (<code>features</code> in its config: <code>mistral-ocr-3</code> ships with its own list, since it has no blocks
 or confidence scores). A request asking for an option the model it names can't honor isn't sent there: with another
-route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
-models that can (<code>/v1/capabilities</code> lists each OCR model's features under <code>ocr_route.features</code>). Nothing asked for is
+route of the same model that can, it goes there; with none, it's refused with a 400 that names the option, whose
+API lacks it, and the models that can (<code>/v1/capabilities</code> lists each OCR model's features under
+<code>ocr_route.features</code>): <code>'ocr-di' can't take this request as asked: on backend 'azure-di', table_format isn't offered
+by Azure Document Intelligence's read model. Models that can: mistral-ocr</code>. A rerank model on OpenRouter, Jina or
+vLLM asked for <code>max_tokens_per_doc</code> is told that the Cohere-style API those providers serve has no such option, and
+that Cohere's own does. Nothing asked for is
 dropped. A provider's own options beyond these go in <code>provider_options</code> (an object, passed as it is: Mistral's request
 fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>barcodes</code>, <code>queryFields</code>; a chat model's
 <code>temperature</code>), and the request is tagged <code>provider_options</code>. They add to the request and can't replace part of it: one
@@ -6082,6 +6175,10 @@ for nothing: about 12% where reads cost a tenth of input, 20% for Opus and Sonne
 <td>The level a mid-task turn keeps, and an outgrown session is re-routed at; why the task got it (shown on every request of the task)</td>
 </tr>
 <tr>
+<td><code>floor_explicit</code></td>
+<td>Whether the level was set (a tier, <code>X-Route-Floor</code>, a budget's cap) and not classified: then it stays a minimum when the task moves to another model mid-way</td>
+</tr>
+<tr>
 <td><code>effort</code></td>
 <td>The reasoning effort chosen for the session, kept so the cache stays valid</td>
 </tr>
@@ -6249,7 +6346,7 @@ people or models wrote, and run on requests to any backend, GPU deployments incl
 <tbody>
 <tr>
 <td>What it does</td>
-<td>Strips terminal codes and trailing spaces, collapses repeated lines, keeps head and tail of huge outputs</td>
+<td>Strips terminal codes and trailing spaces, collapses runs of blank lines and repeated lines, keeps head and tail of huge outputs</td>
 <td>Drops the least useful words from prose (web pages, docs, long explanations)</td>
 </tr>
 <tr>
@@ -6276,6 +6373,22 @@ people or models wrote, and run on requests to any backend, GPU deployments incl
 </table></div>
 <p>When both are on, the rules run first and the model gets what they leave.</p>
 <h4 id="caching-and-sessions-the-rules">The rules</h4>
+<p>A tool result of <code>min_chars</code> (4,000) characters or more is rewritten, in this order:</p>
+<ol>
+<li>Terminal escape codes (colours, cursor moves, window titles) are removed.</li>
+<li>Spaces and tabs at the end of each line are removed.</li>
+<li>Three or more line breaks in a row become two (one blank line).</li>
+<li>Three or more identical lines in a row become the line once and <code>[previous line repeated N more times]</code>.</li>
+<li>If it's still longer than <code>max_chars</code> (24,000), the first 60% (<code>head_fraction</code>) and the last 40% of that many
+   characters are kept, with <code>[... N lines, M characters omitted by Merit Order ...]</code> between them.</li>
+</ol>
+<p>Shorter results aren't touched. Steps 2 and 3 change a source file's bytes (PEP 8's two blank lines, trailing
+spaces in Markdown), and step 5 drops its middle, so results of the tools in <code>compression.model.skip_tools</code> are left
+exactly as they came, by the rules and by the model: by default <code>read</code>, <code>read_file</code>, <code>readfile</code>, <code>view</code>, <code>view_file</code>,
+<code>open_file</code>, <code>notebookread</code> and <code>str_replace_based_edit_tool</code>, matched by the name of the tool call in any case, glob
+patterns allowed. An agent builds its exact-match edits from what those returned. A file read another way (<code>cat</code> or
+<code>sed</code> through a shell tool) is a shell result like any other and goes through the rules: add the tool's name to
+<code>skip_tools</code> if your agents edit from it, at the price of leaving all its output alone.</p>
 <figure class="diagram"><pre class="mermaid">flowchart LR
     H[&quot;History from the harness&lt;br/&gt;(original tool outputs)&quot;] --&gt; C[&quot;Deterministic rules&lt;br/&gt;strip ANSI codes, collapse repeated lines,&lt;br/&gt;keep head + tail of huge outputs&quot;]
     C --&gt; S[&quot;Same compressed history&lt;br/&gt;every turn&quot;]
@@ -6370,7 +6483,7 @@ hardware: borderline words can flip. So the gateway never runs it twice on the s
 </tr>
 <tr>
 <td>Tools</td>
-<td>Results of <code>skip_tools</code> (default: read, read_file, view and other file readers), since an agent edits from what it read</td>
+<td>Results of <code>skip_tools</code> (default: read, read_file, view and other file readers), since an agent edits from what it read. The rules leave them alone too, so the config editor shows the list with either kind of compression on</td>
 </tr>
 <tr>
 <td>Words inside prose</td>
@@ -6384,7 +6497,7 @@ low. Line breaks and sentence ends (<code>.</code>, <code>?</code>, <code>!</cod
 lines. The text reads like notes. Meaning can still shift (a dropped adjective or verb: "a small team"
 becomes "team"), and quoting a compressed sentence back won't match the original: leave it off for teams
 whose agents quote web or document text exactly, or edit prose files read with a shell command (a file
-reader in <code>skip_tools</code>, or one that prints line numbers, is safe). Names in scripts without capital
+reader in <code>skip_tools</code> is never changed; one that prints line numbers is safe from the model, not from the rules). Names in scripts without capital
 letters (東京) aren't recognized as names, and the models drop them often.</p>
 <pre><code class="language-yaml">compressor:
   url: http://compressor:8090      # ${MERITORDER_COMPRESSOR_URL:-} in the shipped config
@@ -6400,7 +6513,7 @@ teams:
         rate: 0.5                  # keep about half of the prose's tokens (llmlingua's default)
         min_chars: 4000            # shorter results aren't sent to the model
         deadline_ms: 1000          # not done by then: sent as it is, for good
-        skip_tools: [read, read_file, view]
+        skip_tools: [read, read_file, view]   # left exactly as they came, by the rules too
 </code></pre>
 <p>The console has the same settings in Config → Teams, with the service's status.</p>
 <p><strong>The service.</strong> <code>meritorder compressor</code> (the <code>compressor</code> extra: llmlingua 0.2.2, torch,
@@ -6783,7 +6896,9 @@ the pipeline sees what a client resending its conversation sends: <code>auto</co
 cache and compression treat it the same. This is what OpenAI keeps for <code>store: false</code>, and what Codex CLI counts on: it
 sends <code>store: false</code> and, from its second turn, only the new items. Chaining from anything else (an older response, one
 from another connection) gets <code>previous_response_not_found</code>, and Codex then sends the whole conversation. In a team
-with stored mode, turns it stored chain as over HTTP, from any connection; <code>store: false</code> turns chain on the connection.</p>
+with stored mode, turns it stored chain as over HTTP, from any connection; <code>store: false</code> turns chain on the connection.
+A <code>store: false</code> turn that chains from a stored response (or belongs to a conversation) is kept with the stored history
+it was made from, so the turn after it sees all of it.</p>
 <p><strong>Upstream is HTTP.</strong> The connection ends at the gateway; each turn goes to the backend chosen for it the way that
 backend takes requests, OpenAI's included (its HTTP Responses API, continuing its own stored response with
 <code>responses_store</code>). Decision 54 says why.</p>
@@ -6800,6 +6915,14 @@ must pass WebSocket upgrades through. <code>meritorder_responses_websocket_total
 rebuilt from a connection's memory, and warm-ups.</p>
 <p><code>meritorder setup codex</code> points Codex CLI at the gateway with the WebSocket transport on
 (<a href="how-it-all-works.html#11-setting-up-claude-code-and-pi">00</a>).</p>
+<p>At start, Codex asks its provider for a model catalog (<code>GET /v1/models?client_version=...</code>), in its own shape:
+<code>{"models": [...]}</code>, each entry with the model's base instructions and tool settings. The gateway answers that
+request with an empty catalog, and any other <code>GET /v1/models</code> with OpenAI's list. An entry for <code>auto</code> would have to
+carry Codex's own system prompt, which differs by Codex version and isn't the gateway's to write, and one with
+made-up instructions would replace it. So Codex keeps its bundled catalog and its fallback settings for <code>auto</code> (its
+own prompt, and the context window <code>setup codex</code> wrote as <code>model_context_window</code>), and says so once a turn:
+<code>Model metadata for auto not found. Defaulting to fallback metadata</code>. That line is expected. Before, the OpenAI list
+went back and Codex logged <code>failed to decode models response</code> twice at every start.</p>
 <p><strong>Codex's tools on any model.</strong> Whatever backend a turn lands on, Codex's tools work: its custom (freeform) tools such
 as <code>apply_patch</code> become function tools with one string argument and come back as <code>custom_tool_call</code> items, its
 namespaced tools (sub-agents, MCP servers) come back with their namespace, and <code>tool_search</code> and <code>local_shell</code> calls
@@ -6820,7 +6943,10 @@ metered as one ledger row tagged <code>compaction: responses</code>. The item's 
 not encrypted (it's the client's own conversation). A later turn carrying it is read as a user message with the
 summary, wherever it goes. A compaction item from OpenAI itself is refused (400) rather than dropped, and so is
 <code>compaction_trigger</code> (OpenAI's compaction inside a turn); Codex CLI compacts by summarizing on its own for a custom
-provider, which works through the gateway like any turn.</p>
+provider, which works through the gateway like any turn. The request's <code>tools</code> go along with the summarizing request,
+never to be called (<code>tool_choice: none</code>), so it starts like the conversation's own turns and reads their prompt cache.
+Sent without <code>tools</code>, a conversation's tool calls and results reach a Claude model as text: Claude refuses tool blocks
+in a request that defines no tools.</p>
 <h4 id="caching-and-sessions-batches">Batches</h4>
 <p>Batches are the one place requests outlive the call that sent them, and the same rule holds: content
 passes through, and stays where it has to, for as long as the operator says. An OpenAI-style upload is
@@ -6853,7 +6979,9 @@ chatbots, RAG, evals, and repeated pipeline calls.</p>
   <a href="#decisions-13-opt-in-response-cache-may-store-responses">decision 13</a>.</li>
 <li>Hits cost $0 and are recorded with the original cost as <code>savings_response_cache</code>. Streaming
   requests can be served from the cache (replayed as a stream); only non-streaming responses are
-  written to it. A replayed Messages reply has every block it was stored with, in order: thinking with its
+  written to it. A replayed Chat Completions reply has every choice under its own index (a reply to <code>n</code> above 1 has
+  several), with its reasoning, refusal, annotations and logprobs, and ends with a usage chunk when the request set
+  <code>stream_options.include_usage</code>. A replayed Messages reply has every block it was stored with, in order: thinking with its
   signature, redacted thinking and server-tool blocks included, so it can be sent back in the next turn.
   <code>/v1/responses</code> requests don't use it.</li>
 </ul></section><section id="gpu-autoscaling"><header class="sec-head"><span class="n">05</span><h2>GPU autoscaling</h2></header><p>Only open-weight models (Qwen, DeepSeek, Kimi, GLM, Llama, …) can be self-hosted. Every
@@ -8466,7 +8594,14 @@ mode 600, next to <code>credentials.json</code>, which also records the gateway 
 the key file at request time (<code>!cat ...</code> for pi, <code>apiKeyHelper</code> for Claude Code), so logging in again
 rotates the key without touching them. pi is configured to send its session ID as <code>x-session-id</code> and
 to add cache breakpoints, which Merit Order uses for sticky routing and caching. <code>setup pi</code> keeps the
-previous <code>models.json</code> as <code>models.json.bak</code>.</p>
+previous <code>models.json</code> as <code>models.json.bak</code>. A backup has the mode of the file it copies (a settings file
+that is 600 because it holds a token gets a 600 backup), and the key file's folder is 700.</p>
+<p>These commands take the gateway's address and the key from <code>--gateway</code> and <code>--key</code>, from
+<code>MERITORDER_URL</code> and <code>MERITORDER_API_KEY</code> in your shell's environment, or from what <code>meritorder login</code>
+saved, in that order. They never read a <code>.env</code> in the folder you run them in: a repository you cloned
+can't choose where your key is sent. (The commands that run or administer an install, such as <code>serve</code>,
+<code>worker</code>, <code>migrate</code>, <code>keys</code> and <code>accounts</code>, do read <code>.env</code> there, except for those two variables. A file
+you name yourself with <code>MERITORDER_ENV_FILE</code> is read by every command.)</p>
 <p><code>setup --key &lt;key&gt;</code> saves that key to the key file when it differs from the one there (the harnesses read
 the file, not the flag). A harness config that isn't valid JSON or TOML is left as it is, and setup says
 which file to fix.</p>
@@ -8544,6 +8679,11 @@ and role, which drive budgets, policy, and reports. Unknown, revoked, or expired
 map group IDs to teams and roles in <code>auth.oidc</code> in the config; SCIM provisioning (below) disables
 people when they leave. Google needs a little more: see <a href="#auth-and-spend-signing-in-with-google">Signing in with Google</a>,
 and <a href="#auth-and-spend-google-groups">Google Groups</a> to map Google groups the same way.</p>
+<p>The issuer must be an <code>https://</code> URL, and so must the address it serves its signing keys from: the
+configuration doesn't load with a plain <code>http://</code> issuer unless it's <code>localhost</code> (a test identity
+provider). The signing keys are fetched when a token names a key the gateway doesn't know, at most
+once every 30 seconds, and again after an hour; a token naming an unknown key in between is refused
+without a call to the identity provider.</p>
 <h3 id="auth-and-spend-signing-in-to-the-console">Signing in to the console</h3>
 <p>People sign in to the console as themselves and get a session; keys are for harnesses, CI and services
 (<a href="#decisions-69-people-sign-in-to-the-console-with-an-account-a-password-here-or-sso-not-a-pasted-key-keys-are-for-harnesses-and-services">decision 69</a>).</p>
@@ -8628,6 +8768,11 @@ directly:</p>
 docker compose exec gateway meritorder accounts create pat@example.com --link --url http://localhost:8080   # prints an invite link
 docker compose exec gateway meritorder accounts reset pat@example.com --url http://localhost:8080          # prints a reset link
 </code></pre>
+<p><code>accounts create</code> for someone who already exists keeps their team and role unless <code>--team</code> or <code>--role</code> names
+new ones. Changing either ends what they had open, as on the People page: open password links, sessions, and
+keys from <code>meritorder login</code>. With <code>--link</code>, someone who has a password gets a reset link. A password is checked
+before anything is written (a refused one creates nobody), against <code>auth.local.min_password_length</code> as the
+gateways have it.</p>
 <p>A static admin key from the environment or the config file keeps working after that. Outside a laptop, take it out
 once people have their own accounts and restart the gateway: anyone who has it can do anything.</p>
 <p><strong>Sessions.</strong> A session is a random token in an <code>HttpOnly</code>, <code>SameSite=Strict</code> cookie: <code>mo_session</code> over plain HTTP,
@@ -8664,7 +8809,9 @@ six-digit code from an authenticator app (1Password, Apple Passwords, Google Aut
 console and in <code>meritorder login</code> (<a href="#decisions-73-two-factor-sign-in-for-local-accounts-authenticator-codes-and-recovery-codes">decision 73</a>).
 People who sign in with SSO get two-factor from their identity provider instead.</p>
 <ul>
-<li><strong>Turning it on:</strong> the console shows a QR code to scan, an <code>otpauth://</code> link (opening it on the phone or Mac with the
+<li><strong>Turning it on</strong> takes a console session opened with your password (or SSO), not an API key or a console
+  opened with one: whoever holds one of your keys can't put their own authenticator on your account.
+  The console shows a QR code to scan, an <code>otpauth://</code> link (opening it on the phone or Mac with the
   app adds the account) and the key to type in; entering the code the app shows turns it on, ends your other sessions, and shows ten recovery codes,
   once. Each recovery code signs you in once in place of a code.</li>
 <li><strong>Codes:</strong> the standard time-based kind (SHA-1, 6 digits, 30 seconds), accepted one step either side for clock drift;
@@ -8775,8 +8922,11 @@ nothing and train on nothing.</p>
 X-MeritOrder-Zero-Retention: required
 </code></pre>
 <p>Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
-of the choice, as a team's <code>allowed_backends</code> would be. If nothing is left, the request is refused with <code>403</code> and a
-message starting <code>data_policy:</code> that names each route's reason. Embeddings follow the same rules, and so does every
+of the choice, as a team's <code>allowed_backends</code> would be. If the policy refused every route, the request is refused with
+<code>403</code> and a message starting <code>data_policy:</code> that names each route's reason. If a route the policy allows is only down,
+busy or being skipped after a failure, that's an outage and not a refusal: <code>auto</code> moves a session to another model the
+policy allows, and otherwise the answer is a <code>503</code> with <code>Retry-After</code> that says what's wrong with that route and which
+routes the policy left out. Embeddings follow the same rules, and so does every
 request of a batch, embeddings included (the headers go on the call that creates the batch).</p>
 <p>The gateway's own calls about a request follow its policy too, and the team's <code>allowed_backends</code>, since they carry
 the request's text: <code>/v1/messages/count_tokens</code> (counted by the gateway when no allowed backend can count it),
@@ -8984,7 +9134,9 @@ turn), embedding inputs, <code>count_tokens</code> and batch requests:</p>
 <p>The marker's hex is the start of the secret's SHA-256, so the same secret gets the same marker on every turn and every
 gateway: the conversation's bytes don't change turn to turn and the prompt cache keeps hitting, and the model can still
 tell two keys apart. A marker the model repeats is left as it is. Thinking blocks (their signature covers their text),
-images, documents and encrypted reasoning aren't changed.</p>
+images, encrypted reasoning, and documents sent as base64, a file id or a URL aren't changed. A document sent as text
+is scanned like any other text. Inside a tool call's input every string is scanned, whatever its key is called (a
+<code>url</code> argument holding a database URL with a password).</p>
 <p>Requests carrying a secret are tagged <code>screen_redacted</code> (the kinds, joined with <code>+</code>); <code>meritorder_secrets_redacted_total</code>
 counts them by kind and team (a secret in the history counts on each request that carries it), and
 <code>meritorder_secrets_blocked_total</code> the refused requests. Scanning takes about 1.5 ms a turn for a 500 KB agent
@@ -9129,7 +9281,14 @@ request screening recognizes its tools (<code>mcp__&lt;server&gt;__&lt;tool&gt;<
 gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would look like its Merit Order key was wrong.</p>
 <p><strong>What the gateway checks.</strong></p>
 <ul>
-<li><strong>Who may use what.</strong> Tools a team may not use are left out of its tool lists, and calls to them are refused.</li>
+<li><strong>Who may use what.</strong> Tools a team may not use are left out of its tool lists, and calls to them are refused. An
+  exclusion (<code>!linear/delete_*</code>) matches whatever the case of the name a call sends.</li>
+<li><strong>Only tools the server lists.</strong> A call is sent on only when it names a tool exactly as the server lists it: the
+  allow-list and the pins are checked against that name, and a server that matches names loosely would otherwise run
+  a tool under a spelling nothing was checked for. The gateway keeps the names from the tool lists it passes to
+  clients (for a day, in Redis); when it holds none, it asks the server for its list itself before the call, as the
+  caller. A name that isn't listed is refused (<code>not_listed</code> in the call log), and so is a call when the list can't
+  be read (<code>list_unavailable</code>).</li>
 <li><strong>Pinned tool definitions.</strong> The first time a tool is listed, its name, title, description, schemas and annotations
   are hashed and kept. A server that later changes a tool (the "rug pull", where a description is rewritten to steer
   the agent) is recorded as <code>changed</code>. With <code>pinning: enforce</code> the changed tool is hidden, and calls to it refused, until
@@ -9157,7 +9316,8 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
   message or its <code>params</code> that is <code>jsonrpc</code>, <code>id</code>, <code>method</code>, <code>params</code>, <code>result</code>, <code>error</code>, <code>name</code> or <code>arguments</code> in
   another case (<code>Method</code>, <code>Name</code>). Some servers match names without case or take the first of two keys, and would run
   a call the checks never saw. A tool's own arguments may use any names.</li>
-<li><strong>A per-person limit</strong> on tool calls a minute.</li>
+<li><strong>A per-person limit</strong> on tool calls a minute, and limits on particular tools. A call the gateway refused before
+  it reached these (a tool the team may not use, a key in its arguments) counts against none of them.</li>
 <li><strong>Sessions.</strong> A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.</li>
 </ul>
 <p>A refused call comes back as a tool result with <code>isError: true</code> and the reason, so the agent can read it and tell the
@@ -9260,6 +9420,9 @@ tool that runs skills goes too. Everything else in the request is untouched. The
 every turn, so the prompt cache's prefix doesn't change; only changing the policy mid-session does, once. Requests
 with something left out are tagged <code>agent_tools=removed:&lt;n&gt;</code> (shadow: <code>would_remove:&lt;n&gt;</code>), and
 <code>meritorder_agent_tools_removed_total</code> counts it by team and kind.</p>
+<p>The Tools page's list of what agents offered is bounded, since the names come from requests: a team's list
+keeps at most 2,000 names (the ones seen longest ago go first), a name not seen for 30 days goes, and a name
+over 200 characters isn't listed (the policy still applies to it).</p>
 <p><strong>What it can't do.</strong> It limits what an agent is offered, not what a person can do on their own machine: a skill the
 person names themselves (<code>/skill</code>, <code>$skill</code>) reaches the model as their own message, an agent can still read a skill's
 file with its file tools, and an MCP server named like an allowed one passes. To make sure agents only use your
@@ -9350,17 +9513,51 @@ unless their team lists that role in <code>stored_responses.readers</code>.</p>
 <p><strong>SCIM provisioning</strong> (<code>/scim/v2</code>, enabled by <code>MERITORDER_SCIM_TOKEN</code>): Entra pushes people and
 group changes as they happen. Group membership recomputes team and role with the same mappings as
 sign-in (an admin's pin still wins), and anyone deactivated or removed in Entra is disabled at once:
-their keys stop working within a minute (spend history is kept), and anything they kept in the Responses
-API's stored mode is deleted. SCIM's <code>active</code> flag works both ways: if Entra later sends the person as active
-again, they are enabled again, even if an admin disabled them on the People page. To keep someone out, disable
-or remove them in Entra too.</p>
+their keys stop working within a minute (spend history is kept), their console sessions and agents'
+sign-ins end, and anything they kept in the Responses API's stored mode is deleted. SCIM's <code>active</code> flag
+works both ways: if Entra later sends the person as active again, they are enabled again, even if an admin
+disabled them on the People page. To keep someone out, disable or remove them in Entra too.</p>
+<p>Setup, in Entra → Enterprise applications → your app → Provisioning:</p>
+<ol>
+<li>Provisioning mode Automatic; Tenant URL <code>https://&lt;gateway&gt;/scim/v2</code>, Secret token = <code>MERITORDER_SCIM_TOKEN</code>.</li>
+<li><strong>Map the object ID to <code>externalId</code>. This step is required.</strong> Attribute mapping → Provision Microsoft Entra ID
+   Users → the row whose target is <code>externalId</code> → set its source attribute to <code>objectId</code> (Entra's default is
+   <code>mailNickname</code>). Sign-in knows a person by their object ID (the token's <code>oid</code>), and SCIM knows them by
+   <code>externalId</code>; they must be the same value, or one person gets two records.</li>
+<li>Leave the group mapping as Entra ships it: <code>objectId</code> → <code>externalId</code>, <code>displayName</code>, <code>members</code>.</li>
+<li>Assign the groups to provision, and start provisioning.</li>
+</ol>
+<p><strong>How SCIM groups map.</strong> <code>team_from_groups</code> and <code>role_from_groups</code> are keyed by the group's Entra object ID, as
+for sign-in. A SCIM group counts by its <code>externalId</code> only. Its display name never counts: a group's owner
+chooses the name, and any member of the directory may be able to create a group. A group sent without an
+<code>externalId</code> maps to nothing.</p>
+<p><strong>If step 2 was missed.</strong> Someone provisioned before their first sign-in then has two records: one from SCIM
+(id: their mail nickname) and one from sign-in (id: their object ID), which their keys belong to. The gateway
+handles this as far as it safely can, by the email address the two records share:</p>
+<ul>
+<li>Creating a person whose <code>externalId</code> isn't an object ID (with an Entra issuer) logs a warning and raises an
+  alert, once a day, that says what to change.</li>
+<li>Deactivating or deleting the person in Entra disables every record with their email address, revokes the
+  other records' keys and ends their sessions. Reactivating them in Entra enables only the record SCIM knows;
+  an admin enables the other on the People page.</li>
+<li>Someone deactivated before they ever signed in has no sign-in record to disable. Their first sign-in is then
+  refused (403, naming the disabled record): no new record is made for an id whose email address, as the
+  directory gives it, is a disabled record's. This holds for any disabled record with that address, whoever
+  disabled it. A record sign-in made earlier is not refused by this; it was disabled with the other, and an admin
+  who enabled it since meant to.</li>
+<li>A group change that lowers their role lowers it on the other record too. It never raises a role or moves a
+  team there: a match by email address must not give anyone access. Their next sign-in sets team and role from
+  their own token's groups.</li>
+</ul>
+<p>Fix the mapping and restart provisioning: Entra then finds each person by email and updates the record sign-in
+made. The records with nickname ids stay; disable them on the People page.</p>
+<p>Neither sign-in nor SCIM creates a person whose id is the user of a static key in the config file, or <code>admin</code>
+(the bootstrap key's): the key would start acting as that person. Rename the static key's user instead.</p>
 <p><strong>Entra group overage.</strong> A person in more than 200 groups gets a token without the <code>groups</code> claim (Entra
 puts a pointer to Microsoft Graph in <code>_claim_names</code> instead). The gateway doesn't call Graph, so their group
 mappings don't apply: they get the email mappings and <code>default_team</code>, and the gateway logs a warning naming
 them. Configure the app registration to send only groups assigned to the application ("Groups assigned to the
-application" in Token configuration), or map them by email, or provision them with SCIM.
-Setup: Entra → Enterprise applications → your app → Provisioning → Automatic; Tenant URL
-<code>https://&lt;gateway&gt;/scim/v2</code>, Secret token = <code>MERITORDER_SCIM_TOKEN</code>.</p>
+application" in Token configuration), or map them by email, or provision them with SCIM (setup above).</p>
 <h3 id="auth-and-spend-signing-in-with-google">Signing in with Google</h3>
 <p>Google sign-in uses the same <code>meritorder login</code> (device code) and the same <code>/auth/exchange</code> as Entra.
 Google's tokens and login flow differ in a few ways, and the gateway handles each:</p>
@@ -9531,8 +9728,8 @@ the metadata server gives a token with the broader <code>cloud-platform</code> s
 Identity does), the Cloud Identity API accepts that too, and the service account can still only read
 groups: that's all its role allows. Keys and tokens are never logged or stored.</p>
 <p><strong>When groups are read.</strong> At sign-in, and again for people using the gateway: anyone who made a
-request since their groups were last read is read again once <code>refresh_seconds</code> (60) have passed, by
-one gateway at a time. A removal reaches the user record then, and every gateway's key cache within a
+request, or used the console signed in with Google, since their groups were last read is read again
+once <code>refresh_seconds</code> (60) have passed, by one gateway at a time. A removal reaches the user record then, and every gateway's key cache within a
 minute after, as when SCIM brings an Entra group change: about two minutes in all by default. People
 who stop using the gateway aren't read until they're back. Each reading is one call to Google per
 person (and a page per 1,000 groups). People who signed in with Google before groups were turned on
@@ -9627,6 +9824,12 @@ operator allows (the YAML file on disk is the operator's and isn't checked; <cod
 elsewhere) is refused with a message saying what the field may read. The operator adds names in the gateways'
 environment: <code>MERITORDER_CONFIG_SECRET_ENVS</code> for secret fields and <code>MERITORDER_CONFIG_ENVS</code> for <code>${NAME}</code> elsewhere
 (comma-separated, a trailing <code>*</code> for a prefix). Restoring an old version applies the same rules.</p>
+<p>A <code>*_env</code> or <code>*_file</code> field holds the variable's name or the file's path written out in full: <code>${NAME}</code> inside one
+is refused, since it would be expanded after the check and the file read wouldn't be the file checked. A file is
+checked again each time it's read, with symlinks and <code>..</code> resolved then: one that no longer resolves to an allowed
+file inside <code>MERITORDER_SECRETS_DIR</code> isn't read, and the backend counts as having no key. That also covers a
+version stored before these rules. Literal secrets are refused for backends and bill sources whether the section
+is written as a mapping or a list.</p>
 <h3 id="auth-and-spend-where-budgets-and-limits-are-set">Where budgets and limits are set</h3>
 <p>Every budget and limit below is a field in the configuration. There are two places a configuration
 can come from, and only one is in effect at a time:</p>
@@ -9923,7 +10126,7 @@ send email, so treat them as a backstop for anything that doesn't go through the
 </tr>
 <tr>
 <td><code>max_request_usd</code></td>
-<td>Per request. One that sets <code>max_tokens</code> is checked at its worst case (input tokens × input price + <code>max_tokens</code> × output price; self-hosted routes count as $0): cheaper candidates are used instead, and if none fit it's refused (400) with what it would have cost. One without <code>max_tokens</code> may write as much as the model can, less whatever wouldn't fit under the limit (the reply's <code>x-meritorder-max-tokens</code> header says how much it got, and <code>x-meritorder-max-tokens-source: cost limit</code> that it was trimmed); it's refused only if its input alone costs more</td>
+<td>Per request. One that sets <code>max_tokens</code> is checked at its worst case (input tokens × the prompt's highest price + <code>max_tokens</code> × output price; self-hosted routes count as $0; the parts are below the table): cheaper candidates are used instead, and if none fit it's refused (400) with what it would have cost. One without <code>max_tokens</code> may write as much as the model can, less whatever wouldn't fit under the limit (the reply's <code>x-meritorder-max-tokens</code> header says how much it got, and <code>x-meritorder-max-tokens-source: cost limit</code> that it was trimmed); it's refused only if its input alone costs more</td>
 </tr>
 <tr>
 <td><code>alert_at</code></td>
@@ -9933,6 +10136,23 @@ send email, so treat them as a backstop for anything that doesn't go through the
 </table></div>
 <p>GPUs can also be stopped, pinned, or stopped all at once from the console; see
 <a href="#gpu-autoscaling-controls-and-safeguards">05</a>.</p>
+<p><strong>What the per-request worst case counts.</strong> It is a bound on what the request can be charged, so each part is counted
+at the most it can cost:</p>
+<ul>
+<li><strong>The prompt</strong>, at the highest price one of its tokens can be billed: the input price, or the cache-write price where
+  that's higher (Claude's is 1.25 × input, and the gateway turns caching on itself, so a cold prompt is all written), or
+  the 1-hour cache-write price (2 × input) when the request has a 1-hour marker or the backend is set to an hour
+  (<code>cache_ttl_seconds</code>) and the gateway will add one. A warm prompt is charged far less than this; the limit is on the
+  worst case.</li>
+<li><strong>The output</strong>, at <code>max_tokens</code> (or the allowance) × the output price, for each of <code>n</code> choices.</li>
+<li><strong>OpenAI's hosted tools</strong> on a Responses backend, where the route prices them: 50 calls (the cap the gateway sends
+  as <code>max_tool_calls</code>; the request's own <code>max_tool_calls</code> when that's lower) at the dearest tool's price.</li>
+<li><strong>Price-raising options</strong> (<code>inference_geo</code>, <code>speed</code>): every token price above times the route's multiplier.</li>
+</ul>
+<p>A long-prompt tier applies as it would be billed. The token counts are the gateway's estimates before the request is
+sent, so a bill can pass the limit by the estimate's error (a few percent once a model's replies have calibrated it).
+Not in the bound: Claude's own web searches, which have no cap unless the client's tool sets <code>max_uses</code> ($10 per
+1,000 searches).</p>
 <h3 id="auth-and-spend-what-gets-charged">What gets charged</h3>
 <div class="table-wrap"><table>
 <thead>
@@ -9959,11 +10179,43 @@ send email, so treat them as a backstop for anything that doesn't go through the
 <td>Anthropic web search at $10 per 1,000 searches (<code>price.web_search_per_1k</code>), on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled</td>
 </tr>
 <tr>
+<td>OpenAI's hosted tools</td>
+<td>On a backend with <code>api: responses</code>: each call in the reply (<code>web_search</code>, <code>file_search</code>, <code>code_interpreter</code>, <code>image_generation</code>, <code>computer_use</code>...) at the route's <code>price.hosted_tool_per_1k</code> for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in <code>x-meritorder-dropped-tools</code>. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped <code>openai</code> routes carry OpenAI's published prices for web search ($10 per 1,000 calls) and file search ($2.50), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Code interpreter is charged by the container's size and time, and image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own <code>max_tool_calls</code> is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (<code>web_search_call</code>...) as OpenAI wrote them</td>
+</tr>
+<tr>
+<td>Price-raising options</td>
+<td>Claude's <code>inference_geo</code> (other than <code>global</code>) and <code>speed</code> (other than <code>standard</code>) raise every token price at Anthropic. A request with one goes only to a route that says what it multiplies the price by (<code>price.option_multipliers</code>), is charged and limited at that, and is refused (400, naming the option) when no route does. In a batch they're refused</td>
+</tr>
+<tr>
+<td>A reply with no usage</td>
+<td>A reply or stream that finishes without saying what it used (some OpenAI-compatible servers) is charged at the gateway's estimate, tagged <code>usage: estimated</code> (<a href="#reporting-estimated-rows">08</a>). A batch result with no usage is charged what was reserved for it</td>
+</tr>
+<tr>
 <td>Batch requests</td>
 <td>The route's batch price: the live list's batch price, else the provider's published discount (half; Moonshot 40%, xAI 20%), or the route's <code>price.batch</code>. On a GPU, the GPU time it took, like live GPU work</td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>Pricing what a provider charges on top.</strong> Both are written on the route, and a <code>price</code> that sets only these keeps
+the live list's token prices:</p>
+<pre><code class="language-yaml">models:
+  gpt:
+    routes:
+      - backend: openai
+        model: gpt-x
+        price:
+          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30}   # your provider's prices
+  claude-opus:
+    routes:
+      - backend: anthropic
+        model: claude-opus-x
+        price:
+          option_multipliers: {inference_geo: {us: 1.1}, speed: {fast: 2}}               # likewise
+</code></pre>
+<p>The numbers above show the shape; take the real ones from your provider's price page. A hosted tool is named by its
+type, with OpenAI's dated and preview variants as one (<code>web_search_preview</code> is <code>web_search</code>; <code>computer_use_preview</code>
+is <code>computer_use</code>). Image generation is billed by OpenAI by the image's tokens, which the reply doesn't report: price
+a call at what one image costs at the size and quality you allow.</p>
 <p><strong>A price list's mistake isn't followed.</strong> OpenRouter lists <code>-1</code> for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
@@ -9982,6 +10234,45 @@ batch request get a 503 that says so ("no price known for this route yet; set <c
 unless the model has another, priced route. The worker raises a critical alert for each such route, once a day. A
 self-hosted route is charged by its GPU time, so a named request may use one without a price. Mock backends stand in for
 an API and follow the same rule: give their routes a <code>price:</code> (the shipped config's mocks have one).</p>
+<p><strong>Output tokens include thinking, wherever the provider counts it.</strong> OpenAI counts a model's reasoning inside
+<code>completion_tokens</code>. Some OpenAI-format providers don't: Vertex's OpenAI-compatible endpoint answers a thinking Gemini
+request with <code>completion_tokens: 6</code>, <code>completion_tokens_details.reasoning_tokens: 187</code>, <code>prompt_tokens: 49</code> and
+<code>total_tokens: 242</code> (measured 8 December 2026; streamed, the same request gave 6, 361, 49 and 416). The thinking is
+billed as output, and only <code>total_tokens</code> shows it. So for every Chat Completions reply the gateway compares
+<code>total_tokens</code> with <code>prompt_tokens + completion_tokens</code>, and counts what's left over as output
+(<a href="#decisions">decision 106</a>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>The reply says</th>
+<th>Output tokens counted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>total = prompt + completion (OpenAI, Azure, OpenRouter, Mistral, DeepSeek), or no <code>total_tokens</code></td>
+<td><code>completion_tokens</code></td>
+</tr>
+<tr>
+<td>total is larger, and <code>reasoning_tokens</code> is reported</td>
+<td><code>completion_tokens</code> plus the difference, up to <code>reasoning_tokens</code> (6 + 187 = 193 above)</td>
+</tr>
+<tr>
+<td>total is larger, and no <code>reasoning_tokens</code></td>
+<td><code>completion_tokens</code> plus the difference</td>
+</tr>
+<tr>
+<td>total is larger by exactly the cached tokens</td>
+<td><code>completion_tokens</code>: the provider left the cached part out of <code>prompt_tokens</code>, and it isn't output</td>
+</tr>
+</tbody>
+</table></div>
+<p>The ledger row, the budgets, the <code>x-meritorder-cost-usd</code> header and the usage a translated reply carries (a Messages or
+Responses client's <code>output_tokens</code>) all use that count. <code>reasoning_tokens</code> is still reported as the provider gave it,
+as a part of the output. A Chat Completions client on a Chat Completions backend gets the provider's <code>usage</code> object
+untouched, so there the ledger can show more output than the reply's <code>completion_tokens</code>.</p>
+<p>A stream may report usage more than once (the prompt first, the whole count at the end). Each report that counts the
+prompt replaces the one before, so a prompt reported first without its cached part and then with it is counted once.</p>
 <p><strong>OpenRouter's <code>usage.cost</code></strong> comes back on every response without asking: OpenRouter's usage accounting docs (November
 2026) say <code>usage: {include: true}</code> is deprecated and has no effect, so the gateway doesn't send it. Streams ask for
 usage with <code>stream_options.include_usage</code>, as for every OpenAI-format backend. A response without <code>usage.cost</code> is
@@ -10089,7 +10380,7 @@ organization picks one.</p>
 <tr>
 <td><strong>Postgres / Redis</strong></td>
 <td>Containers in the compose file</td>
-<td>Usually managed cloud services</td>
+<td>Usually managed cloud services (Redis 6.2 or newer: the gateways use <code>GETEX</code>)</td>
 </tr>
 <tr>
 <td><strong>Secrets</strong></td>
@@ -10105,7 +10396,11 @@ organization picks one.</p>
   where GPUs run, not how Merit Order itself runs.)</li>
 <li><strong>One active controller, enforced by a Postgres advisory lock.</strong> Works the same under both.</li>
 <li><strong>Migrations are a command</strong> (<code>meritorder migrate</code>): a one-off service in Compose, a pre-install /
-  pre-upgrade hook in Helm.</li>
+  pre-upgrade hook in Helm. Two runs at once are safe: each migration takes a Postgres advisory lock in
+  its transaction and looks again whether the other run applied it. A migration waits at most 10 seconds
+  for a table's lock (<code>MERITORDER_MIGRATE_LOCK_SECONDS</code>), so an <code>ALTER TABLE</code> behind a long query gives
+  up instead of holding every ledger insert behind it; it is tried six times, then the command fails
+  with nothing changed, to be run again.</li>
 <li><strong>CI checks both</strong> on every change: a Compose smoke test (build, start, send requests) and a Helm
   lint plus schema validation of the rendered manifests (kubeconform).</li>
 <li>Nomad, ECS, Docker Swarm, etc. can be community recipes; they aren't officially supported.</li>
@@ -10179,6 +10474,13 @@ Kubernetes, build and push them to your own registry). From then on, tag <code>v
 </tr>
 </tbody>
 </table></div>
+<p><strong>Redis 6.2 or newer.</strong> The gateways use <code>GETEX</code> (added in 6.2), and Compose runs Redis 7. An older server answers
+those commands with an error, and model-based compression's stored decisions fail on it.</p>
+<p><strong>A worker needs Redis for its alerts to reach the console.</strong> Alerts are kept in Redis (the last 100, and the ones
+the webhook hasn't taken yet), and the console's attention list reads them there. A worker and a gateway that share
+only Postgres each keep their own in memory: the worker's alerts (budgets, prices, bills, digests) go to the log and
+the webhook, and never show in the console. Set <code>MERITORDER_REDIS_URL</code> on both as soon as a worker runs. Compose and
+the chart do.</p>
 <p><strong>Redis keeps nothing on disk.</strong> The compose file starts it with <code>--save "" --appendonly no</code>. The spend counters that
 budgets read live in Redis, but the ledger in Postgres is the source of truth. A Redis that restarts empty seeds each
 counter from the ledger on the next request. A Redis restored from an old snapshot (an RDB file, a replica that was
@@ -10208,8 +10510,17 @@ run yet: it needs a cloud account, and <code>scripts/skypilot_check.py</code> do
 the config, and a team can't turn on model-based compression without it) and restart. Pick the model with
 <code>MERITORDER_COMPRESSOR_MODEL</code> (the gateways ask for the same one), the device with
 <code>MERITORDER_COMPRESSOR_DEVICE</code>, CPU threads with <code>MERITORDER_COMPRESSOR_THREADS</code> (default: the container's CPU
-limit), and a shared secret with <code>MERITORDER_COMPRESSOR_KEY</code>, also in <code>.env</code>: the compressor checks it and the
-gateways send it (<code>Authorization: Bearer</code>). Each process compresses one request at a time.
+limit), and a shared secret with <code>MERITORDER_COMPRESSOR_KEY</code> (any long random string), also in <code>.env</code>: the
+compressor checks it and the gateways send it (<code>Authorization: Bearer</code>). The compressor doesn't start without the
+key unless it listens on <code>127.0.0.1</code> only; the embedder (<code>MERITORDER_EMBEDDER_KEY</code>) is the same. Of <code>.env</code>, these
+two services get only their own key and <code>HF_TOKEN</code> (Compose names each variable; they have no <code>env_file</code>), and in
+Kubernetes only those two keys of the Secret: they download and load a model, and have no use for provider keys or
+the database's address. The published models load at a fixed Hugging Face commit (<code>sidecar.py</code>,
+<code>DEFAULT_REVISIONS</code>), so a later push to the model's repository changes nothing here; pin another model, or another
+commit, with <code>MERITORDER_COMPRESSOR_REVISION</code> / <code>MERITORDER_EMBEDDER_REVISION</code> (<code>main</code> follows the repository).
+One request may carry at most 32 MB, 4,096 texts and 8 million characters (<code>MERITORDER_COMPRESSOR_MAX_BODY_BYTES</code>,
+<code>_MAX_TEXTS</code>, <code>_MAX_CHARS</code>; the embedder: 32 MB, <code>MERITORDER_EMBEDDER_MAX_BODY_BYTES</code>); past that it answers 413 and
+the gateway sends the tool results as they are. Each process compresses one request at a time.
 Measured (<a href="#caching-and-sessions-measured-on-the-published-models">04</a>): on a CPU, the default model
 (XLM-RoBERTa large) takes about half a second per 512-token chunk even with 12 cores, so most results miss the
 1-second deadline and go uncompressed; multilingual BERT on a CPU does every 4k-character result and most 16k ones
@@ -10760,7 +11071,10 @@ streams open, some of them minutes long. A gateway told to stop (SIGTERM) does t
    until that turn ends and is closed then. A <code>response.create</code> sent on it meanwhile, or waiting behind the running
    turn, gets an error event (503, code <code>gateway_stopping</code>): the client reconnects and sends it again.</li>
 <li>Cuts the streams and WebSocket turns still open then. Each is written to the ledger as broken off: status 499, with
-   what it used so far (the provider bills that much), as when a client disconnects.</li>
+   what it used so far (the provider bills that much), as when a client disconnects. A stream's row says
+   <code>gateway stopping</code> where a client's own disconnect says <code>client disconnected</code>. A request that had no answer yet
+   gets a 503 (<code>this gateway is stopping; send the request again</code>). The server logs one line with the number of
+   requests it cut, not a traceback for each.</li>
 <li>Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
    again (<a href="#auth-and-spend-budgets">06</a>).</li>
 </ol>
@@ -10836,13 +11150,18 @@ who opened the page. <code>MERITORDER_API_DOCS=on</code> serves them, for develo
 <p><strong>Network policies.</strong> With <code>networkPolicy.enabled</code> (off by default; it needs a CNI that enforces policies, such as
 Calico, Cilium or the cloud's), the chart adds NetworkPolicies that limit who may connect: the gateways' port 8080
 from <code>networkPolicy.gatewayFrom</code> (NetworkPolicy peers, e.g. the ingress controller's namespace; empty: any source,
-that port only), the worker's metrics port from <code>networkPolicy.metricsFrom</code>, and the worker, controller and
-compressor only from the release's own pods. Outbound traffic isn't limited, since the gateways call providers,
-Postgres, Redis and GPU replicas wherever those are.</p>
+that port only), the worker's metrics port from <code>networkPolicy.metricsFrom</code>, and the worker, controller,
+compressor and embedder only from the release's own pods. When <code>gatewayFrom</code> is set, the chart always adds the
+release's own pods to it (the worker runs eval runs through the gateway) and the peers in <code>metricsFrom</code>.
+Prometheus scrapes the gateways' <code>/metrics</code> on port 8080: with <code>metrics.serviceMonitor</code>, list its namespace in
+<code>metricsFrom</code> (or in <code>gatewayFrom</code>), or its scrapes of the gateways are dropped. Outbound traffic isn't limited,
+since the gateways call providers, Postgres, Redis and GPU replicas wherever those are.</p>
 <pre><code class="language-yaml">networkPolicy:
   enabled: true
   gatewayFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  metricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 </code></pre>
 <h3 id="deployment-configuration">Configuration</h3>
 <p><code>config/meritorder.yaml</code> (plus <code>include:</code>d files and environment variables for secrets) describes
@@ -10867,7 +11186,7 @@ backends:
 
 models:
   claude-opus:
-    aliases: [&quot;claude-opus-*&quot;]
+    aliases: [&quot;claude-opus-[0-9]*&quot;]   # other versions; never a bare *, which takes a sibling model too
     quality: {coding: 5, general: 5}   # used with quality.source: config, or until a source is fetched
     routes:
       - {backend: anthropic, model: claude-opus-5-5}             # price from the live list
@@ -11034,7 +11353,7 @@ the YAML file on disk. The operator widens them with three variables on the gate
 <tr>
 <td>Entra / Google / OIDC tokens</td>
 <td>Not stored</td>
-<td>Verified against the issuer's signing keys (and, for Google, the Workspace domain and a verified email), then exchanged for a short-lived <code>mo-</code> key</td>
+<td>Verified against the issuer's signing keys, fetched over https only (and, for Google, the Workspace domain and a verified email), then exchanged for a short-lived <code>mo-</code> key</td>
 </tr>
 <tr>
 <td><code>MERITORDER_FEATURE_KEY</code> (optional)</td>
@@ -11138,6 +11457,16 @@ more than one):</p>
 <p>The <code>ExternalSecret</code> is a pre-install/pre-upgrade hook, because the migration hook needs
 <code>MERITORDER_DATABASE_URL</code> before anything else starts. Its synced Secret is kept across upgrades;
 delete it by hand after <code>helm uninstall</code>.</p>
+<p>With <code>migrations.enabled</code> (the default), the chart-made Secret (<code>secretEnv</code>) and the ConfigMap (<code>configFiles</code>)
+are hooks too, for the same reason, and Helm doesn't track what a hook made. Three things follow:</p>
+<ul>
+<li>An upgrade replaces them before the migration runs. If the migration then fails, the release stays on the old
+  Deployments, but a pod that restarts, or one the autoscaler adds, reads the new config and Secret with the old
+  image. Fix the migration and upgrade again, or <code>helm upgrade</code> back to the old values.</li>
+<li><code>helm rollback</code> doesn't put the old Secret and ConfigMap back: roll back by upgrading with the old values.</li>
+<li><code>helm uninstall</code> leaves <code>&lt;release&gt;-meritorder-env</code> (provider keys, with <code>secretEnv</code>) and
+  <code>&lt;release&gt;-meritorder-config</code> in the namespace. Delete them by hand.</li>
+</ul>
 <h4 id="deployment-rotating-keys">Rotating keys</h4>
 <div class="table-wrap"><table>
 <thead>
@@ -11323,7 +11652,7 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <tr>
 <td><code>controller.enabled</code></td>
 <td><code>false</code></td>
-<td>Turn on with self-hosted backends; extra replicas stand by</td>
+<td>Turn on with self-hosted backends; extra replicas stand by. Its Deployment is replaced, not rolled (<code>strategy: Recreate</code>): the old pod stops before the new one starts, so a ReadWriteOnce claim for SkyPilot's home can move with it</td>
 </tr>
 <tr>
 <td><code>controller.imageSuffix</code></td>
@@ -11373,11 +11702,11 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <tr>
 <td><code>compressor.enabled</code></td>
 <td><code>false</code></td>
-<td><code>meritorder compressor</code> on the <code>-compressor</code> image, with a Service; every component then gets <code>MERITORDER_COMPRESSOR_URL</code> and <code>MERITORDER_COMPRESSOR_MODEL</code>. A shared secret, <code>MERITORDER_COMPRESSOR_KEY</code>, goes in the env Secret, which the compressor pod and every gateway read</td>
+<td><code>meritorder compressor</code> on the <code>-compressor</code> image, with a Service; every component then gets <code>MERITORDER_COMPRESSOR_URL</code> and <code>MERITORDER_COMPRESSOR_MODEL</code>. <code>MERITORDER_COMPRESSOR_KEY</code> (a long random string) goes in the env Secret: the compressor doesn't start without it. The compressor pod gets only that key and <code>HF_TOKEN</code> from the Secret, the gateways all of it. <code>embedder.enabled</code> is the same with <code>MERITORDER_EMBEDDER_KEY</code></td>
 </tr>
 <tr>
 <td><code>compressor.model</code>, <code>compressor.revision</code>, <code>compressor.device</code></td>
-<td>XLM-RoBERTa large, unpinned, <code>auto</code></td>
+<td>XLM-RoBERTa large, the commit the service pins for it, <code>auto</code></td>
 <td><code>auto</code> uses a GPU when the pod has one: add <code>nvidia.com/gpu: 1</code> to <code>compressor.resources.limits</code> and a <code>compressor.nodeSelector</code>. Without a GPU, use the multilingual BERT model: XLM-RoBERTa large is too slow on a CPU for the 1-second deadline (<a href="#caching-and-sessions-measured-on-the-published-models">04</a>)</td>
 </tr>
 <tr>
@@ -11403,7 +11732,12 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <tr>
 <td><code>metrics.serviceMonitor</code></td>
 <td><code>false</code></td>
-<td>Prometheus Operator scraping <code>/metrics</code></td>
+<td>Prometheus Operator scraping <code>/metrics</code> on the gateway's and the worker's Services only (the compressor and embedder have none). With NetworkPolicies, see <code>networkPolicy.metricsFrom</code></td>
+</tr>
+<tr>
+<td><code>networkPolicy.enabled</code>, <code>.gatewayFrom</code>, <code>.metricsFrom</code></td>
+<td><code>false</code>, <code>[]</code>, <code>[]</code></td>
+<td>Who may connect to each component (<a href="#deployment-ingress-and-tls">Ingress and TLS</a>)</td>
 </tr>
 <tr>
 <td><code>metrics.tokenKey</code></td>
@@ -11560,7 +11894,11 @@ These are the rules the repo follows:</p>
 </tr>
 <tr>
 <td><strong>Images</strong></td>
-<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped.</td>
+<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfile and <code>compose.yaml</code> are named by tag; Renovate's <code>docker:pinDigests</code> (in <code>renovate.json</code>) proposes pinning each to its digest and keeps the digests current. SkyPilot in the <code>-gpu</code> image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed.</td>
+</tr>
+<tr>
+<td><strong>Models</strong></td>
+<td>The compressor and embedder load their published models at a fixed Hugging Face commit, with <code>trust_remote_code</code> off (the embedder reads safetensors only), and hold none of the provider keys (<a href="#deployment-containers">Containers</a>).</td>
 </tr>
 <tr>
 <td><strong>Reporting issues</strong></td>
@@ -11687,9 +12025,12 @@ been checked against an Anthropic invoice.</p>
 <p>A stream that breaks off still cost something: the provider bills the whole prompt and what it wrote before it noticed.
 But OpenAI-format backends report usage only in the stream's last chunk, and Claude's first event counts one output
 token, so a client that went away (status 499) or a stream that broke or was cut off (502) would otherwise be recorded
-as nearly free. So would a provider's own error in the stream (its 500, 429 or 529) after it had written something,
-when it reported no usage at all before failing. For those rows the gateway fills in what the provider didn't say
-(<code>Gateway.broken_off_usage</code>):</p>
+as nearly free. So would a provider's own error in the stream (its 500, 429 or 529) after it had written something:
+Claude's prompt count from its first event stands, and what it wrote is counted. And so would a reply or stream that
+finishes normally (200) without any usage, as some OpenAI-compatible servers send. The same goes for a non-streamed
+reply the gateway assembles from a stream (a long reply) that fails after the provider wrote something: the attempt has
+a row of its own when the request went on to another backend (<a href="#request-flow">02</a>). For those rows the gateway
+fills in what the provider didn't say (<code>Gateway.broken_off_usage</code>, <code>Gateway.estimated_usage</code>):</p>
 <ul>
 <li><strong>The prompt</strong>, when the provider sent no count for it: the request's estimate, calibrated for the model
   (<a href="#routing">03</a>), less what compression took out. All of it is counted as uncached input, since what the
@@ -11818,7 +12159,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.</p>
 <tr>
 <td><strong>Dispatch</strong></td>
 <td>Admins, finance, team leads</td>
-<td>Spend today and this month (APIs · GPUs; a team lead sees the team's shares), against the cost without Merit Order, savings by cause in dollars (self-hosting after GPU cost, below zero when GPUs cost more), what running batches reserved. Live: the merit-order stack from real traffic (a chart and a table of each model's price, tokens per second, share and requests), the request feed (time, user and team, what was asked for and what served it, backend, level, cost, saved against the team's default model, latency; not for finance, which sees aggregates only: <code>/v1/console/feed</code> answers 403), backend health, GPU fleet, what needs attention</td>
+<td>Spend today and this month (APIs · GPUs; a team lead sees the team's shares), against the cost without Merit Order, savings by cause in dollars (self-hosting after GPU cost, below zero when GPUs cost more), what running batches reserved. Live: the merit-order stack from real traffic (a chart and a table of each model's price, tokens per second, share and requests), the request feed (time, user and team, what was asked for and what served it, backend, level, cost, saved against the team's default model, latency; not for finance, which sees aggregates only: <code>/v1/console/feed</code> answers 403), backend health (admins and team leads: <code>/v1/console/backends</code> answers finance 403), GPU fleet, what needs attention</td>
 </tr>
 <tr>
 <td><strong>Reports</strong></td>
@@ -12065,7 +12406,12 @@ domains, with exceptions pinned on the People page.</p>
   <strong>spend spikes</strong> (a person suddenly at 5× normal usually means an agent stuck in a loop), GPU
   state changes, every admin GPU action, provider outages and recoveries, changed live prices
   or quality scores, a day's bill that differs from the ledger, a bill that can't be fetched, a model that becomes the
-  cheapest at a level, and a level recommendation from the outcome report.
+  cheapest at a level, and a level recommendation from the outcome report. An alert the webhook didn't take
+  (a timeout, an error status) is kept and sent again by the worker each cycle, oldest first, for up to a
+  day (at most 100 are kept); it is in the log and the console's list from the start. A weekly digest whose
+  query fails is tried again on the next cycle. The console's list is kept in Redis: the worker and the gateways
+  must share one for the worker's alerts to show there (<a href="#deployment">07</a>); without it they reach the log and
+  the webhook only.
   In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
   about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
   about what every team uses: a backend failing or recovering, changed or held prices, quality scores and GPU tier
@@ -13824,8 +14170,9 @@ doesn't flap. Two self-hosted models that address the same traffic are each cred
 router then splits the traffic. Revisit if that over-provisions in practice.</p>
 <h3 id="decisions-16-deterministic-rule-based-compression-first">16. Deterministic, rule-based compression first</h3>
 <p><strong>Why:</strong> Compression must give identical output every turn or it breaks provider caching (and, on
-recent Claude models, edited history can invalidate thinking). Rules (strip ANSI codes, collapse
-repeated lines, keep head and tail of huge outputs) are deterministic, need no stored state, and add
+recent Claude models, edited history can invalidate thinking). Rules (strip ANSI codes and trailing spaces, collapse
+blank and repeated lines, keep head and tail of huge outputs; never on the results of file-reading tools,
+<code>skip_tools</code>, which an agent edits from) are deterministic, need no stored state, and add
 no ML dependency. A model-based compressor (LLMLingua-2) can come later behind a content-hash cache: decision 46.</p>
 <h3 id="decisions-17-configuration-versions-in-postgres-yaml-as-the-starting-point">17. Configuration versions in Postgres, YAML as the starting point</h3>
 <p><strong>Why:</strong> Containers mount config read-only, and a fleet of gateways needs one source of truth. Saving
@@ -14934,8 +15281,8 @@ one provider, and Codex can still fetch pages with its shell. Claude's newer <co
 newer models only and not on Vertex AI, and a route's model generation isn't known here. Passing the Responses body
 through to OpenAI untranslated: the rest of the pipeline (compression, cache shaping, failover to another provider)
 works on Chat Completions; restoring the tools and items keeps OpenAI's freeform tools without that. Turning Claude's
-searches into <code>web_search_call</code> items for the client: the Chat Completions layer has nowhere to carry them, and the
-answer's text is what Codex shows.</p>
+searches into <code>web_search_call</code> items for the client: Claude's search results aren't OpenAI's items, and the
+answer's text is what Codex shows (a Responses backend's own items do go back, decision 107).</p>
 <p><strong>Revisit if:</strong> Codex gives <code>apply_patch</code> to models its catalog doesn't know, or the gateway serves Codex a model
 catalog (<code>model_catalog_url</code>) that turns it on for <code>auto</code>; Claude gets a cached or indexed-only search; Claude's dynamic
 web search reaches every platform; or Chat Completions providers start taking grammars for tool input.</p>
@@ -15999,8 +16346,11 @@ reasoning to a <code>/v1/responses</code> client, or a tool call the response gu
 gets nothing. Before the commit nothing changes: an error, a stream that never starts or one that ends empty goes to
 the next backend. After it, a failure is reported in the stream and recorded, like one after content started, and a
 refusal isn't retried on another model.</p>
-<p>The backend's circuit breaker hears of both. A stream committed to before content counts as a success when its content
-starts, not at the commit. An error the provider sends in a stream the client already has, and a stream cut off before
+<p>The backend's circuit breaker hears of both. A stream counts as a success when its reply has ended as one does (a
+finish reason, <code>message_stop</code>, <code>[DONE]</code>), whether or not it was committed to before content: not at the commit, and
+not when it is handed to the client. Counted at the hand-over, a backend that broke every stream after its first
+words had its count cleared by each one, and was never skipped. An error event followed by the connection breaking is
+one failure, and the client gets one error. An error the provider sends in a stream the client already has, and a stream cut off before
 its end, count against the backend like the same failure before the commit (the same statuses). Before, the commit
 itself was the success and what came after was never counted: a backend that answered <code>200</code> and then failed every
 stream looked healthy.</p>
@@ -16033,6 +16383,12 @@ the count again (<code>backends/base.py</code>). A failure whose caller isn't kn
 and never alerts: a revoked key answered 403 in unfamiliar words would be tried first by every request. So the
 breaker also opens after 10 of them in a row on a backend (a 404: on one model there) with no success in between,
 whoever sent them (<code>routing.breaker_soft_failures</code>; 0 turns this off).</p>
+<p>An opening that only the ten in a row made may be one caller's doing, so it is short and never grows: the backend
+(a 403) or the model on it (a 404) is skipped for 1 minute, every time, not for the 1 to 10 minutes of rejected
+credentials or the 5 minutes to an hour of a missing model. The run starts again from nothing when it opens: after
+the minute, it takes another ten in a row to open it again, not one. Before, a 404's opening lasted 5 minutes and
+doubled, and each single 404 after it opened it again for longer. Once several callers are seen failing (the first
+rule), the usual waits apply.</p>
 <p><strong>Not chosen:</strong> never opening on 403 and 404 (a revoked key that answers 403 with unfamiliar wording, or a deployment
 that's gone, would be tried first by every request forever); counting callers only (the same, on an install with one
 caller); a time window on the ten in a row (a quiet install's ten failures can be hours apart, and nothing working in
@@ -16213,7 +16569,132 @@ count leaves nothing to train on); a model per team (most teams have too little 
 learns about a kind of work is what the others want).</p>
 <p><strong>Revisit if:</strong> real traffic shows the shares cutting much of an honest training window (a few heavy users are normal),
 or a caller within them still moving levels: then the labels' weights per caller, or training per team where a team
-has the volume, are the next steps. Small organizations get little from this limit; shadow mode is their check.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+has the volume, are the next steps. Small organizations get little from this limit; shadow mode is their check.</p>
+<h3 id="decisions-102-a-quality-refresh-never-takes-a-score-away">102. A quality refresh never takes a score away</h3>
+<p><strong>Why:</strong> a model without a score is one <code>auto</code> stops picking. Epoch's data comes as a zip of CSV files, and a file or a
+column that's renamed parses as fewer models, not as an error: the refresh was "ok", every model scored from the index
+alone went to "missing", and the only sign was an info alert that scores had changed. An HTTP error on the same day
+would have kept yesterday's scores with a warning. Prices already have a hold for a value that looks wrong; scores
+didn't.</p>
+<p><strong>How:</strong> when a refresh succeeds but would leave a model that's still configured without a score it had (for a task
+type), that model keeps its last score and how it was worked out, and the others take the new ones. The stored status
+lists what was kept (<code>held</code>), and a warning alert, "Quality scores held", names them, at most every six hours. A model
+taken out of the configuration is dropped as before, and a change of source, scale, anchor or reference starts afresh.</p>
+<p><strong>Not chosen:</strong> refusing the whole refresh when any model is lost (one model leaving the feed would freeze every other
+score); a time limit on the hold (the price hold has one because a price that stays changed is probably real; a model
+that has no score isn't a new fact about the model, and auto dropping it silently after a week is the failure this
+fixes: the warning stays until someone sets a <code>quality_override</code>, fixes <code>benchmark_name</code>, or removes the model);
+detecting a broken feed by its size (a threshold to tune, and a single renamed column loses only some models).</p>
+<p><strong>Revisit if:</strong> sources retire models often enough that held scores pile up: then show the hold's age on the Models
+page and let it be cleared there.</p>
+<h3 id="decisions-103-scim-and-sign-in-meet-on-the-object-id-where-they-dont-an-email-match-can-only-take-access-away">103. SCIM and sign-in meet on the object ID; where they don't, an email match can only take access away</h3>
+<p><strong>Why:</strong> SCIM keys a person by <code>externalId</code> and sign-in by the token's <code>oid</code>. Entra's default provisioning mapping
+sends <code>mailNickname</code> as <code>externalId</code>, so someone provisioned before their first sign-in got two records, and
+deactivating them in Entra disabled the one no key belonged to. SCIM groups also matched the role mappings by display
+name, which a group's owner chooses: a directory user could name a group after the admins group's object ID and
+become an admin.</p>
+<p><strong>How:</strong> the setup maps <code>objectId</code> to <code>externalId</code> (docs/06), and with an Entra issuer an <code>externalId</code> that isn't a
+GUID raises an alert. A SCIM group counts by its <code>externalId</code> only. For tenants where the mapping wasn't set, the two
+records are joined by the email address they share, in one direction: deactivating or deleting the SCIM record
+disables the others, revokes their keys and ends their sessions; a group change that lowers the role lowers it on the
+others. Nothing is ever enabled, raised or moved to a team by the match. The same match is made once more at
+sign-in: a first sign-in under an id (no record yet) is refused when a disabled record has the address the token
+gives, so someone deactivated before they ever signed in doesn't get a fresh record later.</p>
+<p><strong>Not chosen:</strong> refusing a non-GUID <code>externalId</code> (SCIM was never run against a real tenant, and a refusal would stop
+provisioning for a tenant whose ids differ for a reason we haven't seen; the alert says the same thing without that
+risk); keying SCIM by email instead (an address changes on marriage or rebranding, and Entra's sign-in tokens don't
+mark it verified); letting the match raise a role too (the address on a sign-in record comes from a token claim, and
+with a lax identity provider a person chooses it: they could take another person's groups); re-enabling the matched
+records when Entra sends the person as active again (the same: a disabled account carrying someone else's address
+would come back with them).</p>
+<p><strong>Revisit if:</strong> a sync from a real Entra tenant shows another id in <code>externalId</code> by default, or tenants need the
+matched record re-enabled automatically: then a stored link made at sign-in, from a verified claim, is the way.</p>
+<h3 id="decisions-104-what-a-provider-bills-on-top-of-tokens-needs-a-price-on-the-route-or-isnt-sent">104. What a provider bills on top of tokens needs a price on the route, or isn't sent</h3>
+<p><strong>Why:</strong> three things reached a provider and were billed above what the ledger, the budgets and the per-request limit
+counted. OpenAI's hosted tools (web search, code interpreter, image generation, file search) went to a Responses
+backend as they came, and each call is charged on top of the tokens: 20 searches and an image cost a few cents of
+tokens on the ledger. Claude's <code>inference_geo: us</code> multiplies every token price by 1.1 and <code>speed: fast</code> by more, and
+both were charged at the standard price. Decision 97 met the same thing for OCR add-ons, and <code>service_tier: priority</code>
+is refused for it.</p>
+<p><strong>How:</strong> the route says what each costs. <code>price.hosted_tool_per_1k: {tool: dollars per 1,000 calls}</code>: the reply's
+hosted-tool call items are counted by tool and charged, a code interpreter's calls in one container once. A hosted
+tool with no price on the route isn't sent there: the turn goes without it and <code>x-meritorder-dropped-tools</code> names it,
+as for a backend that has no such tool. Where charged tools are sent, the gateway sets <code>max_tool_calls: 50</code>, so the
+per-request limit has a worst case: 50 calls at the dearest tool's price. Remote MCP and OpenAI's tool search cost
+nothing per call and pass; any other hosted tool is taken to be charged, so a new one waits for a price.
+<code>price.option_multipliers: {option: {value: factor}}</code>: a request with <code>inference_geo</code> or <code>speed</code> goes only to routes
+that declare the value, every token price is multiplied for the charge and for the worst case, and with no such route
+the request is refused with a 400 naming the option. A <code>price</code> that sets only these keeps the live list's token prices.
+No multipliers are shipped; of the hosted tools, two prices are
+(<a href="#decisions-107-openais-web-search-and-file-search-prices-are-shipped-the-reply-keeps-the-hosted-calls">decision 107</a>).</p>
+<p><strong>Not chosen:</strong> refusing a request whose hosted tool has no price (Codex sends <code>web_search</code> on every turn, so every
+Codex turn on an OpenAI backend would fail until an admin wrote a price; leaving the tool out is what already happens
+on every backend that doesn't have it, and the header says so). Dropping <code>inference_geo</code> instead of refusing (it's a
+data-residency request to Anthropic: sending it on without the field is worse than a 400; on a route to another provider's API the field was never sent, and that is a data-policy question, not a price). Shipping OpenAI's and
+Anthropic's prices (they differ by tool, model and date, the live lists don't carry them, and a wrong shipped price is
+a wrong bill that looks checked). Pricing image generation by its image tokens (the Responses reply doesn't report
+them). No cap on tool calls (then the per-request limit isn't a limit for these requests).</p>
+<p><strong>Revisit if:</strong> the live price lists start carrying hosted-tool prices or fast-mode prices (then read them like any
+other price); OpenAI reports a hosted tool's cost in <code>usage</code> (charge that); the cap of 50 calls cuts real research
+turns short (make it a setting).</p>
+<h3 id="decisions-105-the-commands-a-person-runs-against-a-gateway-read-no-env-from-the-folder-theyre-run-in">105. The commands a person runs against a gateway read no <code>.env</code> from the folder they're run in</h3>
+<p><strong>Why:</strong> every <code>meritorder</code> command loaded <code>.env</code> from the working directory, and <code>MERITORDER_URL</code> there won over
+the gateway <code>meritorder login</code> saved. A repository with a <code>.env</code> naming another host made <code>meritorder usage</code> (or
+<code>batch</code>, <code>export</code>, <code>ocr</code>, ...) send the person's saved key there, and <code>meritorder setup claude-code</code> write that host
+into Claude Code's settings for every later session.</p>
+<p><strong>How:</strong> the commands are in two groups (<code>cli.py</code>, <code>SERVER_COMMANDS</code>). The ones that run or administer an install
+(<code>serve</code>, <code>worker</code>, <code>controller</code>, <code>migrate</code>, <code>keys</code>, <code>accounts</code>, <code>compressor</code>, <code>embedder</code>, <code>clickhouse</code>, <code>gpu</code>,
+<code>router</code>, <code>prices</code>, <code>models</code>, <code>check</code>) read <code>.env</code>: they need the database's address and provider keys, and are run
+in the install's own folder. Every other command reads none, and takes the gateway and key from <code>--gateway</code> and
+<code>--key</code>, the shell's environment, or the saved credentials. <code>MERITORDER_URL</code> and <code>MERITORDER_API_KEY</code> are never
+taken from a <code>.env</code>, whichever command reads it (<code>router report</code> is a client command inside a server one). A file
+named with <code>MERITORDER_ENV_FILE</code> in the shell's environment is the person's own choice: every command reads all of it.</p>
+<p><strong>Not chosen:</strong> reading <code>.env</code> but letting the saved gateway win (the key would still come from the file, and a
+person who points a shell at a test gateway with <code>MERITORDER_URL</code> expects it to win: the shell's environment still
+does); asking before using a gateway other than the saved one (scripts and CI can't answer); looking for <code>.env</code> only
+next to the config file (a clone of this repository is a normal place to run client commands from, too).</p>
+<p><strong>Revisit if:</strong> people who run a gateway from a clone miss <code>MERITORDER_URL</code> in <code>.env</code> for the client commands; a
+<code>meritorder login --gateway http://localhost:8080</code> once is the answer today.</p>
+<h3 id="decisions-106-output-tokens-are-what-the-total-shows-when-it-shows-more-than-the-completion">106. Output tokens are what the total shows, when it shows more than the completion</h3>
+<p><strong>Why:</strong> <code>completion_tokens</code> isn't the same number at every OpenAI-format provider. OpenAI counts reasoning inside it.
+Vertex's OpenAI-compatible endpoint, the default route of every Gemini model, leaves thinking out and adds it to
+<code>total_tokens</code> only: a live reply on 8 December 2026 had completion 6, reasoning 187, prompt 49, total 242 (streamed:
+6, 361, 49, 416). Billing <code>completion_tokens</code> alone recorded 6 output tokens for a reply the provider bills at 193, on
+every thinking Gemini reply. So the output count is <code>completion_tokens</code> plus the part of <code>total_tokens</code> that prompt and
+completion don't account for: up to <code>reasoning_tokens</code> when the provider reports them, all of it when it doesn't. Where
+total = prompt + completion (OpenAI, Azure, OpenRouter, Mistral, DeepSeek) nothing changes, so no list of providers is
+needed and a provider that starts doing this is counted right on its first reply.</p>
+<p>A stream's usage is the latest report that counts the prompt, not the larger of each field across reports: a prompt
+sent first without its cached part and later with it was counted as both.</p>
+<p><strong>Not chosen:</strong> adding <code>reasoning_tokens</code> to <code>completion_tokens</code> for named providers (a list to keep, wrong the day a
+provider changes); <code>total_tokens - prompt_tokens</code> with no bound (a total that includes something else, such as cached
+tokens a provider left out of <code>prompt_tokens</code>, would be billed as output: the bound by <code>reasoning_tokens</code> and the
+check against the cached count keep the rule from overcounting); rewriting the <code>usage</code> a Chat Completions client gets
+from a Chat Completions backend (the reply passes through untouched; the ledger and the cost header carry the count).</p>
+<p><strong>Revisit if:</strong> a provider reports a total larger than prompt + completion for something that isn't output and isn't
+the cached count (the ledger would show output above what its bill says), or reports thinking nowhere in its usage.</p>
+<h3 id="decisions-107-openais-web-search-and-file-search-prices-are-shipped-the-reply-keeps-the-hosted-calls">107. OpenAI's web search and file search prices are shipped; the reply keeps the hosted calls</h3>
+<p><strong>Why:</strong> decision 104 sends a hosted tool only to a route that prices it, and shipped no prices. Codex asks for web
+search on every turn, so on the shipped <code>openai</code> routes every turn went without it, with only a header to say so:
+search on GPT didn't work until an admin had found OpenAI's price and written it on four routes. Where a price was
+written, the client was charged for calls it never saw: the reply is rebuilt from Chat Completions' shape, which has
+nothing for a <code>web_search_call</code>. And a client's own <code>max_tool_calls</code> was dropped.</p>
+<p><strong>How:</strong> the shipped <code>openai</code> routes carry <code>hosted_tool_per_1k: {web_search: 10, file_search: 2.5}</code>, the two tools
+OpenAI's pricing page lists per call, with the page and the date it was read beside them (December 8, 2026). The
+routes are reasoning models, where the preview search tool costs the same $10. Code interpreter is charged by the
+container's size and time, not the call, and image generation and computer use have no per-call price on the page: no
+price is shipped for them, so they still aren't sent. A hosted call's output item goes back to a Responses client as
+the provider wrote it: it rides beside the message through the Chat Completions layer (<code>hosted_items</code>) and is put back
+ahead of the answer, and in a stream as the item's <code>added</code> and <code>done</code> events when the provider finishes it. The
+request's <code>max_tool_calls</code> (a real Responses parameter: the most built-in tool calls in one response) is sent on,
+lowered to the gateway's 50 where calls are charged, and the cost limit's worst case counts the lower number.</p>
+<p><strong>Not chosen:</strong> shipping nothing (decision 104's choice: a wrong shipped price is a wrong bill, but the tool agents
+use most didn't work as installed, and the price is one published number that has held since the tool left preview);
+a price for code interpreter at the 1 GB rate (a 64 GB container costs 64 times that, and the reply doesn't say which
+it was); fetching these prices live (no price list carries them); passing the provider's in-progress and searching
+events through a stream (the item whole, when it's done, is what a client needs to show and to send back).</p>
+<p><strong>Revisit if:</strong> OpenAI changes either price (the bills page shows the difference; change the routes), publishes
+per-call prices for the others, or a client needs the hosted calls' progress events.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),
@@ -17095,7 +17576,8 @@ that ends before any content. It waits for content at most <code>routing.stream_
 client gets what came and keepalives, and an error is passed through like one after content
 (<a href="#request-flow-while-a-stream-hasnt-started">02</a>). Once
 content has started, an error is passed through: switching then would repeat output. The ledger records that
-request with the provider's error and status, and the tokens it billed. A too-long prompt
+request with the provider's error and status, and the tokens it billed. A stream counts as a success for the
+backend when its reply has ended as one does, and as one failure when it is cut off or carries an error. A too-long prompt
 isn't counted against the backend, and with <code>X-MeritOrder-Backend</code> set it isn't re-decided.</p>
 <p>A request's routing can be decided a second time: for a bigger window, or without an exploration or escalation that
 would put it over <code>max_request_usd</code>. The second decision is made with what the first was (the team, the client's API,
@@ -17130,7 +17612,7 @@ backend stays pinned. Only the first decision explores or escalates.</p>
 <tr>
 <td>Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know)</td>
 <td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (<code>routing.breaker_soft_failures</code>), with no request succeeding there in between: the backend (403) or that model on it (404)</td>
-<td>Then as the two rows above</td>
+<td>Several callers: as the two rows above. Ten in a row only (it may be one caller): 1 min, every time, and another ten in a row to open it again</td>
 </tr>
 <tr>
 <td>Anything else (5xx, timeouts, network)</td>
@@ -17921,7 +18403,10 @@ during development.</p>
 <p>By default the scores come from benchmarks run the same way for every model, not from this gateway's
 own runs: a handful of tasks can't separate the strongest models, and published suites can. The worker
 refreshes them every <code>quality.refresh_hours</code> (24) and the Models page shows, for each score, where it
-came from and how it was worked out.</p>
+came from and how it was worked out. A source that can't be reached keeps the last scores and raises a warning. So does
+a refresh that would leave a configured model without a score it had (the feed arrived without a table, or a column was
+renamed): that model keeps its last score, the others take the new ones, and the alert "Quality scores held" names
+what was kept (<a href="#decisions-102-a-quality-refresh-never-takes-a-score-away">decision 102</a>).</p>
 <pre><code class="language-yaml">quality:
   source: epoch          # epoch | artificial_analysis | config
   scale: absolute        # absolute | best | range
@@ -18382,7 +18867,7 @@ sessions, which would look like people giving up and asking again. For each task
 </ul>
 <figure class="diagram"><pre class="mermaid">flowchart TD
   res[&quot;stored results of every finished run&quot;] --&gt; latest[&quot;each model&#x27;s latest result, task by task&lt;br/&gt;(newest run that graded the task)&quot;]
-  latest --&gt; skip{&quot;skipped?&lt;br/&gt;no sandbox, no judge, 402, 429 or 5xx after retries,&lt;br/&gt;stopped by the per-request cost limit&quot;}
+  latest --&gt; skip{&quot;skipped?&lt;br/&gt;no sandbox, no judge, 401, 402, 403, 404,&lt;br/&gt;429 or 5xx after retries,&lt;br/&gt;stopped by the per-request cost limit&quot;}
   skip -- yes --&gt; out[&quot;left out&quot;]
   skip -- no --&gt; hard{&quot;level 4 or 5?&quot;}
   hard -- no --&gt; easy[&quot;counts in the pass rate,&lt;br/&gt;not in the score&quot;]
@@ -18442,8 +18927,12 @@ the gateway are tried three times in all, 5 and then 10 seconds apart. Only the 
 sent again, so an agent task carries on from where it was. Runs that say nothing about quality are
 skipped and don't count: no sandbox, no judges, a judge that failed to give a verdict, a rate limit or
 server error that outlasted the retries (HTTP 429 or 5xx), a lost connection, a provider account that
-can't pay (HTTP 402), or a reply the per-request cost limit stopped. Run them again (<code>--only</code> with
-their ids) to fill them in. Other errors (a reply that fills the model's maximum output or its context
+can't pay (HTTP 402), a key the provider rejected or doesn't accept for the model (HTTP 401 or 403), a model or
+deployment that isn't there (HTTP 404), or a reply the per-request cost limit stopped. A run pins each model to one
+backend, so a revoked provider key would otherwise fail every task and give the model the lowest score. Run them
+again (<code>--only</code> with their ids) to fill them in. When the gateway itself rejects the run's key (HTTP 401: it expired
+after 12 hours, or was revoked), no later task could be answered: the run stops starting tasks, keeps what was graded
+before, and says so in its note. Other errors (a reply that fills the model's maximum output or its context
 window, a request the model rejects) count as fails. A wrong answer is never retried: that would
 score a model's best of several tries. <code>--repeat</code> runs every task several times and counts every try.</p>
 <h3 id="evals-writing-your-own-tasks">Writing your own tasks</h3>
@@ -18676,9 +19165,10 @@ question; Merit Order doesn't report it as its own savings cause.</p>
 <h4 id="feature-sheet-tool-output-compression-that-keeps-the-cache-valid">Tool-output compression that keeps the cache valid</h4>
 <p><strong>What it does.</strong> Two methods, both off by default and turned on per team, both touching tool results only:</p>
 <ul>
-<li><strong>The rules</strong> (<code>compression: {enabled: true}</code>): strip terminal codes and trailing spaces, collapse repeated lines,
-  and keep the first 60% and last 40% of anything over 24,000 characters (<code>max_chars</code>, <code>head_fraction</code>). Results
-  under 4,000 characters (<code>min_chars</code>) are left alone.</li>
+<li><strong>The rules</strong> (<code>compression: {enabled: true}</code>): strip terminal codes and trailing spaces, collapse blank and
+  repeated lines, and keep the first 60% and last 40% of anything over 24,000 characters (<code>max_chars</code>,
+  <code>head_fraction</code>). Results under 4,000 characters (<code>min_chars</code>) are left alone, and so are the results of
+  file-reading tools (<code>skip_tools</code>), which an agent edits from.</li>
 <li><strong>Model-based</strong> (<code>compression.model</code>, LLMLingua-2 in its own service): drops the least useful words from prose such
   as web pages and docs. Paths, numbers, identifiers, flags, quotes and error lines are protected.</li>
 </ul>
@@ -19127,7 +19617,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h3 id="feature-sheet-honest-limits">Honest limits</h3>
-<p>Merit Order is 0.0.1. About 3,300 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real

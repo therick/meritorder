@@ -553,7 +553,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
 
 ## Honest limits
 
-Merit Order is 0.0.1. About 3,300 tests run in CI (95% line coverage floor), each gateway, storage and state test
+Merit Order is 0.0.1. About 3,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.
 

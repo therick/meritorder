@@ -1032,7 +1032,8 @@ that ends before any content. It waits for content at most <code>routing.stream_
 client gets what came and keepalives, and an error is passed through like one after content
 (<a href="request-flow.html#while-a-stream-hasnt-started">02</a>). Once
 content has started, an error is passed through: switching then would repeat output. The ledger records that
-request with the provider's error and status, and the tokens it billed. A too-long prompt
+request with the provider's error and status, and the tokens it billed. A stream counts as a success for the
+backend when its reply has ended as one does, and as one failure when it is cut off or carries an error. A too-long prompt
 isn't counted against the backend, and with <code>X-MeritOrder-Backend</code> set it isn't re-decided.</p>
 <p>A request's routing can be decided a second time: for a bigger window, or without an exploration or escalation that
 would put it over <code>max_request_usd</code>. The second decision is made with what the first was (the team, the client's API,
@@ -1067,7 +1068,7 @@ backend stays pinned. Only the first decision explores or escalates.</p>
 <tr>
 <td>Any other 403 or 404 (input the provider's own moderation flagged, a file or previous response it doesn't know)</td>
 <td>Nothing at first: the request goes to the next backend, and everyone else's keep going there. After 3 of them from at least 2 different callers within 5 minutes, or 10 in a row from anyone (<code>routing.breaker_soft_failures</code>), with no request succeeding there in between: the backend (403) or that model on it (404)</td>
-<td>Then as the two rows above</td>
+<td>Several callers: as the two rows above. Ten in a row only (it may be one caller): 1 min, every time, and another ten in a row to open it again</td>
 </tr>
 <tr>
 <td>Anything else (5xx, timeouts, network)</td>

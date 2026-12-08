@@ -257,9 +257,12 @@ been checked against an Anthropic invoice.</p>
 <p>A stream that breaks off still cost something: the provider bills the whole prompt and what it wrote before it noticed.
 But OpenAI-format backends report usage only in the stream's last chunk, and Claude's first event counts one output
 token, so a client that went away (status 499) or a stream that broke or was cut off (502) would otherwise be recorded
-as nearly free. So would a provider's own error in the stream (its 500, 429 or 529) after it had written something,
-when it reported no usage at all before failing. For those rows the gateway fills in what the provider didn't say
-(<code>Gateway.broken_off_usage</code>):</p>
+as nearly free. So would a provider's own error in the stream (its 500, 429 or 529) after it had written something:
+Claude's prompt count from its first event stands, and what it wrote is counted. And so would a reply or stream that
+finishes normally (200) without any usage, as some OpenAI-compatible servers send. The same goes for a non-streamed
+reply the gateway assembles from a stream (a long reply) that fails after the provider wrote something: the attempt has
+a row of its own when the request went on to another backend (<a href="request-flow.html">02</a>). For those rows the gateway
+fills in what the provider didn't say (<code>Gateway.broken_off_usage</code>, <code>Gateway.estimated_usage</code>):</p>
 <ul>
 <li><strong>The prompt</strong>, when the provider sent no count for it: the request's estimate, calibrated for the model
   (<a href="routing.html">03</a>), less what compression took out. All of it is counted as uncached input, since what the
@@ -388,7 +391,7 @@ says $1.62 (APIs $0 · GPUs $1.62), saved −$1.62.</p>
 <tr>
 <td><strong>Dispatch</strong></td>
 <td>Admins, finance, team leads</td>
-<td>Spend today and this month (APIs · GPUs; a team lead sees the team's shares), against the cost without Merit Order, savings by cause in dollars (self-hosting after GPU cost, below zero when GPUs cost more), what running batches reserved. Live: the merit-order stack from real traffic (a chart and a table of each model's price, tokens per second, share and requests), the request feed (time, user and team, what was asked for and what served it, backend, level, cost, saved against the team's default model, latency; not for finance, which sees aggregates only: <code>/v1/console/feed</code> answers 403), backend health, GPU fleet, what needs attention</td>
+<td>Spend today and this month (APIs · GPUs; a team lead sees the team's shares), against the cost without Merit Order, savings by cause in dollars (self-hosting after GPU cost, below zero when GPUs cost more), what running batches reserved. Live: the merit-order stack from real traffic (a chart and a table of each model's price, tokens per second, share and requests), the request feed (time, user and team, what was asked for and what served it, backend, level, cost, saved against the team's default model, latency; not for finance, which sees aggregates only: <code>/v1/console/feed</code> answers 403), backend health (admins and team leads: <code>/v1/console/backends</code> answers finance 403), GPU fleet, what needs attention</td>
 </tr>
 <tr>
 <td><strong>Reports</strong></td>
@@ -635,7 +638,12 @@ domains, with exceptions pinned on the People page.</p>
   <strong>spend spikes</strong> (a person suddenly at 5× normal usually means an agent stuck in a loop), GPU
   state changes, every admin GPU action, provider outages and recoveries, changed live prices
   or quality scores, a day's bill that differs from the ledger, a bill that can't be fetched, a model that becomes the
-  cheapest at a level, and a level recommendation from the outcome report.
+  cheapest at a level, and a level recommendation from the outcome report. An alert the webhook didn't take
+  (a timeout, an error status) is kept and sent again by the worker each cycle, oldest first, for up to a
+  day (at most 100 are kept); it is in the log and the console's list from the start. A weekly digest whose
+  query fails is tried again on the next cycle. The console's list is kept in Redis: the worker and the gateways
+  must share one for the worker's alerts to show there (<a href="deployment.html">07</a>); without it they reach the log and
+  the webhook only.
   In the console (Dispatch → what needs attention), admins and finance see every alert. A team lead sees the alerts
   about their own team (its budget, its people's budgets and spend spikes, its digest, its batch jobs) and the ones
   about what every team uses: a backend failing or recovering, changed or held prices, quality scores and GPU tier

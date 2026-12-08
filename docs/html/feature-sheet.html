@@ -317,9 +317,10 @@ question; Merit Order doesn't report it as its own savings cause.</p>
 <h3 id="tool-output-compression-that-keeps-the-cache-valid">Tool-output compression that keeps the cache valid</h3>
 <p><strong>What it does.</strong> Two methods, both off by default and turned on per team, both touching tool results only:</p>
 <ul>
-<li><strong>The rules</strong> (<code>compression: {enabled: true}</code>): strip terminal codes and trailing spaces, collapse repeated lines,
-  and keep the first 60% and last 40% of anything over 24,000 characters (<code>max_chars</code>, <code>head_fraction</code>). Results
-  under 4,000 characters (<code>min_chars</code>) are left alone.</li>
+<li><strong>The rules</strong> (<code>compression: {enabled: true}</code>): strip terminal codes and trailing spaces, collapse blank and
+  repeated lines, and keep the first 60% and last 40% of anything over 24,000 characters (<code>max_chars</code>,
+  <code>head_fraction</code>). Results under 4,000 characters (<code>min_chars</code>) are left alone, and so are the results of
+  file-reading tools (<code>skip_tools</code>), which an agent edits from.</li>
 <li><strong>Model-based</strong> (<code>compression.model</code>, LLMLingua-2 in its own service): drops the least useful words from prose such
   as web pages and docs. Paths, numbers, identifiers, flags, quotes and error lines are protected.</li>
 </ul>
@@ -768,7 +769,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h2 id="honest-limits">Honest limits</h2>
-<p>Merit Order is 0.0.1. About 3,300 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real
