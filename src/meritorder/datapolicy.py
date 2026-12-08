@@ -11,7 +11,9 @@ retention is required:
     X-MeritOrder-Zero-Retention: required
 
 Routes to other providers, or (when required) to providers not stated as zero-retention, are left out, as a team's
-allowed_backends would be. If nothing is left, the request is refused with 403 ``data_policy``, naming the rule.
+allowed_backends would be. If every route was refused by the policy, the request is refused with 403 ``data_policy``,
+naming the rule. If a route the policy allows is only down or busy, that's an outage: auto re-routes a session to another
+model the policy allows, and otherwise the answer is a 503 (with Retry-After) that names the routes the policy left out.
 GET /v1/routes lists each named route's candidates with these facts, so a caller can check its policy before sending.
 """
 
@@ -86,3 +88,9 @@ def refusal(policy: Policy, why: dict[str, str]) -> str:
     """The 403's message: the rule, and what each route was refused for."""
     detail = "; ".join(f"{b}: {w}" for b, w in list(why.items())[:8])
     return f"data_policy: no route for this request meets the caller's data policy ({detail})"
+
+
+def left_out(why: dict[str, str]) -> str:
+    """For a 503: the routes the policy refused, when the ones it allows can't take the request right now."""
+    detail = "; ".join(f"{b}: {w}" for b, w in list(why.items())[:8])
+    return f"The caller's data policy leaves out the other routes ({detail})."

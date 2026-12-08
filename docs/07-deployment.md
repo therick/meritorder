@@ -562,7 +562,7 @@ backends:
 
 models:
   claude-opus:
-    aliases: ["claude-opus-*"]
+    aliases: ["claude-opus-[0-9]*"]   # other versions; never a bare *, which takes a sibling model too
     quality: {coding: 5, general: 5}   # used with quality.source: config, or until a source is fetched
     routes:
       - {backend: anthropic, model: claude-opus-5-5}             # price from the live list

@@ -61,6 +61,9 @@ class BackendError(Exception):
         self.retryable = retryable
         self.retry_after = retry_after  # seconds, from the provider's Retry-After header
         self.unreachable = unreachable  # no connection could be made (nothing was sent)
+        # What a stream read whole had sent before it failed (a UsageTracker): the provider bills it though no reply was
+        # made of it, so the attempt gets a ledger row (http._collect sets it, the proxy's failure branch records it).
+        self.partial = None
 
 
 def describe(status: int) -> str:

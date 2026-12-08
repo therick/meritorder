@@ -243,8 +243,11 @@ X-MeritOrder-Zero-Retention: required
 ```
 
 Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
-of the choice, as a team's `allowed_backends` would be. If nothing is left, the request is refused with `403` and a
-message starting `data_policy:` that names each route's reason. Embeddings follow the same rules, and so does every
+of the choice, as a team's `allowed_backends` would be. If the policy refused every route, the request is refused with
+`403` and a message starting `data_policy:` that names each route's reason. If a route the policy allows is only down,
+busy or being skipped after a failure, that's an outage and not a refusal: `auto` moves a session to another model the
+policy allows, and otherwise the answer is a `503` with `Retry-After` that says what's wrong with that route and which
+routes the policy left out. Embeddings follow the same rules, and so does every
 request of a batch, embeddings included (the headers go on the call that creates the batch).
 
 The gateway's own calls about a request follow its policy too, and the team's `allowed_backends`, since they carry

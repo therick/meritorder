@@ -280,29 +280,35 @@ class HTTPBackend(Backend):
                                 body=parsed if isinstance(parsed, dict) else None)
 
     async def _collect(self, resp: UpstreamResponse) -> UpstreamResponse:
-        """Read a whole stream and return it as the single response a non-streaming request gets."""
+        """Read a whole stream and return it as the single response a non-streaming request gets. A stream that fails
+        after the provider wrote something (or reported usage) raises with what was seen on the error (``partial``)."""
         from ..failover import error_in  # noqa: PLC0415 (failover imports the backend package)
 
         assert resp.events is not None
         events: list[dict] = []
         tracker = UsageTracker(self.format)  # for whether the reply was ended, or the stream cut off
         try:
-            async for ev in resp.events:
-                tracker.feed(ev)
-                d = ev.json()
-                if d is None:
-                    continue
-                found = error_in(d, self.format)
-                if found:
-                    status, message = found
-                    raise BackendError(status, f"{self.name}: {message}", retryable=status >= 500 or status in (408, 429))
-                events.append(d)
-        except httpx.HTTPError as e:
-            raise BackendError(502, f"{self.name}: the stream broke off: {type(e).__name__}: {e}", retryable=True)
-        finally:
-            await resp.aclose()
-        if not tracker.ended:  # half a reply isn't the reply: another source can take the request
-            raise BackendError(502, f"{self.name}: the stream ended before the reply was finished", retryable=True)
+            try:
+                async for ev in resp.events:
+                    tracker.feed(ev)
+                    d = ev.json()
+                    if d is None:
+                        continue
+                    found = error_in(d, self.format)
+                    if found:
+                        status, message = found
+                        raise BackendError(status, f"{self.name}: {message}", retryable=status >= 500 or status in (408, 429))
+                    events.append(d)
+            except httpx.HTTPError as e:
+                raise BackendError(502, f"{self.name}: the stream broke off: {type(e).__name__}: {e}", retryable=True)
+            finally:
+                await resp.aclose()
+            if not tracker.ended:  # half a reply isn't the reply: another source can take the request
+                raise BackendError(502, f"{self.name}: the stream ended before the reply was finished", retryable=True)
+        except BackendError as e:
+            if tracker.streamed or tracker.usage.total_tokens:
+                e.partial = tracker  # the provider bills what it read and wrote: the caller records it
+            raise
         body = anthropic_message(events) if self.format == "anthropic" else openai_completion(events)
         return UpstreamResponse(resp.status, resp.headers, body=body)
 

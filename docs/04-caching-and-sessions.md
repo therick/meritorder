@@ -96,6 +96,7 @@ Metadata only. No conversation content.
 | `thread` | Which conversation in the session this is (below); empty for the main one |
 | `model`, `backend` | Stickiness |
 | `floor`, `floor_reason` | The level a mid-task turn keeps, and an outgrown session is re-routed at; why the task got it (shown on every request of the task) |
+| `floor_explicit` | Whether the level was set (a tier, `X-Route-Floor`, a budget's cap) and not classified: then it stays a minimum when the task moves to another model mid-way |
 | `effort` | The reasoning effort chosen for the session, kept so the cache stays valid |
 | `msg_count`, `prefix_hash`, `prefix_tokens` | Detect compaction / divergence (hash mismatch ⇒ cache is dead ⇒ free re-route); estimate new tokens per turn |
 | `warm_until{backend}` | Which backends still hold a warm cache: after each turn, now + the lifetime the request's last cache marker asked for (a client's own or the gateway's), or the backend's `cache_ttl_seconds` where nothing was marked |

@@ -285,9 +285,31 @@ def score_changes(old: dict, new: dict) -> list[str]:
     return out
 
 
+def hold_lost(cfg: Config, old: dict, q: dict) -> list[str]:
+    """Keep the last scores of models a refresh would drop. A feed that arrives without a table or a column (a renamed
+    file) parses as fewer models, not as an error, and a model without a score is one auto stops picking: so a model
+    still configured that had a score and now has none keeps its last one (and how it was worked out), as when the
+    source can't be reached. Changes ``q`` in place; returns what was kept ("model task"), also in ``status["held"]``."""
+    chat = {m.name for m in cfg.models if m.kind == "chat"}
+    held = []
+    for model, per in (old.get("scores") or {}).items():
+        for task, score in per.items():
+            if model in chat and task not in (q.get("scores") or {}).get(model, {}):
+                q.setdefault("scores", {}).setdefault(model, {})[task] = score
+                was = ((old.get("measures") or {}).get(model) or {}).get(task)
+                if was is not None:
+                    q.setdefault("measures", {}).setdefault(model, {})[task] = was
+                held.append(f"{model} {task}")
+    if held:
+        q["missing"] = [n for n in q.get("missing") or [] if n not in q["scores"]]
+        q["status"] = {**q["status"], "held": sorted(held)}
+    return sorted(held)
+
+
 async def refresh_quality_once(cfg: Config, store, state, fetch=refresh_quality) -> dict:
     """Work the scores out again, store them with the live catalog (gateways reload), and say what moved. A source
-    that can't be reached keeps the last scores and raises an alert."""
+    that can't be reached keeps the last scores and raises an alert; so does one that no longer covers a model it scored
+    (``hold_lost``)."""
     import asyncio
     import os
 
@@ -305,6 +327,14 @@ async def refresh_quality_once(cfg: Config, store, state, fetch=refresh_quality)
             await alerts.notify(f"Couldn't refresh quality scores from {q['source']} ({q['status'].get('error')}); routing keeps the last ones.",
                                 state=state, title="Quality scores not refreshed", level="warning", page="models")
     same_basis = all(old.get(k) == q.get(k) for k in ("source", "scale", "anchor", "reference"))
+    held = hold_lost(cfg, old, q) if q["status"]["ok"] and same_basis else []
+    if held:
+        shown = ", ".join(held[:10]) + (f" and {len(held) - 10} more" if len(held) > 10 else "")
+        if await alerts._once(state, f"alert:quality-held:{q['source']}", 6 * 3600):
+            await alerts.notify(f"The quality data from {q['source']} no longer covers {shown}; routing keeps their last scores. Check the "
+                                "source (a table or a column may have gone or been renamed) and each model's benchmark_name; a "
+                                "quality_override sets a score by hand.", state=state, title="Quality scores held", level="warning",
+                                page="models")
     moved = score_changes(old.get("scores") or {}, q.get("scores") or {}) if old and same_basis else []
     if not old or moved or not same_basis or old.get("measures") != q.get("measures") or old.get("missing") != q.get("missing"):
         doc["quality"] = q

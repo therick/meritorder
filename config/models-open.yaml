@@ -51,19 +51,19 @@ models:
   # at DeepSeek's own price, while September's is listed at a cheaper host's. `auto` takes whichever wins; 1017 comes
   # first so that requests naming it aren't caught by the older one's pattern.
   deepseek-v4.1-flash-1017:
-    aliases: ["deepseek/deepseek-v4.1-flash-1017*", "deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+    aliases: ["deepseek/deepseek-v4.1-flash-1017", "deepseek-ai/DeepSeek-V4.1-Flash-1017"]
     hf_id: deepseek-ai/DeepSeek-V4.1-Flash-1017
     quality: {coding: 3, general: 3}
     routes:
       - {backend: openrouter, model: deepseek/deepseek-v4.1-flash-1017}
   deepseek-v4.1-flash:
-    aliases: ["deepseek/deepseek-v4.1-flash*", "deepseek-flash", "deepseek"]
+    aliases: ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-[0-9]*", "deepseek-flash", "deepseek"]
     hf_id: deepseek-ai/DeepSeek-V4.1-Flash
     quality: {coding: 3, general: 3}
     routes:
       - {backend: openrouter, model: deepseek/deepseek-v4.1-flash}
   deepseek-v4-pro:
-    aliases: ["deepseek/deepseek-v4-pro*", "deepseek-pro"]
+    aliases: ["deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro-[0-9]*", "deepseek-pro"]
     hf_id: deepseek-ai/DeepSeek-V4-Pro
     quality: {coding: 4, general: 4}
     routes:
@@ -110,7 +110,7 @@ models:
     routes:
       - {backend: openrouter, model: meta/muse-spark-open}
   llama-4-maverick:
-    aliases: ["meta-llama/llama-4-maverick*"]
+    aliases: ["meta-llama/llama-4-maverick", "meta-llama/llama-4-maverick-[0-9]*"]
     hf_id: meta-llama/Llama-4-Maverick-17B-128E-Instruct
     quality: {coding: 3, general: 3}
     routes:
@@ -132,7 +132,7 @@ models:
 
   # ---------------------------------------------------------------- Moonshot (Kimi)
   kimi-k3.1:
-    aliases: ["moonshotai/kimi-k3.1*", "kimi-k3.1-pro", "kimi"]
+    aliases: ["moonshotai/kimi-k3.1", "moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro", "kimi"]
     hf_id: moonshotai/Kimi-K3.1-Pro
     quality: {coding: 5, general: 4}
     routes:
@@ -146,7 +146,7 @@ models:
 
   # ---------------------------------------------------------------- Qwen
   qwen3-coder:
-    aliases: ["qwen/qwen3-coder", "Qwen/Qwen3-Coder-480B*"]
+    aliases: ["qwen/qwen3-coder", "Qwen/Qwen3-Coder-480B", "Qwen/Qwen3-Coder-480B-A[0-9]*"]
     hf_id: Qwen/Qwen3-Coder-480B-A35B-Instruct
     quality: {coding: 4, general: 2}
     routes:
@@ -163,7 +163,7 @@ models:
       - {backend: gpu-qwen-coder-k8s, model: Qwen/Qwen3-Coder-Next, price: {input: 0.12, output: 0.80, cache_read: 0.07}}
       - {backend: openrouter, model: qwen/qwen3-coder-next}
   qwen3-coder-30b:
-    aliases: ["qwen/qwen3-coder-30b*", "Qwen/Qwen3-Coder-30B*"]
+    aliases: ["qwen/qwen3-coder-30b", "qwen/qwen3-coder-30b-a[0-9]*", "Qwen/Qwen3-Coder-30B", "Qwen/Qwen3-Coder-30B-A[0-9]*"]
     hf_id: Qwen/Qwen3-Coder-30B-A3B-Instruct
     quality: {coding: 3, general: 2}
     routes:
@@ -179,14 +179,14 @@ models:
   # Mistral's own API (MISTRAL_API_KEY, hosted in the EU) and OpenRouter, at the same prices. Devstral isn't on
   # Mistral's API. Mistral Medium 3.5, its closed model, is left out: it scores below Large 4 and costs twice as much.
   mistral-large-4:
-    aliases: ["mistralai/mistral-large-4*", "mistral-large"]
+    aliases: ["mistralai/mistral-large-4", "mistralai/mistral-large-4-[0-9]*", "mistral-large"]
     hf_id: mistralai/Mistral-Large-4-1T-A52B
     quality: {coding: 4, general: 4}
     routes:
       - {backend: mistral, model: mistral-large-4-0}
       - {backend: openrouter, model: mistralai/mistral-large-4-0}
   devstral-2:
-    aliases: ["mistralai/devstral*", "devstral"]
+    aliases: ["mistralai/devstral", "mistralai/devstral-[0-9]*", "devstral"]
     hf_id: mistralai/Devstral-2-123B-Instruct-2512
     quality: {coding: 4, general: 2}
     routes:
@@ -199,7 +199,7 @@ models:
       - {backend: mistral, model: mistral-small-2603}
       - {backend: openrouter, model: mistralai/mistral-small-2603}
   ministral-14b:
-    aliases: ["mistralai/ministral-14b*"]
+    aliases: ["mistralai/ministral-14b", "mistralai/ministral-14b-[0-9]*"]
     hf_id: mistralai/Ministral-3-14B-Instruct-2512
     quality: {coding: 2, general: 2}
     routes:
@@ -208,7 +208,7 @@ models:
 
   # ---------------------------------------------------------------- Google (Gemma)
   gemma-4-31b:
-    aliases: ["google/gemma-4-31b*"]
+    aliases: ["google/gemma-4-31b", "google/gemma-4-31b-it", "google/gemma-4-31b-it:*"]
     hf_id: google/gemma-4-31B-it
     quality: {coding: 2, general: 3}
     routes:
@@ -217,7 +217,7 @@ models:
 
   # ---------------------------------------------------------------- NVIDIA (Nemotron)
   nemotron-3-ultra:
-    aliases: ["nvidia/nemotron-3-ultra*"]
+    aliases: ["nvidia/nemotron-3-ultra", "nvidia/nemotron-3-ultra-[0-9]*"]
     benchmark_name: Nemotron 3 Ultra
     hf_id: nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16
     quality: {coding: 4, general: 4}
@@ -225,7 +225,7 @@ models:
       - {backend: openrouter, model: nvidia/nemotron-3-ultra-550b-a55b}
       - {backend: openrouter-free, model: "nvidia/nemotron-3-ultra-550b-a55b:free", price: {input: 0, output: 0}}
   nemotron-3.5-super:
-    aliases: ["nvidia/nemotron-3.5-super*"]
+    aliases: ["nvidia/nemotron-3.5-super", "nvidia/nemotron-3.5-super-vl", "nvidia/nemotron-3.5-super-vl:*"]
     hf_id: nvidia/NVIDIA-Nemotron-3.5-Super-VL
     quality: {coding: 3, general: 3}
     routes:

@@ -1293,12 +1293,17 @@ class Gateway:
                                             f"({describe(out.status) if out.status else 'repeated errors'}): {out.message}",
                                        "overloaded_error", {"retry-after": str(wait)})
                 state = (getattr(live, "deploy", None) or {}).get("state") or "api_only"
-                serves = any(r.backend == pinned for r in (self.cfg.model(str(body.get("model") or "")) or ModelConfig(name="")).routes)
+                named = self.cfg.model(str(body.get("model") or ""))  # None for auto or a tier
+                serves = named is not None and any(r.backend == pinned for r in named.routes)
                 if live is not None and live.cfg.serve is not None and serves and state not in ("warm", "draining"):
                     # A GPU deployment that's starting or stopped: wait, rather than a request that's wrong. Gateways see
                     # the controller's states within 5 seconds.
                     what = "it's starting" if state == "provisioning" else "it isn't running; it starts when demand pays for it"
                     raise GatewayError(503, f"backend '{pinned}' isn't serving now: {what}", "overloaded_error", {"retry-after": "5"})
+                if named is None:
+                    raise GatewayError(400, f"backend '{pinned}' (X-MeritOrder-Backend) serves none of the models this request can "
+                                            f"go to ({decision.requested or self.cfg.routing.auto_model}); name a model it serves, "
+                                            "or leave the header out", "invalid_request_error")
                 raise GatewayError(400, f"backend '{pinned}' does not serve this model", "invalid_request_error")
         max_usd = self.cfg.safeguards.max_request_usd
         n_choices = choices(body)  # refuses an n that isn't a whole number from 1 to MAX_CHOICES
@@ -1394,6 +1399,9 @@ class Gateway:
         # AFFORD_TRIES times, since other requests in flight reserve credit too and what's affordable can shrink meanwhile.
         afford: dict[int, int] = {}
         afford_tries: dict[int, int] = {}
+        # The last failed attempt, when its provider had written part of a reply the gateway was assembling (it bills
+        # that): recorded as an attempt's row once another attempt follows, or on the request's own row if none does.
+        cut: tuple[Ctx, Usage, bool, BackendError] | None = None
         while queue:
             cand = queue.pop(0)
             if cand.backend.name in failed or (cand.backend.name, cand.route.model) in failed_routes:
@@ -1441,6 +1449,9 @@ class Gateway:
                 release()
                 last_error = e
                 log.warning("backend %s (%s) failed (%s): %s", cand.backend.name, cand.route.model, e.status, e.message)
+                if cut is not None:
+                    self.failed_attempt(*cut)
+                cut = (ctx, *self.broken_off_usage(ctx, e.partial, e.status), e) if e.partial is not None else None
                 if e.unreachable and cand.replica is not None:
                     # This gateway can't reach the replica directly (a private address, a firewall): skip it for a
                     # while and send this request to the deployment's endpoint, which picks a replica itself.
@@ -1500,6 +1511,9 @@ class Gateway:
                 release()
             else:
                 resp._close = _then(resp._close, release)  # streams count until they finish
+            if cut is not None:
+                self.failed_attempt(*cut)
+                cut = None
             ctx.provider_chained = resp.provider_chained
             # A stream committed to before any content (routing.stream_commit_seconds) hasn't worked yet: its success is
             # counted when content starts, and a failure before or after that is counted against the backend (stream()).
@@ -1529,7 +1543,14 @@ class Gateway:
             return await self.json_response(resp, ctx)
 
         assert last_error is not None
-        self.spawn(self.persist(ctx, Usage(), Costs(0, 0, 0, 0, 0, 0, 0), last_error.status, last_error.message, None))
+        if cut is not None and cut[0] is ctx and cut[1].total_tokens:
+            # The last attempt was cut off after its provider had written something: the request's row carries that cost.
+            self.spawn(self.persist(ctx, cut[1], self.costs(ctx, cut[1], last_error.status), last_error.status, last_error.message,
+                                    None, estimated=cut[2]))
+        else:
+            if cut is not None:
+                self.failed_attempt(*cut)
+            self.spawn(self.persist(ctx, Usage(), Costs(0, 0, 0, 0, 0, 0, 0), last_error.status, last_error.message, None))
         message = last_error.message
         if too_long(last_error) and not re.search(r"prompt is too long", message, re.IGNORECASE):
             # Say it the way Anthropic's API does, whichever provider refused: Claude Code compacts the conversation
@@ -1539,6 +1560,15 @@ class Gateway:
         if last_error.retry_after:  # pass the provider's advice on to the client (Claude Code and the SDKs honor it)
             resp.headers["retry-after"] = str(max(1, round(last_error.retry_after)))
         return resp
+
+    def failed_attempt(self, ctx: Ctx, usage: Usage, estimated: bool, e: BackendError) -> None:
+        """A ledger row for an attempt that failed after its provider had written part of a reply (a non-streamed reply
+        assembled from a stream that broke off): the provider bills the prompt and what it wrote, and the request went
+        on to another route. Costed like a stream that broke off (broken_off_usage), with no baseline of its own, as a
+        refused attempt's row is."""
+        if usage.total_tokens:
+            self.spawn(self.persist(ctx, usage, self.costs(ctx, usage, e.status).extra_attempt(), e.status, e.message, None,
+                                    estimated=estimated, attempt=True))
 
     def follow_up(self, session: Session, body: dict, headers: dict, compacted: bool, boundary: bool = False,
                   prompt_tokens: int = 0, spent: dict | None = None) -> None:
@@ -2304,9 +2334,11 @@ class Gateway:
                                                                   "result": "hit" if hit else "miss"})
 
     async def persist(self, ctx: Ctx, usage: Usage, costs: Costs, status: int, error: str | None, ttft: int | None,
-                      estimated: bool = False) -> None:
+                      estimated: bool = False, attempt: bool = False) -> None:
         """``estimated``: the usage is the gateway's estimate, not the provider's count (broken_off_usage); the row is
-        tagged ``usage: estimated``."""
+        tagged ``usage: estimated``. ``attempt``: an attempt the client never got an answer from (a refusal, a reply cut
+        off and sent elsewhere): its cost only, no escalation charge and no row for the learned router."""
+        attempt = attempt or error == REFUSED
         cand = ctx.cand
         if status < 400 and not error and usage.output_tokens:
             self.record_speed(ctx, usage, ttft)
@@ -2367,7 +2399,7 @@ class Gateway:
             "savings_compression_model": costs.savings_compression_model,
             "savings_response_cache": costs.savings_response_cache,
         }
-        if ctx.charge and error != REFUSED:
+        if ctx.charge and not attempt:
             # An escalation's first request: the failed attempt it replaces is charged against routing (decision 62), once,
             # on the answer's row (never a refused attempt's; the attempts share one charge, so it can't be taken twice).
             charged = ctx.charge.pop()
@@ -2380,7 +2412,7 @@ class Gateway:
                                                                         thread), extra=extra)
         # A write that fails is kept and tried again (ledgerqueue.py): the row's cost is in the counters already.
         await self.ledger_queue.write(row)
-        features = self.route_features(ctx, status) if error != REFUSED else None
+        features = self.route_features(ctx, status) if not attempt else None
         replay = None
         if features is not None and ctx.sample is not None:
             # What the row records about its judged label (pending, or why there's none), and the replay to run once it's
@@ -2409,6 +2441,7 @@ class Gateway:
         if ctx.decision.floor:
             s.floor = str(ctx.decision.floor)
             s.floor_reason = ctx.decision.floor.reason
+            s.floor_explicit = ctx.decision.floor.explicit
         if ctx.decision.learned is not None:
             s.learn_row = str(ctx.request_id)  # the task's row: what follows the answer is counted against it
         if ctx.decision.explore is not None:

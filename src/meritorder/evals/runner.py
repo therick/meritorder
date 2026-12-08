@@ -371,6 +371,32 @@ def _clip(text: str) -> str:
     return text if len(text) <= ANSWER_LIMIT else text[:ANSWER_LIMIT] + f"\n[{len(text) - ANSWER_LIMIT:,} more characters not kept]"
 
 
+# Answers that aren't the model's: a provider account that can't pay, a rate limit, credentials a provider rejected or
+# doesn't accept for the model, a model or deployment that isn't there (and any 5xx). Their tasks are skipped, not failed.
+NOT_THE_MODEL = (401, 402, 403, 404, 429)
+# The gateway's own 401 for the run's key (auth.py's wording; a backend's 401 starts with the backend's name): nothing
+# more of the run can be answered, so it stops starting tasks.
+_GATEWAY_KEY = re.compile(r"(invalid API key|API key has (been revoked|expired)|missing API key)")
+KEY_REJECTED = "not graded: the gateway rejected the run's key"
+
+
+def _message(r: httpx.Response) -> str:
+    """An error response's message, in either API's shape (or its text)."""
+    try:
+        d = r.json()
+    except ValueError:
+        return r.text
+    err = d.get("error") if isinstance(d, dict) else None
+    if isinstance(err, dict):
+        return str(err.get("message") or "")
+    return str((d.get("detail") if isinstance(d, dict) else None) or err or r.text)
+
+
+def key_rejected(results: list[TaskResult]) -> bool:
+    """Whether the run stopped because the gateway rejected its key (expired, or revoked)."""
+    return any((r.error or "").startswith(KEY_REJECTED) for r in results)
+
+
 class _Turn:
     """One request to the gateway, accumulating cost and output onto the result. Requests set no max_tokens (unless
     a task does), so the gateway allows as much as the model can write."""
@@ -432,11 +458,14 @@ class _Turn:
         self.result.backend = r.headers.get("x-meritorder-backend") or self.result.backend
         if r.status_code != 200:
             self.result.error = f"HTTP {r.status_code}: {r.text[:200]}"
-            if r.status_code in (402, 429) or r.status_code >= 500:
-                # A rate limit, an outage, or a provider account that can't pay says nothing about the model's quality.
+            if r.status_code in NOT_THE_MODEL or r.status_code >= 500:
+                # A rate limit, an outage, a provider account that can't pay, a rejected key or a deployment that isn't
+                # there says nothing about the model's quality.
                 self.result.skipped = True
                 if r.status_code == 402:
                     self.result.error = f"not graded: the provider's account can't pay for it (HTTP 402; add credit and run again): {r.text[:200]}"
+                elif r.status_code == 401 and _GATEWAY_KEY.match(_message(r)):
+                    self.result.error = f"{KEY_REJECTED} (HTTP 401: {_message(r)[:150]})"
             return None
         data = r.json()
         usage = data.get("usage") or {}
@@ -759,7 +788,9 @@ async def run_suite(gateway: str, key: str, models: list[str], suite: dict, conc
                     progress=None, client: httpx.AsyncClient | None = None, ctx: RunContext | None = None,
                     should_stop=None) -> list[TaskResult]:
     """Every task on every model, ``repeat`` times. ``progress`` (sync or async) gets each result as it lands;
-    when ``should_stop`` (async) says so, tasks not yet started are dropped and the results so far returned."""
+    when ``should_stop`` (async) says so, tasks not yet started are dropped and the results so far returned. The same
+    once the gateway rejects the run's key (it expired, or was revoked): no later task could be answered."""
+    rejected = False
     tag = f"{suite['name']}-{time.strftime('%Y%m%d%H%M')}"
     sem = asyncio.Semaphore(concurrency)
     own = client is None
@@ -769,9 +800,11 @@ async def run_suite(gateway: str, key: str, models: list[str], suite: dict, conc
 
     async def one(model, t):
         async with sem:
-            if should_stop is not None and await should_stop():
+            nonlocal rejected
+            if rejected or (should_stop is not None and await should_stop()):
                 return None
             res = await run_task(http, gateway.rstrip("/"), key, model, t, tag, ctx)
+            rejected = rejected or key_rejected([res])
             if progress:
                 done = progress(res)
                 if asyncio.iscoroutine(done):

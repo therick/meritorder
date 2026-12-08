@@ -2932,3 +2932,25 @@ learns about a kind of work is what the others want).
 **Revisit if:** real traffic shows the shares cutting much of an honest training window (a few heavy users are normal),
 or a caller within them still moving levels: then the labels' weights per caller, or training per team where a team
 has the volume, are the next steps. Small organizations get little from this limit; shadow mode is their check.
+
+## 102. A quality refresh never takes a score away
+
+**Why:** a model without a score is one `auto` stops picking. Epoch's data comes as a zip of CSV files, and a file or a
+column that's renamed parses as fewer models, not as an error: the refresh was "ok", every model scored from the index
+alone went to "missing", and the only sign was an info alert that scores had changed. An HTTP error on the same day
+would have kept yesterday's scores with a warning. Prices already have a hold for a value that looks wrong; scores
+didn't.
+
+**How:** when a refresh succeeds but would leave a model that's still configured without a score it had (for a task
+type), that model keeps its last score and how it was worked out, and the others take the new ones. The stored status
+lists what was kept (`held`), and a warning alert, "Quality scores held", names them, at most every six hours. A model
+taken out of the configuration is dropped as before, and a change of source, scale, anchor or reference starts afresh.
+
+**Not chosen:** refusing the whole refresh when any model is lost (one model leaving the feed would freeze every other
+score); a time limit on the hold (the price hold has one because a price that stays changed is probably real; a model
+that has no score isn't a new fact about the model, and auto dropping it silently after a week is the failure this
+fixes: the warning stays until someone sets a `quality_override`, fixes `benchmark_name`, or removes the model);
+detecting a broken feed by its size (a threshold to tune, and a single renamed column loses only some models).
+
+**Revisit if:** sources retire models often enough that held scores pile up: then show the hold's age on the Models
+page and let it be cleared there.

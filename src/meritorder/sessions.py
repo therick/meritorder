@@ -127,6 +127,9 @@ class Session:
     backend: str | None = None
     floor: str | None = None
     floor_reason: str | None = None  # why the task got its floor: shown for every request of the task, mid-task ones too
+    # The level was set, not classified (X-Route-Floor, a tier, a budget's cap): a minimum for the whole task, also
+    # when the task moves to another model mid-way (it outgrew the window, or an image arrived).
+    floor_explicit: bool = False
     turns: int = 0
     last_seen: float = 0.0
     msg_count: int = 0
