@@ -36,6 +36,7 @@ from .compressor import ModelCompressor
 from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, TeamConfig, batch_api, effort_format, needs_price,
                      other_version, unpriced_message, uses_reported_cost)
 from .config import _allowed as allowed_by
+from .formats.shapes import bad_shape
 from .response_cache import cache_key, cacheable, replay_stream, wanted
 from .formats.responses import ChatToResponsesStream, ResponsesError, chat_to_responses, json_kind, request_echo, responses_to_chat
 from .formats.responses_tools import HOSTED_CALLS_CAP, TOOLS_KEY, charged_hosted, dropped_tools, fit_upstream, without_internal
@@ -54,6 +55,8 @@ from .formats.translate import (
     TranslationError,
     UsageTracker,
     anthropic_to_openai_request,
+    check_choices,
+    check_file_ids,
     anthropic_to_openai_response,
     openai_to_anthropic_request,
     openai_to_anthropic_response,
@@ -954,12 +957,18 @@ class Gateway:
                 return self.reject(client_fmt, e.status, e.message, e.kind)
             except ResponsesError as e:
                 return self.reject(client_fmt, 400, str(e), "invalid_request_error")
+            except (AttributeError, TypeError, KeyError, ValueError) as e:
+                log.warning("a Responses request couldn't be read", exc_info=True)
+                return self.reject(client_fmt, 400, "the request couldn't be read: a field isn't the shape the Responses API gives it "
+                                                    f"({type(e).__name__}: {e})", "invalid_request_error")
             if turn is not None and turn.session_id and not any(headers.get(h) for h in SESSION_HEADERS):
                 # The chain's or conversation's: it stays on its route. A copy: the caller's headers may serve other turns
                 # (a WebSocket connection's), which have their own sessions.
                 headers = {**headers, "x-meritorder-session": turn.session_id}
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return self.reject(client_fmt, 400, "request body must be a JSON object with a 'messages' list", "invalid_request_error")
+        if wire != "responses" and (bad := bad_shape(body, client_fmt)) is not None:
+            return self.reject(client_fmt, 400, bad, "invalid_request_error")
         # A chat request asking for an image (an image model, or modalities with "image") is made by the images path and
         # answered in the client's format (chat_images.py, decision 89).
         from . import chat_images
@@ -1423,7 +1432,7 @@ class Gateway:
             rc_key = cache_key(client_fmt, body, principal.team, principal.user_id, team.response_cache, headers)
             hit = await self.state.get_json(rc_key)
             if hit:
-                return self.cached_response(hit, principal, decision, client_fmt, session, stream, tags, t0)
+                return self.cached_response(hit, principal, decision, client_fmt, session, stream, tags, t0, include_usage)
 
         # Judged labels (opt-in per team): sampled now, while the prompt is in memory; replayed after the answer, in the
         # background. The body isn't changed by what follows (translations and cache markers make copies).
@@ -1969,8 +1978,17 @@ class Gateway:
                 # Claude through OpenRouter reads the client's own cache markers where they were put (decision 04's rule:
                 # the client's caching is left to the client); elsewhere they'd be unknown fields.
                 up = anthropic_to_openai_request(body, backend.cfg.max_tokens_field, needs_cache_marker(backend.cfg, model))
+            check_file_ids(up, backend.format, backend.cfg.api)
+            if client_fmt == "openai":
+                check_choices(body, backend.cfg.api)
         except TranslationError as e:
             raise GatewayError(400, f"{backend.name}/{model}: {e}") from e
+        except (AttributeError, TypeError, KeyError, ValueError) as e:
+            # A field of a shape the door's check (formats/shapes.py) doesn't know and a converter couldn't read: the
+            # client's mistake, said as one, with the log line that finds it.
+            log.warning("a request couldn't be translated for %s/%s", backend.name, model, exc_info=True)
+            raise GatewayError(400, f"the request couldn't be read: a field isn't the shape its API gives it ({type(e).__name__}: {e})",
+                               "invalid_request_error") from e
         up["model"] = model
         dropped = fit_upstream(up, body, backend.format, backend.cfg.api, backend.cfg.base_url,  # a Responses turn's tools
                                cand.route.cost_price().hosted_tool_per_1k)
@@ -2128,7 +2146,7 @@ class Gateway:
         return JSONResponse(out, headers=self.response_headers(ctx, costs))
 
     def cached_response(self, hit: dict, principal: Principal, decision: Decision, client_fmt: str, session: Session,
-                        stream: bool, tags: dict, t0: float) -> Response:
+                        stream: bool, tags: dict, t0: float, include_usage: bool = False) -> Response:
         """Serve an exact-match cache hit: no backend call, cost 0, savings = what it cost the first time. Eval traffic and
         judged labels' replays get no savings from it, as from routing and caching (``costs``)."""
         rid = uuid.uuid4()
@@ -2151,7 +2169,7 @@ class Gateway:
             return JSONResponse(hit["response"], headers=headers)
 
         async def gen():
-            for ev in replay_stream(client_fmt, hit["response"]):
+            for ev in replay_stream(client_fmt, hit["response"], include_usage):
                 yield ev.encode()
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)

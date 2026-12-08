@@ -25,8 +25,9 @@ from typing import Any
 from ..pricing import Usage
 from .responses_tools import (ITEM_PREFIX, TOOLS_KEY, InputStream, ToolSet, chat_name, dumps, entry_for, history_call, input_file_part,
                               output_item, tool_output)
+from .shapes import json_kind
 from .sse import SSEEvent, event
-from .translate import EFFORTS, usage_from_openai
+from .translate import EFFORTS, latest_openai_usage, usage_from_openai
 
 CALL_ITEMS = ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call")
 OUTPUT_ITEMS = ("function_call_output", "custom_tool_call_output", "local_shell_call_output", "tool_search_output")
@@ -75,12 +76,6 @@ def _compaction_message(item: dict) -> dict:
     return {"role": "user", "content": SUMMARY_HEADER + summary}
 
 
-def json_kind(value: Any) -> str:
-    """A JSON value's kind, for saying what was sent where an object was expected."""
-    return {type(None): "null", bool: "a boolean", int: "a number", float: "a number", str: "a string", list: "an array",
-            dict: "an object"}.get(type(value), type(value).__name__)
-
-
 def _content_to_chat(content: Any, where: str = "content") -> Any:
     if isinstance(content, str):
         return content
@@ -111,6 +106,16 @@ def responses_to_chat(body: dict) -> dict:
         raise ResponsesError("previous_response_id and conversation can't be used here: send the full conversation in "
                              "`input` (store: false).")
     messages: list[dict] = []
+    for name, kind, what in (("instructions", str, "a string"), ("text", dict, "an object"), ("tools", list, "an array"),
+                             ("metadata", dict, "an object")):
+        if body.get(name) is not None and not isinstance(body[name], kind):
+            raise ResponsesError(f"'{name}' must be {what}, not {json_kind(body[name])}")
+    text_format = (body.get("text") or {}).get("format")
+    if text_format is not None and not isinstance(text_format, dict):
+        raise ResponsesError(f"'text.format' must be an object, not {json_kind(text_format)}")
+    limit = body.get("max_output_tokens")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit != int(limit)):
+        raise ResponsesError(f"'max_output_tokens' must be a whole number, not {json_kind(limit)}")
     if body.get("instructions"):
         messages.append({"role": "system", "content": body["instructions"]})
     items = body.get("input")
@@ -163,6 +168,8 @@ def responses_to_chat(body: dict) -> dict:
             role = "system" if role == "developer" else role
             messages.append({"role": role, "content": _content_to_chat(item.get("content"), f"input[{n}].content")})
         elif t in CALL_ITEMS:
+            if t == "local_shell_call" and item.get("action") is not None and not isinstance(item["action"], dict):
+                raise ResponsesError(f"input[{n}].action must be an object, not {json_kind(item['action'])}")
             flush_images()  # a new turn's calls: the images of the last turn's results go before them
             pending_calls.append(history_call(item))
         elif t in OUTPUT_ITEMS:
@@ -210,10 +217,12 @@ def responses_to_chat(body: dict) -> dict:
     registry = toolset.registry()
     if registry is not None:
         out[TOOLS_KEY] = registry
-    fmt = (body.get("text") or {}).get("format") or {}
+    fmt = text_format or {}
     if fmt.get("type") == "json_schema":
         out["response_format"] = {"type": "json_schema", "json_schema": {"name": fmt.get("name", "output"), "schema": fmt.get("schema"),
                                                                           "strict": fmt.get("strict", False)}}
+    elif fmt.get("type") == "json_object":
+        out["response_format"] = {"type": "json_object"}
     if body.get("stream"):
         out["stream"] = True
         out["stream_options"] = {"include_usage": True}
@@ -364,11 +373,15 @@ class ChatToResponsesStream:
         return out + [self._ev("response.output_item.done", output_index=idx, item=m)]
 
     def fail_events(self, message: str, code: str = "server_error") -> list[SSEEvent]:
-        """The stream broke off after it started: the response as far as it got, failed (``response.failed``)."""
+        """The stream broke off after it started: an ``error`` event, then the response as far as it got, failed
+        (``response.failed``). The same two events whether the provider sent an error or the stream just stopped."""
         if self.done:
             return []
         self.done = True
         out = [] if self.started else self._start()
+        if self.error is None:
+            self.error = message
+            out.append(self._ev("error", code=code, message=message, param=None))
         obj = _response_obj(self.rid, self.model, self.created, "failed", self.output, responses_usage(self.usage), self.extra)
         obj["error"] = {"code": code, "message": message}
         self.final = obj
@@ -387,9 +400,9 @@ class ChatToResponsesStream:
             err = d["error"] if isinstance(d["error"], dict) else {"message": str(d["error"])}
             self.error = str(err.get("message") or "upstream error")
             out.append(self._ev("error", code=err.get("type", "api_error"), message=self.error, param=None))
-            return out + self.fail_events(self.error)
+            return out + self.fail_events(self.error)  # the error event is out: fail_events adds response.failed
         if d.get("usage"):
-            self.usage.merge(usage_from_openai(d["usage"]))
+            self.usage = latest_openai_usage(self.usage, d["usage"])
         for ch in d.get("choices") or []:
             delta = ch.get("delta") or {}
             if delta.get("content"):

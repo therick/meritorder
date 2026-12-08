@@ -1318,6 +1318,29 @@ unless the model has another, priced route. The worker raises a critical alert f
 self-hosted route is charged by its GPU time, so a named request may use one without a price. Mock backends stand in for
 an API and follow the same rule: give their routes a `price:` (the shipped config's mocks have one).
 
+**Output tokens include thinking, wherever the provider counts it.** OpenAI counts a model's reasoning inside
+`completion_tokens`. Some OpenAI-format providers don't: Vertex's OpenAI-compatible endpoint answers a thinking Gemini
+request with `completion_tokens: 6`, `completion_tokens_details.reasoning_tokens: 187`, `prompt_tokens: 49` and
+`total_tokens: 242` (measured 8 December 2026; streamed, the same request gave 6, 361, 49 and 416). The thinking is
+billed as output, and only `total_tokens` shows it. So for every Chat Completions reply the gateway compares
+`total_tokens` with `prompt_tokens + completion_tokens`, and counts what's left over as output
+([decision 102](09-decisions.md)):
+
+| The reply says | Output tokens counted |
+|---|---|
+| total = prompt + completion (OpenAI, Azure, OpenRouter, Mistral, DeepSeek), or no `total_tokens` | `completion_tokens` |
+| total is larger, and `reasoning_tokens` is reported | `completion_tokens` plus the difference, up to `reasoning_tokens` (6 + 187 = 193 above) |
+| total is larger, and no `reasoning_tokens` | `completion_tokens` plus the difference |
+| total is larger by exactly the cached tokens | `completion_tokens`: the provider left the cached part out of `prompt_tokens`, and it isn't output |
+
+The ledger row, the budgets, the `x-meritorder-cost-usd` header and the usage a translated reply carries (a Messages or
+Responses client's `output_tokens`) all use that count. `reasoning_tokens` is still reported as the provider gave it,
+as a part of the output. A Chat Completions client on a Chat Completions backend gets the provider's `usage` object
+untouched, so there the ledger can show more output than the reply's `completion_tokens`.
+
+A stream may report usage more than once (the prompt first, the whole count at the end). Each report that counts the
+prompt replaces the one before, so a prompt reported first without its cached part and then with it is counted once.
+
 **OpenRouter's `usage.cost`** comes back on every response without asking: OpenRouter's usage accounting docs (November
 2026) say `usage: {include: true}` is deprecated and has no effect, so the gateway doesn't send it. Streams ask for
 usage with `stream_options.include_usage`, as for every OpenAI-format backend. A response without `usage.cost` is

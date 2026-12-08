@@ -68,8 +68,10 @@ async def test_a_body_nested_too_deeply_is_a_400(client, depth):
         assert r.status_code in (200, 400), (path, r.status_code)  # some paths never walk it; none may answer 500
         if r.status_code == 400:
             assert r.json()["error"]["type"] == "invalid_request_error"
+    # Arrays where a content part belongs are refused for their shape, before anything walks them (formats/shapes.py);
+    # the guard that answers a RecursionError ("nested too deeply", guards.py) stays behind it.
     r = await client.post("/v1/messages", content=bodies[0][1], headers={**auth(), "content-type": "application/json"})
-    assert r.status_code == 400 and "nested too deeply" in r.json()["error"]["message"]
+    assert r.status_code == 400 and "must be an object" in r.json()["error"]["message"]
     # The gateway is fine afterwards.
     ok = await client.post("/v1/chat/completions", json={"model": "small", "messages": [{"role": "user", "content": "hi"}]}, headers=auth())
     assert ok.status_code == 200

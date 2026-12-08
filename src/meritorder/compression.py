@@ -27,8 +27,9 @@ from .tokens import text_tokens
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _BLANKS = re.compile(r"\n{3,}")
 
-# Tools whose output an agent quotes back exactly (to edit a file it read), so a model never shortens it. Claude Code's
-# Read prints line numbers, which the guard keeps anyway; these cover harnesses whose file reads don't.
+# Tools whose output an agent quotes back exactly (to edit a file it read): neither the rules nor a model change
+# their results, by a character. Claude Code's Read prints line numbers, which the model's guard keeps anyway; the
+# rules would still take a file's trailing spaces and its runs of blank lines, so these are left out of both.
 SKIP_TOOLS = ["read", "read_file", "readfile", "view", "view_file", "open_file", "notebookread", "str_replace_based_edit_tool"]
 
 
@@ -42,7 +43,8 @@ class ModelCompressionConfig(BaseModel):
     min_chars: int = Field(default=4000, ge=0)  # tool results shorter than this (after the rules) aren't sent to the model
     # A new tool result that isn't compressed by then goes uncompressed, and stays that way on every later turn.
     deadline_ms: int = Field(default=1000, gt=0)
-    skip_tools: list[str] = SKIP_TOOLS  # results of these tools are never sent (glob patterns, any case)
+    # Results of these tools are left exactly as they came, by the rules too (glob patterns, any case).
+    skip_tools: list[str] = SKIP_TOOLS
 
     def skips(self, tool: str | None) -> bool:
         name = (tool or "").lower()
@@ -239,9 +241,9 @@ class _Rules:
         self.cfg = cfg
         self.seen: dict[str, str] = {}
 
-    def __call__(self, text: str) -> str:
-        if not self.cfg.enabled:
-            return text
+    def __call__(self, text: str, tool: str | None = None) -> str:
+        if not self.cfg.enabled or self.cfg.model.skips(tool):
+            return text  # a skipped tool's result (a file the agent read) goes as it is: no rule touches it
         out = self.seen.get(text)
         if out is None:
             out = self.seen[text] = compress_text(text, self.cfg)
@@ -257,7 +259,7 @@ def model_candidates(body: dict, fmt: str, cfg: CompressionConfig) -> tuple[list
         return [], rules
 
     def see(text: str, newest: bool, tool: str | None) -> str:
-        out = rules(text)
+        out = rules(text, tool)
         if len(out) >= cfg.model.min_chars and not cfg.model.skips(tool):
             found[out] = found.get(out, True) and newest
         return text
@@ -276,7 +278,7 @@ def compress_tool_results(body: dict, fmt: str, cfg: CompressionConfig, compress
     rules = rules or _Rules(cfg)
 
     def shrink(text: str, newest: bool, tool: str | None) -> str:
-        out = rules(text)
+        out = rules(text, tool)
         if out != text:
             result.add(newest, len(text) - len(out), text_tokens(text) - text_tokens(out))
         if compressed and not cfg.model.skips(tool) and len(out) >= cfg.model.min_chars:

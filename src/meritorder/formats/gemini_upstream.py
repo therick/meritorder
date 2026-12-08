@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .sse import SSEEvent, event
-from .translate import text_of
+from .translate import FILE_ID_URL, TranslationError, text_of
 
 # Google's documented value for a function call the API didn't generate (or whose signature was lost): it skips
 # signature validation. Gemini answers a current-turn function call that has no signature at all with a 400.
@@ -122,6 +122,9 @@ def _media(url: str) -> dict | None:
         return {"inlineData": {"mimeType": mime or "application/octet-stream", "data": data}}
     if not url:
         return None
+    if url.startswith(FILE_ID_URL):
+        raise TranslationError(f"file_id {url[len(FILE_ID_URL):]} names a file uploaded to OpenAI, which Gemini can't open: send "
+                               "the image itself (a data: URL, or a URL Gemini can fetch)")
     # fileData needs a MIME type: from the file name, or a JPEG for an image URL that doesn't say
     return {"fileData": {"mimeType": mimetypes.guess_type(urlparse(url).path)[0] or "image/jpeg", "fileUri": url}}
 
@@ -153,8 +156,15 @@ def _user_parts(content: Any) -> list[dict]:
             data = str(f.get("file_data") or "")
             if data.startswith("data:") and ";base64," in data:
                 parts.append({"inlineData": _media(data)["inlineData"]})
+            elif data.startswith(("https://", "http://")):
+                # A URL (an Anthropic URL document, a Responses file_url): Gemini fetches it. inlineData is for bytes.
+                mime = mimetypes.guess_type(str(f.get("filename") or ""))[0] or mimetypes.guess_type(urlparse(data).path)[0]
+                parts.append({"fileData": {"mimeType": mime or "application/pdf", "fileUri": data}})
             elif data:
                 parts.append({"inlineData": {"mimeType": mimetypes.guess_type(f.get("filename") or "")[0] or "application/pdf", "data": data}})
+            elif f.get("file_id"):
+                raise TranslationError(f"file_id {f['file_id']} names a file uploaded to OpenAI, which Gemini can't open: send "
+                                       "the file itself as file_data (a data: URL, or a URL Gemini can fetch)")
     return parts
 
 
