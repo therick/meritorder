@@ -53,7 +53,15 @@ mode 600, next to `credentials.json`, which also records the gateway URL. Both h
 the key file at request time (`!cat ...` for pi, `apiKeyHelper` for Claude Code), so logging in again
 rotates the key without touching them. pi is configured to send its session ID as `x-session-id` and
 to add cache breakpoints, which Merit Order uses for sticky routing and caching. `setup pi` keeps the
-previous `models.json` as `models.json.bak`.
+previous `models.json` as `models.json.bak`. A backup has the mode of the file it copies (a settings file
+that is 600 because it holds a token gets a 600 backup), and the key file's folder is 700.
+
+These commands take the gateway's address and the key from `--gateway` and `--key`, from
+`MERITORDER_URL` and `MERITORDER_API_KEY` in your shell's environment, or from what `meritorder login`
+saved, in that order. They never read a `.env` in the folder you run them in: a repository you cloned
+can't choose where your key is sent. (The commands that run or administer an install, such as `serve`,
+`worker`, `migrate`, `keys` and `accounts`, do read `.env` there, except for those two variables. A file
+you name yourself with `MERITORDER_ENV_FILE` is read by every command.)
 
 `setup --key <key>` saves that key to the key file when it differs from the one there (the harnesses read
 the file, not the flag). A harness config that isn't valid JSON or TOML is left as it is, and setup says
@@ -147,6 +155,12 @@ docker compose exec gateway meritorder accounts create you@example.com --role ad
 docker compose exec gateway meritorder accounts create pat@example.com --link --url http://localhost:8080   # prints an invite link
 docker compose exec gateway meritorder accounts reset pat@example.com --url http://localhost:8080          # prints a reset link
 ```
+
+`accounts create` for someone who already exists keeps their team and role unless `--team` or `--role` names
+new ones. Changing either ends what they had open, as on the People page: open password links, sessions, and
+keys from `meritorder login`. With `--link`, someone who has a password gets a reset link. A password is checked
+before anything is written (a refused one creates nobody), against `auth.local.min_password_length` as the
+gateways have it.
 
 A static admin key from the environment or the config file keeps working after that. Outside a laptop, take it out
 once people have their own accounts and restart the gateway: anyone who has it can do anything.
@@ -661,6 +675,10 @@ tool that runs skills goes too. Everything else in the request is untouched. The
 every turn, so the prompt cache's prefix doesn't change; only changing the policy mid-session does, once. Requests
 with something left out are tagged `agent_tools=removed:<n>` (shadow: `would_remove:<n>`), and
 `meritorder_agent_tools_removed_total` counts it by team and kind.
+
+The Tools page's list of what agents offered is bounded, since the names come from requests: a team's list
+keeps at most 2,000 names (the ones seen longest ago go first), a name not seen for 30 days goes, and a name
+over 200 characters isn't listed (the policy still applies to it).
 
 **What it can't do.** It limits what an agent is offered, not what a person can do on their own machine: a skill the
 person names themselves (`/skill`, `$skill`) reaches the model as their own message, an agent can still read a skill's

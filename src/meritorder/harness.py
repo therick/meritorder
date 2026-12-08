@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import stat
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "meritorder"
@@ -18,10 +19,31 @@ CREDENTIALS = CONFIG_DIR / "credentials.json"
 
 
 def save_key(gateway: str, key: str, extra: dict | None = None) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        CONFIG_DIR.chmod(0o700)  # one made before this, or by another tool, was 0755
+    except OSError:
+        pass
     for path, text in ((KEY_FILE, key + "\n"), (CREDENTIALS, json.dumps({"gateway": gateway, "api_key": key, **(extra or {})}, indent=2))):
-        path.write_text(text)
-        path.chmod(0o600)
+        write_private(path, text)
+
+
+def write_private(path: Path, text: str, mode: int = 0o600) -> None:
+    """Write a file that holds a secret: it has ``mode`` from the moment it exists (never the umask's 0644 first), and
+    one that was there with a wider mode is narrowed before the text goes in."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.fchmod(fd, mode)
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+
+
+def backup(path: Path, suffix: str) -> None:
+    """Keep the file as it was next to it (``.bak``), readable by whoever could read the original and nobody else: a
+    settings file holding a token is often 0600, and its copy must not be 0644."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    write_private(path.with_suffix(suffix), path.read_text(), mode & 0o777)
 
 
 def saved() -> dict:
@@ -95,7 +117,7 @@ def write_pi(gateway: str, models: list[dict], agent_dir: Path | None = None) ->
     data.setdefault("providers", {})["meritorder"] = pi_provider(gateway, models)
     agent_dir.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        path.with_suffix(".json.bak").write_text(path.read_text())
+        backup(path, ".json.bak")
     path.write_text(json.dumps(data, indent=2) + "\n")
     return path
 
@@ -228,7 +250,7 @@ def write_codex(gateway: str, config_path: Path | None = None, model: str | None
         raise ConfigFileError(f"{path} is laid out in a way setup can't edit safely; nothing was changed. Add the provider by hand: "
                               "`meritorder setup codex --config-dir <an empty folder>` writes the lines to copy.")
     if path.exists():
-        path.with_suffix(".toml.bak").write_text(existing)
+        backup(path, ".toml.bak")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
@@ -250,7 +272,7 @@ def write_claude_code(gateway: str, settings_path: Path | None = None, model: st
     path = settings_path or claude_config_dir() / "settings.json"
     data = _json_object(path)
     if path.exists():
-        path.with_suffix(".json.bak").write_text(path.read_text())
+        backup(path, ".json.bak")
     env = data.setdefault("env", {})
     env["ANTHROPIC_BASE_URL"] = gateway.rstrip("/")
     # Behind a custom URL Claude Code leaves out its request-class header unless asked: Merit Order uses it to give

@@ -13,7 +13,7 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
-from .alerts import check_budgets, check_spikes, check_unpriced, weekly_digest
+from .alerts import check_budgets, check_spikes, check_unpriced, retry_undelivered, weekly_digest
 from .batches.poller import BatchPoller, WorkerContext, batch_loop, serve_metrics
 from .billing import BillRefresher
 from .config import Config
@@ -75,6 +75,17 @@ async def maintain_stored(ctx: WorkerContext, cfg: Config) -> dict | None:
         return None
 
 
+async def step(name: str, job) -> bool:
+    """One step of the worker's cycle. A step that raises is logged and the cycle goes on to the next one: Redis being
+    away must not stop retention deletes, and one bad training run must not stop alerts."""
+    try:
+        await job()
+        return True
+    except Exception:
+        log.exception("worker: %s failed; the rest of the cycle goes on", name)
+        return False
+
+
 async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None = None, backfill: bool = False, path: str | None = None,
                      metrics_port: int | None = None) -> None:
     store = make_store(os.environ.get("MERITORDER_DATABASE_URL"))
@@ -109,29 +120,44 @@ async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None 
                 store.use_clickhouse(cfg.reporting.clickhouse)
                 if not once and copier is None:
                     copier = asyncio.create_task(copy_loop(store))
-                await store.ensure_partitions()
-                rows = await store.rollup(full=backfill)
-                backfill = False
-                log.info("rollup refreshed %d hourly rows", rows)
-                await reconcile_spend(store, state, cfg, lease_seconds=max(5, interval - 5))  # Redis's counters back to the ledger
-                await check_budgets(cfg, store, state)
-                await check_unpriced(cfg, state)
-                await check_spikes(store, state)
-                await prices.maybe(cfg, store, state, time.monotonic())
-                await quality.maybe(cfg, store, state, time.monotonic())
-                await bills.maybe(cfg, store, state)
-                await router.maybe(cfg, store, state)
-                await benchmark.maybe(cfg, store, state, raw=((await store.active_config()) or {}).get("body") or follower.file_raw)
-                await maintain_stored(stored, cfg)
-                await store.purge_mcp_calls(datetime.now(UTC) - timedelta(days=cfg.mcp.log_days))  # the MCP tool-call log
-                if once_batches is not None:
+                async def rollup() -> None:
+                    nonlocal backfill
+                    rows = await store.rollup(full=backfill)
+                    backfill = False
+                    log.info("rollup refreshed %d hourly rows", rows)
+
+                async def bench() -> None:
+                    await benchmark.maybe(cfg, store, state, raw=((await store.active_config()) or {}).get("body") or follower.file_raw)
+
+                async def once_pass() -> None:
                     await once_batches.use(cfg)
                     await BatchPoller(once_batches).run_once()
+
+                # Each step on its own: one that fails (Redis away, a query that times out, a training error) is logged
+                # and the rest of the cycle still runs.
+                await step("partitions", store.ensure_partitions)
+                await step("rollup", rollup)
+                # Redis's counters back to the ledger
+                await step("spend reconcile", lambda: reconcile_spend(store, state, cfg, lease_seconds=max(5, interval - 5)))
+                await step("alert webhook retries", lambda: retry_undelivered(state))  # the ones the webhook didn't take
+                await step("budget alerts", lambda: check_budgets(cfg, store, state))
+                await step("unpriced alerts", lambda: check_unpriced(cfg, state))
+                await step("spike alerts", lambda: check_spikes(store, state))
+                await step("prices", lambda: prices.maybe(cfg, store, state, time.monotonic()))
+                await step("quality scores", lambda: quality.maybe(cfg, store, state, time.monotonic()))
+                await step("bills", lambda: bills.maybe(cfg, store, state))
+                await step("router training", lambda: router.maybe(cfg, store, state))
+                await step("benchmark", bench)
+                await step("stored responses", lambda: maintain_stored(stored, cfg))
+                # the MCP tool-call log
+                await step("MCP call log purge", lambda: store.purge_mcp_calls(datetime.now(UTC) - timedelta(days=cfg.mcp.log_days)))
+                if once_batches is not None:
+                    await step("batches", once_pass)
                 if once:
-                    await copy_once(store)  # after the batch pass, so the rows it settled are copied too
+                    await step("ClickHouse copy", lambda: copy_once(store))  # after the batch pass, so the rows it settled are copied too
                 now = datetime.now(UTC)
                 if now.weekday() == 0 and now.hour >= 9:  # Monday morning, once per week
-                    await weekly_digest(cfg, store, state, now)
+                    await step("weekly digest", lambda: weekly_digest(cfg, store, state, now))
             except Exception:
                 log.exception("worker cycle failed")
             if once:

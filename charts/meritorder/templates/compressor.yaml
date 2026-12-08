@@ -49,12 +49,17 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           args: ["meritorder", "compressor", "--host", "0.0.0.0", "--port", {{ $c.port | quote }}]
-          {{- if include "meritorder.hasSecret" . }}
-          envFrom:  # HF_TOKEN for a gated model, MERITORDER_COMPRESSOR_KEY for a shared secret
-            - secretRef:
-                name: {{ include "meritorder.secretName" . }}
-          {{- end }}
           env:
+            {{- /* Only its own two variables from the Secret, never the whole of it: this pod downloads and loads a
+                 model, and has no use for provider keys or the database's address. */}}
+            {{- if include "meritorder.hasSecret" . }}
+            - name: MERITORDER_COMPRESSOR_KEY  # the shared secret: the compressor checks it, the gateways send it
+              valueFrom:
+                secretKeyRef: {name: {{ include "meritorder.secretName" . }}, key: MERITORDER_COMPRESSOR_KEY, optional: true}
+            - name: HF_TOKEN  # for a gated model
+              valueFrom:
+                secretKeyRef: {name: {{ include "meritorder.secretName" . }}, key: HF_TOKEN, optional: true}
+            {{- end }}
             - name: MERITORDER_COMPRESSOR_MODEL
               value: {{ $c.model | quote }}
             - name: MERITORDER_COMPRESSOR_DEVICE

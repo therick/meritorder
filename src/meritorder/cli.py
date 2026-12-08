@@ -18,8 +18,31 @@ import httpx
 from .harness import KEY_FILE, save_key, saved
 
 
-def load_dotenv(path: str | Path = ".env") -> None:
-    """Load KEY=VALUE lines from .env without overriding variables already set."""
+# Which commands read `.env` from the directory they're run in. The ones that run or administer an install do: they need
+# the database's address, provider keys and the rest, and are run from the install's own folder. The ones a person runs
+# against a gateway do not: they are run from any folder, a cloned repository's included, and a `.env` there must not
+# choose where the saved API key is sent. Those take the gateway and key from --gateway/--key, the real environment,
+# or what `meritorder login` saved.
+SERVER_COMMANDS = frozenset({"serve", "migrate", "worker", "clickhouse", "controller", "gpu", "compressor", "embedder", "keys",
+                             "accounts", "router", "prices", "models", "check"})
+# Where a person's commands send their key, and the key: never taken from a `.env` in the working directory, whichever
+# command reads it (`router report` is a client command inside a server one).
+CLIENT_ONLY_ENV = frozenset({"MERITORDER_URL", "MERITORDER_API_KEY"})
+
+
+def load_env_for(cmd: str | None) -> None:
+    """Load the environment file a command may read. A file named by MERITORDER_ENV_FILE in the real environment is the
+    person's own choice and every command reads it whole; `.env` in the working directory is read by SERVER_COMMANDS
+    only, and never for CLIENT_ONLY_ENV."""
+    named = os.environ.get("MERITORDER_ENV_FILE")
+    if named:
+        load_dotenv(named)
+    elif cmd in SERVER_COMMANDS:
+        load_dotenv(".env", skip=CLIENT_ONLY_ENV)
+
+
+def load_dotenv(path: str | Path = ".env", skip: frozenset[str] = frozenset()) -> None:
+    """Load KEY=VALUE lines from .env without overriding variables already set (``skip``: names never taken from it)."""
     try:
         lines = Path(path).read_text().splitlines()
     except FileNotFoundError:
@@ -35,7 +58,7 @@ def load_dotenv(path: str | Path = ".env") -> None:
             value = value[1:end] if end > 0 else value[1:]
         else:
             value = re.split(r"(?:^|\s+)#", value, maxsplit=1)[0].strip()  # `KEY=50  # note`, as Docker Compose reads it
-        if key and value and key not in os.environ:
+        if key and value and key not in os.environ and key not in skip:
             os.environ[key] = value
 
 
@@ -270,7 +293,19 @@ def cmd_accounts(args) -> None:
     email = args.email.strip().lower()
     if not EMAIL.match(email):
         raise SystemExit(f"{args.email!r} isn't an email address")
-    minimum = LocalAccountsConfig().min_password_length
+
+    async def minimum_length(store) -> int:
+        """auth.local.min_password_length as the gateways have it: the config saved in the console when there is one,
+        else the file's. A config that can't be read here leaves the default, and says so."""
+        from .configstore import ConfigFollower
+
+        try:
+            return (await ConfigFollower(store).current()).auth.local.min_password_length
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            default = LocalAccountsConfig().min_password_length
+            print(f"couldn't read the configuration ({type(e).__name__}); using the default minimum password length, {default}",
+                  file=sys.stderr)
+            return default
 
     async def run():
         store = _store()
@@ -278,31 +313,52 @@ def cmd_accounts(args) -> None:
         try:
             user = await store.get_user(email)
             if args.accounts_cmd == "create":
+                # Someone who exists keeps their team and role unless the command names new ones.
+                team = args.team or (user["team"] if user else "default")
+                role = args.role or (user["role"] if user else "user")
+                changed = user is not None and (user["team"], user["role"]) != (team, role)
+                password = None
+                if not args.link:  # the password is checked before anything is written: a refused one creates nobody
+                    minimum = await minimum_length(store)
+                    if args.password_stdin:
+                        password = sys.stdin.readline().rstrip("\n")
+                    else:
+                        password = getpass.getpass(f"Password for {email} (at least {minimum} characters): ")
+                        if getpass.getpass("Again: ") != password:
+                            raise SystemExit("the passwords didn't match; nothing was changed")
+                    if why := password_problem(password, email, minimum):
+                        raise SystemExit(f"password not accepted: {why}; nothing was changed")
                 if user is None:
-                    await store.upsert_user(email, args.team, args.role, email=email, source="ensure")
-                    await store.update_user(email, team=args.team, role=args.role)
-                elif (user["team"], user["role"]) != (args.team, args.role):
-                    await store.update_user(email, team=args.team, role=args.role)
-                    print(f"{email} already existed; now on team {args.team} with role {args.role}")
+                    await store.upsert_user(email, team, role, email=email, source="ensure")
+                    await store.update_user(email, team=team, role=role)
+                elif changed:
+                    await store.update_user(email, team=team, role=role)
+                    # As the People page does: an open password link was made for who they were, and what they had
+                    # open was opened with the old role. None of it carries over to the new one.
+                    await store.revoke_user_invites(email)
+                    await store.revoke_user_sessions(email)
+                    await revoke_password_keys(store)
+                    print(f"{email} already existed; now on team {team} with role {role}. Their open links and sessions were ended.")
                 if args.link:
-                    return await link(store, "invite")
-                if args.password_stdin:
-                    password = sys.stdin.readline().rstrip("\n")
-                else:
-                    password = getpass.getpass(f"Password for {email} (at least {minimum} characters): ")
-                    if getpass.getpass("Again: ") != password:
-                        raise SystemExit("the passwords didn't match; nothing was changed")
-                if why := password_problem(password, email, minimum):
-                    raise SystemExit(f"password not accepted: {why}")
+                    return await link(store, "reset" if await store.get_password(email) else "invite")
                 await store.set_password(email, hash_password_sync(password))
+                # A new password ends what the old one opened, and any link that could set another.
+                await store.revoke_user_invites(email)
                 await store.revoke_user_sessions(email)
-                print(f"{email} can sign in to the console now ({args.role}, team {args.team}).")
+                await revoke_password_keys(store)
+                print(f"{email} can sign in to the console now ({role}, team {team}).")
             elif args.accounts_cmd == "reset":
                 if user is None:
                     raise SystemExit(f"no one called {email}; create them with `meritorder accounts create`")
                 await link(store, "reset" if await store.get_password(email) else "invite")
         finally:
             await store.close()
+
+    async def revoke_password_keys(store) -> None:
+        """The keys `meritorder login` got with a password (accounts.revoke_password_keys, without a gateway)."""
+        for k in await store.list_keys(user_id=email):
+            if k.get("name") == "password login" and not k.get("revoked_at"):
+                await store.revoke_key(k["id"])
 
     async def link(store, kind: str):
         await store.revoke_user_invites(email)
@@ -610,14 +666,16 @@ def cmd_transcribe(args) -> None:
     path = Path(args.audio)
     if not path.is_file():
         raise SystemExit(f"no such file: {path}")
-    form: list[tuple[str, str]] = [("response_format", args.format)]
+    # A dict, with a list for a field sent several times: httpx doesn't take a list of pairs next to files=.
+    form: dict[str, str | list[str]] = {"response_format": args.format}
     if args.model:
-        form.append(("model", args.model))
+        form["model"] = args.model
     if args.language:
-        form.append(("language", args.language))
+        form["language"] = args.language
     if args.prompt:
-        form.append(("prompt", args.prompt))
-    form += [("keywords[]", k) for k in args.keyword or []]
+        form["prompt"] = args.prompt
+    if args.keyword:
+        form["keywords[]"] = list(args.keyword)
     with path.open("rb") as f:
         resp = httpx.post(f"{gateway}/v1/audio/transcriptions", headers={"authorization": f"Bearer {key}"}, data=form,
                           files={"file": (path.name, f)}, timeout=1800)
@@ -1350,8 +1408,8 @@ def main(argv: list[str] | None = None) -> None:
     acsub = ac.add_subparsers(dest="accounts_cmd", required=True)
     acc = acsub.add_parser("create", help="create a person who signs in with a password (asked for, never on the command line)")
     acc.add_argument("email")
-    acc.add_argument("--team", default="default")
-    acc.add_argument("--role", default="user", choices=["user", "team_lead", "finance", "admin"])
+    acc.add_argument("--team", help="default: the team they're on, or `default` for someone new")
+    acc.add_argument("--role", choices=["user", "team_lead", "finance", "admin"], help="default: the role they have, or `user` for someone new")
     acc.add_argument("--password-stdin", action="store_true", help="read the password from standard input (for scripts)")
     acc.add_argument("--link", action="store_true", help="print a one-time link for them to set their own password instead")
     acr = acsub.add_parser("reset", help="print a one-time link that sets a new password")
@@ -1541,8 +1599,8 @@ def main(argv: list[str] | None = None) -> None:
     cc.add_argument("--config")
     cc.set_defaults(func=cmd_config_check)
 
-    load_dotenv(os.environ.get("MERITORDER_ENV_FILE", ".env"))
     args = p.parse_args(argv)
+    load_env_for(args.cmd)  # after parsing: which file is read depends on the command (SERVER_COMMANDS)
     _setup_logging(args.log_level.upper())
     if args.cmd in ("serve", "worker", "controller"):  # the long-running ones keep their tracebacks, for the logs
         return args.func(args)

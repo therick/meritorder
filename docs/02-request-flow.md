@@ -540,7 +540,12 @@ Content from before key ids existed is tried with each key.
 Jobs are claimed from Postgres with a lease per job (`FOR UPDATE SKIP LOCKED`, as eval runs are), so several workers share
 them, and one that dies mid-job hands it on when its lease runs out (15 minutes). A worker renews the leases of the
 jobs it has claimed every 5 minutes while it works through them, so a long GPU slice or a slow upload doesn't lose a
-job to another worker; it checks that a job is still its own before starting on it, and stops if it isn't. The first check comes
+job to another worker; it checks that a job is still its own before starting on it, and stops if it isn't. An eval run
+has a lease too: the worker running it renews it every 30 seconds, and a run whose lease is 3 minutes old is marked
+failed (its worker stopped) by whichever worker looks next. A worker that starts leaves the runs of the others alone.
+
+Each step of the worker's cycle (partitions, rollup, spend counters, alerts, prices, bills, router training, stored
+responses' retention, the MCP log) runs on its own: one that fails is logged and the rest still run. The first check comes
 `batches.poll_seconds` (60) after a job is submitted, and the wait doubles while nothing changes, up to `max_poll_seconds`
 (1,800). Provider errors back off the same way, honoring `Retry-After`, and alert after five in a row. A job the provider no
 longer knows (404) fails its requests at no cost. The gateway gives a provider 20 minutes to take a job (counted from

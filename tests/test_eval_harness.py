@@ -683,7 +683,10 @@ async def test_worker_runs_queued_evals_with_a_temporary_key(gateway, client):
 
     await store.create_eval_run({"id": "ev_stuck", "created_by": "root", "team": "ops", "status": "running", "executor": "worker",
                                  "request": {"models": ["small"]}})
-    assert await jobs.interrupted(store) == 1
+    assert await jobs.interrupted(store) == 0  # just started: its worker may be alive (tests/test_ops_audit3.py)
+    from datetime import UTC, datetime, timedelta
+
+    assert await jobs.interrupted(store, datetime.now(UTC) + timedelta(seconds=jobs.LEASE_SECONDS + 1)) == 1
     assert "interrupted" in (await store.get_eval_run("ev_stuck"))["error"]
 
 

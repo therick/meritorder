@@ -655,7 +655,7 @@ async def test_create_app_from_the_config_file_and_plain_endpoints(tmp_path, mon
 
         monkeypatch.setattr(gw.store, "ping", down)
         r = await c.get("/readyz")
-        assert r.status_code == 503 and "postgres down" in r.json()["error"]
+        assert r.status_code == 503 and "postgres down" not in r.text  # the driver's text goes to the log, not to anyone who asks
 
 
 # ------------------------------------------------------------------ telemetry

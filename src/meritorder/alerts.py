@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -31,7 +33,7 @@ from .work import is_internal as _is_work
 def is_work_client(user: str) -> bool:
     """The gateway's own clients with caps of their own: work labels and embeddings, the security audit."""
     return _is_work(user) or is_audit_client(user)
-from .state import claim
+from .state import claim, release
 from .store import SAVINGS_CAUSES, month_start
 
 log = logging.getLogger("meritorder.alerts")
@@ -57,13 +59,65 @@ async def notify(text: str, url: str | None = None, state=None, title: str | Non
                                 "text": text, "page": page, "team": team, "shared": bool(shared and team is None)})
     if not url:
         return False
+    if await _post(url, text):
+        return True
+    if state is not None:  # kept for the worker to send again (retry_undelivered): one slow minute at Slack doesn't lose it
+        await _keep(state, text)
+    return False
+
+
+async def _post(url: str, text: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=10) as c:
             r = await c.post(url, json={"text": text, "content": text})  # Slack/Teams use text, Discord content
-        return r.status_code < 300
     except httpx.HTTPError as e:
-        log.error("webhook failed: %s", e)
+        log.error("webhook failed: %s", type(e).__name__)
         return False
+    if r.status_code >= 300:
+        log.error("webhook failed: HTTP %d", r.status_code)
+        return False
+    return True
+
+
+UNDELIVERED = "alerts:undelivered"  # a hash: id -> {text, at}; alerts the webhook didn't take
+UNDELIVERED_MAX = 100  # kept at most; past it the oldest go (they stay in the log and the console's list)
+UNDELIVERED_SECONDS = 86400  # tried again for a day, then dropped
+
+
+async def _keep(state, text: str) -> None:
+    try:
+        held = await state.hgetall_json(UNDELIVERED)
+        over = sorted(held, key=lambda k: held[k].get("at", 0))[: max(0, len(held) + 1 - UNDELIVERED_MAX)]
+        if over:
+            await state.hdel(UNDELIVERED, over)
+        await state.hset_json(UNDELIVERED, secrets.token_hex(8), {"text": text, "at": time.time()})
+    except Exception:
+        log.exception("an alert the webhook didn't take couldn't be kept for another try")
+
+
+async def retry_undelivered(state, url: str | None = None, now: float | None = None) -> int:
+    """Send the alerts the webhook didn't take, oldest first (the worker calls this every cycle). Stops at the first one
+    that fails again, so a webhook that is down costs one attempt per cycle; an alert older than a day is dropped (it
+    is still in the log and the console's list). Returns how many were delivered."""
+    url = url or os.environ.get("MERITORDER_ALERT_WEBHOOK_URL")
+    held = await state.hgetall_json(UNDELIVERED)
+    if not held:
+        return 0
+    now = now or time.time()
+    drop = [k for k, v in held.items() if not url or now - v.get("at", 0) > UNDELIVERED_SECONDS]
+    if drop:  # too old, or there's no webhook any more to send them to
+        log.error("%d alert(s) were never delivered to the webhook; dropped", len(drop))
+        await state.hdel(UNDELIVERED, drop)
+    sent = 0
+    for k in sorted((k for k in held if k not in drop), key=lambda k: held[k].get("at", 0)):
+        if not await claim(state, f"alert:retry:{k}", 60):  # another worker is sending it
+            continue
+        if not await _post(url, held[k]["text"]):
+            await release(state, f"alert:retry:{k}")
+            break
+        await state.hdel(UNDELIVERED, [k])
+        sent += 1
+    return sent
 
 
 OUTAGE_ALERT_EVERY = 1800
@@ -138,7 +192,7 @@ async def check_budgets(cfg: Config, store, state, now: datetime | None = None) 
     async def person(user: str, team: str, spent: float, limit: float) -> None:
         for t in THRESHOLDS:
             if spent >= limit * t and await _once(state, f"alert:budget:{month}:user:{user}:{t}", 40 * 86400):
-                msg = f"{user} ({team}) has used {spent / limit:.0%} of their ${limit:,.2f} monthly budget."
+                msg = f"{user} ({team}) has used {spent / limit:.0%} of their {spend.money(limit)} monthly budget."
                 await notify(msg, state=state, title=f"{user} at {t:.0%} of personal budget", page="people", team=team)
                 sent.append(msg)
 
@@ -153,7 +207,7 @@ async def check_budgets(cfg: Config, store, state, now: datetime | None = None) 
             spent = await counted("team", team.name)
             for t in THRESHOLDS:
                 if spent >= team.budget_usd_month * t and await _once(state, f"alert:budget:{month}:team:{team.name}:{t}", 40 * 86400):
-                    msg = f"Team '{team.name}' has used {spent / team.budget_usd_month:.0%} of its ${team.budget_usd_month:,.0f} monthly LLM budget (${spent:,.2f})."
+                    msg = f"Team '{team.name}' has used {spent / team.budget_usd_month:.0%} of its {spend.money(team.budget_usd_month)} monthly LLM budget ({spend.money(spent)})."
                     await notify(msg, state=state, title=f"Team {team.name} at {t:.0%} of budget", page="teams", team=team.name,
                                  level="critical" if t >= 1 else "warning")
                     sent.append(msg)
@@ -173,7 +227,7 @@ async def check_budgets(cfg: Config, store, state, now: datetime | None = None) 
         spent = await store.spend_since("user_id", internal_user(name), start)
         for t in THRESHOLDS:
             if spent >= cap * t and await _once(state, f"alert:budget:{month}:judged:{name}:{t}", 40 * 86400):
-                msg = (f"Team '{name}' has spent {spent / cap:.0%} of its ${cap:,.2f} monthly cap on judged labels (${spent:,.2f}). "
+                msg = (f"Team '{name}' has spent {spent / cap:.0%} of its {spend.money(cap)} monthly cap on judged labels ({spend.money(spent)}). "
                        + ("No new sample starts until next month, or until the cap is raised (Config → Routing → Judged labels)."
                           if t >= 1 else "At 100%, sampling stops for the rest of the month."))
                 await notify(msg, state=state, title=f"Judged labels for {name} at {t:.0%} of their cap", page="reports", team=name)
@@ -191,7 +245,7 @@ async def check_budgets(cfg: Config, store, state, now: datetime | None = None) 
                  else sum((await store.gpu_spend_since(start)).values()))
         for t in g.alert_at:
             if spent >= budget * t and await _once(state, f"alert:budget:{month}:{label}:{t}", 40 * 86400):
-                msg = (f"{label} spend is at {spent / budget:.0%} of its ${budget:,.2f} monthly budget (${spent:,.2f})."
+                msg = (f"{label} spend is at {spent / budget:.0%} of its {spend.money(budget)} monthly budget ({spend.money(spent)})."
                        + (f" At 100%, {consequence}." if t < 1 else f" {consequence[0].upper()}{consequence[1:]} until the budget is raised or the month ends."))
                 await notify(msg, state=state, title=f"{label} spend at {t:.0%} of budget", page="controls",
                              level="critical" if t >= 1 else "warning")
@@ -224,11 +278,19 @@ async def check_spikes(store, state, now: datetime | None = None) -> list[str]:
 async def weekly_digest(cfg: Config, store, state, now: datetime | None = None, force: bool = False) -> list[str]:
     now = now or datetime.now(UTC)
     year, week, _ = now.isocalendar()
-    if not force and not await _once(state, f"digest:{year}-W{week:02d}", 8 * 86400):
+    key = f"digest:{year}-W{week:02d}"
+    if not force and not await _once(state, key, 8 * 86400):
         return []
     start = now - timedelta(days=7)
-    rows = {r["key"]: r for r in await spend.summary(store, cfg, start, now, "team")}
-    idle = rows.pop(spend.IDLE_KEY, None)  # GPU time no request paid for: the organization's, in its own digest below
+    try:  # everything is read before anything is sent: a query that fails gives the week back, and the next cycle tries again
+        rows = {r["key"]: r for r in await spend.summary(store, cfg, start, now, "team")}
+        idle = rows.pop(spend.IDLE_KEY, None)  # GPU time no request paid for: the organization's, in its own digest below
+        gpu = sum(r["gpu_cost"] for r in rows.values()) + (idle["gpu_cost"] if idle else 0)
+        org = await spend.total(store, cfg, start, now) if gpu else None
+    except Exception:
+        if not force:
+            await release(state, key)
+        raise
     sent = []
     for team in sorted(rows):
         r = rows[team]
@@ -236,9 +298,7 @@ async def weekly_digest(cfg: Config, store, state, now: datetime | None = None, 
                f"Without Merit Order: ${r['baseline_cost']:,.2f}. {_verdict(r)}")
         await notify(msg, state=state, title=f"Weekly digest: {team}", level="info", page="reports", team=team)
         sent.append(msg)
-    gpu = sum(r["gpu_cost"] for r in rows.values()) + (idle["gpu_cost"] if idle else 0)
-    if gpu:  # with GPUs, the organization's own total: the teams' and the GPU time none of them paid for
-        org = await spend.total(store, cfg, start, now)
+    if org is not None:  # with GPUs, the organization's own total: the teams' and the GPU time none of them paid for
         unpaid = f", ${org['gpu_idle_cost']:,.2f} of it GPU time no request paid for (idle, starting, draining)" if idle else ""
         msg = (f"Weekly LLM spend for the organization: ${org['actual_cost']:,.2f} (APIs ${org['api_cost']:,.2f}, "
                f"GPUs ${org['gpu_cost']:,.2f}{unpaid}) across {org['requests']} requests. "

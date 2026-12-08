@@ -10,6 +10,7 @@ worker copies the ledger to ClickHouse and large reports read it from there
 from __future__ import annotations
 
 import array
+import asyncio
 import hashlib
 import json
 import logging
@@ -1706,6 +1707,9 @@ MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)
+MIGRATE_LOCK = 0x4D53  # advisory lock class for applying a schema migration (key: 0): one `meritorder migrate` at a time
+MIGRATE_TRIES = 6  # how often a migration that timed out waiting for a table's lock is tried
+MIGRATE_PAUSE_SECONDS = 5
 COPY_LOCK = 0x4D4F  # advisory lock class for copying an hour of the ledger to ClickHouse (key: hours since 1970)
 PARTITION_LOCK = 0x4D50  # advisory lock class for creating a month's ledger partition (key: year * 12 + month)
 BILL_LOCK = 0x4D42  # advisory lock class for replacing a bill source's lines (key: the source's name, hashed)
@@ -1789,15 +1793,40 @@ class PostgresStore(PostgresBatches, PostgresStored):
             return await c.fetchval("SELECT 1") == 1
 
     async def migrate(self) -> None:
+        """Apply the migrations not yet applied. Safe to run twice at once (a retried hook pod, a person and the hook):
+        each migration takes MIGRATE_LOCK inside its transaction and looks again whether another run applied it. A
+        migration waits at most MERITORDER_MIGRATE_LOCK_SECONDS (10) for a table's lock, so an ALTER TABLE behind a
+        long read gives up instead of queueing every ledger insert behind itself; it is tried MIGRATE_TRIES times."""
+        import asyncpg
+
+        wait = max(1, int(os.environ.get("MERITORDER_MIGRATE_LOCK_SECONDS") or 10))
         async with self.pool.acquire() as c:
-            await c.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+            async with c.transaction():
+                await c.execute("SELECT pg_advisory_xact_lock($1::int4, 0)", MIGRATE_LOCK)
+                await c.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
             applied = {r["version"] for r in await c.fetch("SELECT version FROM schema_migrations")}
             for version, sql in MIGRATIONS:
                 if version in applied:
                     continue
-                async with c.transaction():
-                    await c.execute(sql)
-                    await c.execute("INSERT INTO schema_migrations (version) VALUES ($1)", version)
+                for attempt in range(1, MIGRATE_TRIES + 1):
+                    try:
+                        async with c.transaction():
+                            # A transaction-level lock: it also holds behind PgBouncer in transaction mode.
+                            await c.execute("SELECT pg_advisory_xact_lock($1::int4, 0)", MIGRATE_LOCK)
+                            if await c.fetchval("SELECT 1 FROM schema_migrations WHERE version=$1", version):
+                                break  # another run applied it while this one waited
+                            await c.execute(f"SET LOCAL lock_timeout = '{wait}s'")
+                            await c.execute(sql)
+                            await c.execute("INSERT INTO schema_migrations (version) VALUES ($1)", version)
+                        break
+                    except asyncpg.exceptions.LockNotAvailableError:
+                        if attempt == MIGRATE_TRIES:
+                            raise RuntimeError(
+                                f"migration {version} couldn't get its table lock in {MIGRATE_TRIES} tries of {wait}s: a long query "
+                                "or transaction holds the table. Nothing was changed; run `meritorder migrate` again when it has "
+                                "ended (or raise MERITORDER_MIGRATE_LOCK_SECONDS).") from None
+                        log.warning("migration %d: waited %ds for a table lock; trying again (%d of %d)", version, wait, attempt, MIGRATE_TRIES)
+                        await asyncio.sleep(MIGRATE_PAUSE_SECONDS)
         await self.ensure_partitions()
 
     async def ensure_partitions(self, months_ahead: int = 2) -> None:

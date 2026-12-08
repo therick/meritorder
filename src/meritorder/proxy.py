@@ -873,18 +873,18 @@ class Gateway:
             # The organization's spend: the ledger's counter, and GPU time no request paid for (decision 64).
             pre["gpu_idle"] = idle = await self.gpu_idle()
             if spent[keys["org"]] + idle >= cap:
-                raise GatewayError(429, f"the organization's monthly LLM budget of ${cap:,.2f} is used up (spent "
-                                        f"${spent[keys['org']] + idle:,.2f}, GPU time included); "
+                raise GatewayError(429, f"the organization's monthly LLM budget of {spend.money(cap)} is used up (spent "
+                                        f"{spend.money(spent[keys['org']] + idle)}, GPU time included); "
                                         "an admin can raise it on the console's Controls page", "rate_limit_error", SPENDING_LIMIT)
         # A team stepping down (decision 74) may let stepped-down requests go past its and its people's budgets by
         # grace_share; the organization's budget and the session limit stay hard.
         grace = 1 + (team.budget_step_down.grace_share if stepping and team.budget_step_down else 0.0)
         limit = p.monthly_limit(team.user_budget_usd_month)
         if limit is not None and spent[keys["user"]] >= limit * grace:
-            raise GatewayError(429, f"monthly budget of ${limit:,.2f} reached for {p.user_id} "
-                                    f"(spent ${spent[keys['user']]:,.2f}); ask an admin to raise it", "rate_limit_error", SPENDING_LIMIT)
+            raise GatewayError(429, f"monthly budget of {spend.money(limit)} reached for {p.user_id} "
+                                    f"(spent {spend.money(spent[keys['user']])}); ask an admin to raise it", "rate_limit_error", SPENDING_LIMIT)
         if team.budget_usd_month is not None and spent[keys["team"]] >= team.budget_usd_month * grace:
-            raise GatewayError(429, f"team '{p.team}' reached its monthly budget of ${team.budget_usd_month:,.2f}", "rate_limit_error",
+            raise GatewayError(429, f"team '{p.team}' reached its monthly budget of {spend.money(team.budget_usd_month)}", "rate_limit_error",
                                SPENDING_LIMIT)
         for limit, key, _, message in checks:
             if pre["rates"].get(key, 0) > limit:
@@ -1663,6 +1663,8 @@ class Gateway:
         fresh = []
         removed = set(found.removed)
         for item in sorted(found.seen):
+            if len(item[1]) > agenttools.SEEN_NAME_MAX:
+                continue  # no harness or provider has names this long: not the inventory's to keep
             key = (team, *item)
             if self._tools_noted.get(key, 0) > now - 600:
                 continue
@@ -1670,8 +1672,8 @@ class Gateway:
             fresh.append((f"{item[0]}:{item[1]}", {"at": now, "kind": item[0], "name": item[1], "left_out": item in removed}))
         if len(self._tools_noted) > 50_000:
             self._tools_noted.clear()
-        for field_, value in fresh:
-            self.spawn(self.state.hset_json(f"agenttools:seen:{team}", field_, value))
+        if fresh:  # bounded per team, and entries not seen for a month go (agenttools.note_seen)
+            self.spawn(agenttools.note_seen(self.state, team, fresh, now))
 
     def redact_secrets(self, body: dict, team: TeamConfig, refuse: bool = True) -> tuple[dict, dict[str, str]]:
         """The request with its secrets replaced by markers, and its ledger tag (``screen_redacted``: the kinds). With the

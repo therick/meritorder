@@ -74,7 +74,8 @@ uv run meritorder check         # which backends and models are live
 uv run meritorder serve         # http://localhost:8080 (MERITORDER_PORT); console at /ui/ once built
 ```
 
-In a second terminal (`.env` is read by the gateway, not by your shell):
+In a second terminal (`.env` is read by the gateway, not by your shell, and not by the `meritorder` commands
+that call a gateway, such as `usage` and `setup`):
 
 ```bash
 export MERITORDER_DEV_KEY=<the key you put in .env>

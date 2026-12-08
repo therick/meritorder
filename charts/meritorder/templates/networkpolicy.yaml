@@ -1,6 +1,8 @@
 {{- /* Optional NetworkPolicies (networkPolicy.enabled). Inbound only: the gateway's port from gatewayFrom (default any
-     source), the worker's metrics port from metricsFrom, and the compressor, embedder and controller only from this release's
-     own pods. Outbound isn't limited. docs/07-deployment.md, "Network policies". */ -}}
+     source) and, whenever gatewayFrom is set, from this release's own pods (the worker runs eval runs through the
+     gateway) and from metricsFrom (Prometheus scrapes the gateways too); the worker's metrics port from metricsFrom;
+     and the compressor, embedder and controller only from this release's own pods. Outbound isn't limited.
+     docs/07-deployment.md, "Network policies". */ -}}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -16,7 +18,15 @@ spec:
   ingress:
     - ports: [{port: 8080, protocol: TCP}]
       {{- with .Values.networkPolicy.gatewayFrom }}
-      from: {{- toYaml . | nindent 8 }}
+      from:
+        {{- toYaml . | nindent 8 }}
+        # This release's own pods, always: the worker calls the gateway for eval runs (MERITORDER_GATEWAY_URL).
+        - podSelector:
+            matchLabels: {{- include "meritorder.selector" $ | nindent 14 }}
+        {{- with $.Values.networkPolicy.metricsFrom }}
+        # Whoever scrapes metrics (metricsFrom): the gateways' /metrics is on this port.
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
 ---
 apiVersion: networking.k8s.io/v1

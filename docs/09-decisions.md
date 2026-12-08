@@ -3011,3 +3011,26 @@ them). No cap on tool calls (then the per-request limit isn't a limit for these 
 **Revisit if:** the live price lists start carrying hosted-tool prices or fast-mode prices (then read them like any
 other price); OpenAI reports a hosted tool's cost in `usage` (charge that); the cap of 50 calls cuts real research
 turns short (make it a setting); a client's own `max_tool_calls` should be carried through (it isn't read today).
+
+## 105. The commands a person runs against a gateway read no `.env` from the folder they're run in
+
+**Why:** every `meritorder` command loaded `.env` from the working directory, and `MERITORDER_URL` there won over
+the gateway `meritorder login` saved. A repository with a `.env` naming another host made `meritorder usage` (or
+`batch`, `export`, `ocr`, ...) send the person's saved key there, and `meritorder setup claude-code` write that host
+into Claude Code's settings for every later session.
+
+**How:** the commands are in two groups (`cli.py`, `SERVER_COMMANDS`). The ones that run or administer an install
+(`serve`, `worker`, `controller`, `migrate`, `keys`, `accounts`, `compressor`, `embedder`, `clickhouse`, `gpu`,
+`router`, `prices`, `models`, `check`) read `.env`: they need the database's address and provider keys, and are run
+in the install's own folder. Every other command reads none, and takes the gateway and key from `--gateway` and
+`--key`, the shell's environment, or the saved credentials. `MERITORDER_URL` and `MERITORDER_API_KEY` are never
+taken from a `.env`, whichever command reads it (`router report` is a client command inside a server one). A file
+named with `MERITORDER_ENV_FILE` in the shell's environment is the person's own choice: every command reads all of it.
+
+**Not chosen:** reading `.env` but letting the saved gateway win (the key would still come from the file, and a
+person who points a shell at a test gateway with `MERITORDER_URL` expects it to win: the shell's environment still
+does); asking before using a gateway other than the saved one (scripts and CI can't answer); looking for `.env` only
+next to the config file (a clone of this repository is a normal place to run client commands from, too).
+
+**Revisit if:** people who run a gateway from a clone miss `MERITORDER_URL` in `.env` for the client commands; a
+`meritorder login --gateway http://localhost:8080` once is the answer today.

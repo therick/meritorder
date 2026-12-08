@@ -130,14 +130,16 @@ controller:
 # Model-based compression of tool results (LLMLingua-2, docs/04-caching-and-sessions.md): `meritorder compressor` on
 # the -compressor image, which has torch and llmlingua (no other image does). The model downloads when the pod starts.
 # Every component gets MERITORDER_COMPRESSOR_URL and MERITORDER_COMPRESSOR_MODEL; teams then turn on compression.model.
-# For a shared secret, put MERITORDER_COMPRESSOR_KEY in the Secret above: the compressor pod and every gateway get it from
-# there (the compressor checks it, the gateways send it as a bearer token).
+# Put MERITORDER_COMPRESSOR_KEY (a long random string) in the Secret above: the compressor checks it and the gateways send
+# it as a bearer token. The compressor doesn't start without it. Of the Secret, the compressor pod gets only that key and
+# HF_TOKEN (for a gated model), never the provider keys or the database's address.
 compressor:
   enabled: false
   imageSuffix: "-compressor"
   replicas: 1          # each pod compresses one request at a time; add pods for more gateways
   model: microsoft/llmlingua-2-xlm-roberta-large-meetingbank   # or microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank
-  revision: ""         # pin the model to a Hugging Face commit
+  revision: ""         # a Hugging Face commit. Empty: the two published models load at the commit the service pins
+                       # (sidecar.py), any other model at its repository's latest. `main` follows the repository.
   device: auto         # cuda when the pod has a GPU: add nvidia.com/gpu: 1 to resources.limits, and a nodeSelector
   port: 8090
   # XLM-RoBERTa large is 560M parameters (2.2 GB of weights); multilingual BERT 178M (0.7 GB).
@@ -153,12 +155,14 @@ compressor:
 # Static embedding models (Model2Vec) on CPU: `meritorder embedder` on the default image. The work classifier's default
 # model (classification.embedding_model, decision 78) and a free embedding model for anything else. The model downloads
 # when the pod starts (129 MB for potion-base-32M). Put MERITORDER_EMBEDDER_KEY (a long random string) in the Secret above:
-# every gateway sends it and the embedder checks it. Every component gets MERITORDER_EMBEDDER and MERITORDER_EMBEDDER_URL.
+# every gateway sends it and the embedder checks it. The embedder doesn't start without it. Of the Secret, the embedder
+# pod gets only that key and HF_TOKEN. Every component gets MERITORDER_EMBEDDER and MERITORDER_EMBEDDER_URL.
 embedder:
   enabled: false
   replicas: 1
   models: minishlab/potion-base-32M   # comma-separated Hugging Face repositories; also minishlab/potion-base-8M
-  revision: ""         # pin the model to a Hugging Face commit (one model only)
+  revision: ""         # a Hugging Face commit (one model only). Empty: potion-base-32M loads at the commit the service
+                       # pins (sidecar.py), any other model at its repository's latest. `main` follows the repository.
   port: 8091
   resources:
     requests: {cpu: 250m, memory: 512Mi}
@@ -170,7 +174,14 @@ embedder:
   tolerations: []
 
 migrations:
-  enabled: true      # run `meritorder migrate` as a pre-install/pre-upgrade hook
+  # Run `meritorder migrate` as a pre-install/pre-upgrade hook. The Job needs the config and the Secret before the
+  # release's own resources exist, so with this on the chart's ConfigMap (configFiles) and Secret (secretEnv) are hooks
+  # too, and Helm doesn't track hook resources:
+  #   - an upgrade replaces them before the migration has run; if it fails, the old pods keep running, but one that
+  #     restarts reads the new config and Secret;
+  #   - `helm rollback` doesn't restore them (upgrade with the old values instead);
+  #   - `helm uninstall` leaves them in the namespace: delete <release>-meritorder-env and -config by hand.
+  enabled: true
 
 service:
   type: ClusterIP
@@ -214,9 +225,13 @@ networkPolicy:
   enabled: false
   # Who may reach the gateway's port (8080): NetworkPolicy peers, e.g. the ingress controller's namespace
   #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
-  # Empty: any source, on that port only.
+  # Empty: any source, on that port only. When it is set, this release's own pods are always added (the worker runs eval
+  # runs through the gateway), and so are the peers in metricsFrom. Prometheus scrapes the gateways on this port: list
+  # its namespace here or in metricsFrom, or its scrapes are dropped.
   gatewayFrom: []
-  # Who may scrape the worker's metrics port. Empty: any source, on that port only.
+  # Who may scrape metrics: the worker's metrics port, and (when gatewayFrom is set) the gateway's port, e.g.
+  #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  # Empty: any source on the worker's metrics port; nothing added to gatewayFrom.
   metricsFrom: []
 
 podSecurityContext:

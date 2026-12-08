@@ -40,6 +40,10 @@ metadata:
 spec:
   selector:
     matchLabels: {{- include "meritorder.selector" . | nindent 6 }}
+    # Only the Services that serve /metrics: the gateway's and the worker's. The compressor's and embedder's Services
+    # have a port named http too, and no /metrics; they must not be scraped (or sent the metrics token).
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [gateway, worker]}
   endpoints:
     {{- range $port := list "http" "metrics" }}
     {{- if or (eq $port "http") $.Values.worker.metricsPort }}

@@ -125,22 +125,36 @@ jobs:
             --set 'controller.skypilot.credentials[1].secret=aws-files' --set 'controller.skypilot.credentials[1].path=.aws' > rendered-sky.yaml
           grep -q 'claimName: mo-meritorder-skypilot-home' rendered-sky.yaml && grep -q 'mountPath: /home/meritorder/.lambda_cloud' rendered-sky.yaml
           grep -q 'kind: PersistentVolumeClaim' rendered-sky.yaml
+          test "$(grep -c 'type: Recreate' rendered-sky.yaml)" = 1  # the controller only: its claim is ReadWriteOnce
           ! helm template mo charts/meritorder --set controller.enabled=true --set controller.skypilot.enabled=false | grep -q skypilot-home
       - name: Render with the compressor (model-based compression), on a claim and GPU nodes
         run: |
           helm template mo charts/meritorder --set compressor.enabled=true --set compressor.cache.existingClaim=hf \
             --set-string compressor.nodeSelector.accelerator=nvidia --set secretEnv.HF_TOKEN=x > rendered-compressor.yaml
           grep -q 'value: "http://mo-meritorder-compressor:8090"' rendered-compressor.yaml
+          # The compressor's pod gets its own key and HF_TOKEN from the Secret, never all of it (the gateway and worker do).
+          awk '/name: mo-meritorder-compressor$/,/^---/' rendered-compressor.yaml > compressor-only.yaml
+          grep -q 'key: MERITORDER_COMPRESSOR_KEY, optional: true' compressor-only.yaml && grep -q 'key: HF_TOKEN, optional: true' compressor-only.yaml
+          ! grep -q 'envFrom' compressor-only.yaml
       - name: Render with the embedder (local embedding models)
         run: |
-          helm template mo charts/meritorder --set embedder.enabled=true > rendered-embedder.yaml
+          helm template mo charts/meritorder --set embedder.enabled=true --set metrics.serviceMonitor=true \
+            --set secretEnv.MERITORDER_EMBEDDER_KEY=x > rendered-embedder.yaml
+          grep -q 'key: MERITORDER_EMBEDDER_KEY, optional: true' rendered-embedder.yaml
+          # The ServiceMonitor selects the gateway's and the worker's Services only, not the embedder's.
+          grep -q 'operator: In, values: \[gateway, worker\]' rendered-embedder.yaml
           grep -q 'value: "http://mo-meritorder-embedder:8091/v1"' rendered-embedder.yaml
           grep -q 'args: \["meritorder", "embedder"' rendered-embedder.yaml
       - name: Render with NetworkPolicies (the gateway's port from the ingress controller's namespace)
         run: |
           helm template mo charts/meritorder --set networkPolicy.enabled=true \
-            --set 'networkPolicy.gatewayFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' > rendered-netpol.yaml
+            --set 'networkPolicy.gatewayFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
+            --set 'networkPolicy.metricsFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=monitoring' > rendered-netpol.yaml
           test "$(grep -c 'kind: NetworkPolicy' rendered-netpol.yaml)" = 3
+          # The gateway's policy also lets in the release's own pods (the worker's eval runs) and whoever scrapes metrics.
+          awk '/name: mo-meritorder-gateway$/,/^---/' rendered-netpol.yaml > netpol-gateway.yaml
+          test "$(grep -c 'podSelector:' netpol-gateway.yaml)" = 2 && grep -q 'kubernetes.io/metadata.name: monitoring' netpol-gateway.yaml
+          grep -q 'kubernetes.io/metadata.name: ingress-nginx' netpol-gateway.yaml
           ! helm template mo charts/meritorder | grep -q 'kind: NetworkPolicy'  # off by default
       - name: Validate rendered manifests (CRDs against the community schema catalog)
         run: |
