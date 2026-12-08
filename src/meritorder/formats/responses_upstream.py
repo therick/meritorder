@@ -19,8 +19,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .responses_tools import (DEFAULT_NAMESPACE, INPUT, LOCAL_SHELL, TOOL_SEARCH, TOOLS_KEY, custom_input, dumps, entry_for,
-                              history_call, local_shell_action)
+from .responses_tools import (DEFAULT_NAMESPACE, HOSTED_CALLS_KEY, INPUT, LOCAL_SHELL, TOOL_SEARCH, TOOLS_KEY, custom_input, dumps,
+                              entry_for, history_call, hosted_calls, local_shell_action)
 from .sse import SSEEvent, event
 
 _PASS_THROUGH = ("temperature", "top_p", "parallel_tool_calls", "user", "prompt_cache_key", "safety_identifier",
@@ -162,6 +162,8 @@ def chat_to_responses_request(body: dict) -> dict:
         # The client's own Responses tools, as it sent them (``additional_tools`` items' among them: the public API takes
         # tools in ``tools``); the tools a tool search found come with its output item instead.
         tools = list(registry.get("native") or [])
+    if registry is not None and registry.get("max_tool_calls"):
+        out["max_tool_calls"] = registry["max_tool_calls"]  # hosted tools charged per call: a bound on how many (fit_upstream)
     if tools:
         out["tools"] = [{k: v for k, v in t.items() if v is not None} for t in tools]
         tc = body.get("tool_choice")
@@ -186,13 +188,21 @@ def chat_to_responses_request(body: dict) -> dict:
     return out
 
 
-def chat_usage(u: dict | None) -> dict | None:
-    if not u:
+def chat_usage(u: dict | None, output: list | None = None) -> dict | None:
+    """A Responses reply's usage as Chat Completions'. ``output``: the reply's items, whose hosted-tool calls (web search,
+    code interpreter, ...) are counted into it, by tool: OpenAI bills them on top of the tokens, and reports them nowhere
+    else."""
+    calls = hosted_calls(output)
+    if not u and not calls:
         return None
+    u = u or {}
     prompt, completion = u.get("input_tokens") or 0, u.get("output_tokens") or 0
-    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": u.get("total_tokens") or prompt + completion,
-            "prompt_tokens_details": {"cached_tokens": (u.get("input_tokens_details") or {}).get("cached_tokens") or 0},
-            "completion_tokens_details": {"reasoning_tokens": (u.get("output_tokens_details") or {}).get("reasoning_tokens") or 0}}
+    out = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": u.get("total_tokens") or prompt + completion,
+           "prompt_tokens_details": {"cached_tokens": (u.get("input_tokens_details") or {}).get("cached_tokens") or 0},
+           "completion_tokens_details": {"reasoning_tokens": (u.get("output_tokens_details") or {}).get("reasoning_tokens") or 0}}
+    if calls:
+        out[HOSTED_CALLS_KEY] = calls
+    return out
 
 
 def _finish(resp: dict, has_calls: bool) -> str:
@@ -224,7 +234,7 @@ def responses_to_chat_completion(resp: dict) -> dict:
         msg["tool_calls"] = calls
     out = {"id": resp.get("id", ""), "object": "chat.completion", "created": resp.get("created_at") or 0,
            "model": resp.get("model", ""), "choices": [{"index": 0, "message": msg, "finish_reason": _finish(resp, bool(calls))}]}
-    usage = chat_usage(resp.get("usage"))
+    usage = chat_usage(resp.get("usage"), resp.get("output"))
     if usage:
         out["usage"] = usage
     return out
@@ -245,6 +255,7 @@ class ResponsesToChatStream:
         self.id, self.model, self.created = "", "", 0
         self.calls: dict[str, int] = {}  # call item id -> chat tool index
         self.custom: dict[str, str] = {}  # custom_tool_call item id -> its input so far
+        self.items: list[dict] = []  # the finished output items, for counting hosted-tool calls if the last event has none
         self.done = False
 
     def _chunk(self, delta: dict | None = None, finish: str | None = None, usage: dict | None = None) -> SSEEvent:
@@ -270,6 +281,8 @@ class ResponsesToChatStream:
         if t == "response.refusal.delta":
             return [self._chunk({"refusal": d.get("delta", "")})]
         item = d.get("item") or {}
+        if t == "response.output_item.done" and isinstance(item, dict):
+            self.items.append(item)
         if t == "response.output_item.added" and item.get("type") in _CALLS:
             key = item.get("id") or str(d.get("output_index"))
             i = self.calls.setdefault(key, len(self.calls))
@@ -309,7 +322,7 @@ class ResponsesToChatStream:
         if t in ("response.completed", "response.incomplete"):
             self.done = True
             r = d.get("response") or {}
-            usage = chat_usage(r.get("usage"))
+            usage = chat_usage(r.get("usage"), r.get("output") or self.items)
             out = [self._chunk({}, _finish(r, bool(self.calls)))]
             if usage:
                 out.append(self._chunk(None, usage=usage))

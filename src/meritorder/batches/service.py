@@ -39,7 +39,7 @@ from ..formats.responses import ResponsesError, chat_to_responses, responses_to_
 from ..formats.responses_tools import without_internal
 from ..formats.translate import anthropic_to_openai_response, openai_to_anthropic_response
 from .. import datapolicy
-from ..proxy import api_batch_price, kind_for_status, request_tags
+from ..proxy import api_batch_price, kind_for_status, price_options, request_tags
 from ..router import Candidate, Decision, RoutingError
 from ..sessions import Session
 from ..tokens import Estimate, count, estimate
@@ -417,15 +417,21 @@ class Batches:
             return
         line.decision = d
         cands = d.candidates
+        options = price_options(line.body)
+        if options:
+            # Billed above the route's price, and a batch job's rows are priced at the price the job was submitted at.
+            line.error = (400, "invalid_request_error", ", ".join(f"{name} '{value}'" for name, value in options)
+                          + " raises the price of every token, and batch requests are charged at the route's batch price: leave it out")
+            return
         max_usd = cfg.safeguards.max_request_usd
         if max_usd is not None:
             def tokens(c: Candidate) -> int:
                 return c.prompt_tokens or self.gw.tokens.count(c.model.name, line.est)
 
             def worst(c: Candidate) -> float:
-                price = c.route.batch_price(c.backend.cfg).at(tokens(c))
-                out = self.gw.output_allowance(line.body, c, tokens(c), c.route.batch_price(c.backend.cfg))[0]
-                return (tokens(c) * price.input + out * price.output) / 1e6
+                price = c.route.batch_price(c.backend.cfg)
+                out = self.gw.output_allowance(line.body, c, tokens(c), price)[0]
+                return self.gw.worst_case(line.body, c, tokens(c), out, price.at(tokens(c)), batch=True)
 
             within = [c for c in cands if worst(c) <= max_usd and self.gw.output_allowance(
                 line.body, c, tokens(c), c.route.batch_price(c.backend.cfg))[0] > 0]

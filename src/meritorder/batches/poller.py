@@ -40,9 +40,11 @@ from datetime import UTC, datetime, timedelta
 from .. import alerts
 from ..backends import BackendError, build_backends
 from ..config import BATCH_DISCOUNT, Config, Price
-from ..formats.translate import usage_from_anthropic, usage_from_openai
+from ..formats.translate import usage_from_anthropic, usage_from_chat
 from ..metrics import Metrics, cost_kind
+from ..judged import reply_text
 from ..pricing import Costs, Usage, attribute
+from ..tokens import text_tokens
 from .content import Content, ContentCache
 from .gpu import GpuBatches, GpuRunner
 from .providers import BatchAPI, LostLease, Outcome, batch_api_for
@@ -80,7 +82,28 @@ def usage_of(fmt: str, kind: str, body: dict) -> Usage:
     u = body.get("usage") or {}
     if kind == "embeddings":
         return Usage(input_tokens=int(u.get("prompt_tokens") or u.get("total_tokens") or 0))
-    return usage_from_anthropic(u) if fmt == "anthropic" else usage_from_openai(u)
+    return usage_from_anthropic(u) if fmt == "anthropic" else usage_from_chat(u)
+
+
+def line_prices(prices: dict, line: dict) -> tuple[Price, Price]:
+    """The standard and batch prices a line's job was submitted at."""
+    p = prices.get(f"{line['model']}|{line['upstream_model']}") or {}
+    standard = Price.model_validate(p.get("standard") or {})
+    return standard, Price.model_validate(p["batch"]) if p.get("batch") else standard.for_batch(BATCH_DISCOUNT)
+
+
+def estimated_line_usage(job: dict, line: dict, fmt: str, body: dict, usage: Usage) -> Usage:
+    """A succeeded request whose result reports no usage (a provider that leaves it out) is billed all the same, so it
+    isn't recorded as free. The reply's text is counted as its output. The request itself isn't kept, so the prompt is
+    taken from what was reserved for the line when the batch was made: the tokens that bring the row to that estimate
+    at the job's batch price, and no fewer than one. The row is tagged ``usage: estimated``."""
+    _, batch = line_prices(job.get("prices") or {}, line)
+    out = usage.output_tokens
+    if not out and line["kind"] != "embeddings":
+        out = round(text_tokens(reply_text(body, fmt)))
+    rest = (line.get("estimated_cost") or 0.0) - out * batch.output / 1e6
+    prompt = max(1, round(rest * 1e6 / batch.input)) if batch.input > 0 and rest > 0 else 1
+    return replace(usage, input_tokens=prompt, output_tokens=out)
 
 
 def line_costs(cfg: Config, b: dict, line: dict, prices: dict, usage: Usage, self_cost: float | None = None) -> Costs:
@@ -89,9 +112,7 @@ def line_costs(cfg: Config, b: dict, line: dict, prices: dict, usage: Usage, sel
     API would have charged, so the batch discount stays its own cause and the rest is self-hosting's."""
     from ..proxy import api_price
 
-    p = prices.get(f"{line['model']}|{line['upstream_model']}") or {}
-    standard = Price.model_validate(p.get("standard") or {})
-    batch = Price.model_validate(p["batch"]) if p.get("batch") else standard.for_batch(BATCH_DISCOUNT)
+    standard, batch = line_prices(prices, line)
     base = cfg.model(cfg.team(b["team"]).baseline_model or cfg.baseline_model)
     # Embeddings and eval traffic would have run on the same model without Merit Order: no routing savings (or losses).
     baseline = api_price(cfg, base) if base and base.routes and line["kind"] != "embeddings" and "eval" not in (b.get("tags") or {}) else None
@@ -102,13 +123,16 @@ def ledger_row(cfg: Config, b: dict, job: dict, line: dict, o: Outcome, ts: date
                self_cost: Callable[[Usage], float] | None = None) -> dict:
     fmt = (job.get("provider") or {}).get("format") or "openai"
     usage = usage_of(fmt, line["kind"], o.body or {}) if o.status == "succeeded" else Usage()
+    estimated = o.status == "succeeded" and not usage.prompt_tokens
+    if estimated:
+        usage = estimated_line_usage(job, line, fmt, o.body or {}, usage)
     gpu = self_cost(usage) if self_cost is not None and usage.total_tokens else None
     costs = line_costs(cfg, b, line, job.get("prices") or {}, usage, gpu) if usage.total_tokens else Costs(0, 0, 0, 0, 0, 0, 0)
     bc = cfg.backend(job["backend"])
     error = None if o.status == "succeeded" else (o.message or {"canceled": "cancelled before it ran", "expired": "the provider didn't run it in time"}
                                                    .get(o.status, "failed"))
     return {"id": uuid.uuid4(), "ts": ts, "user_id": b["user_id"], "team": b["team"], "key_id": b.get("key_id"), "session_id": None,
-            "tags": b.get("tags") or {}, "client_format": "embeddings" if line["kind"] == "embeddings" else b["client_format"],
+            "tags": {**(b.get("tags") or {}), **({"usage": "estimated"} if estimated else {})}, "client_format": "embeddings" if line["kind"] == "embeddings" else b["client_format"],
             "requested_model": line.get("requested_model"), "floor": line.get("floor"), "route_reason": line.get("route_reason"),
             "served_model": line.get("model"), "upstream_model": line.get("upstream_model"), "backend": job["backend"],
             "backend_kind": bc.kind if bc else "api", "status": OUTCOME_STATUS.get(o.status, o.code or 500), "error": (error or "")[:500] or None,

@@ -16,7 +16,7 @@ is counted in every term alike and never shows up as savings.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from .config import Price
 
@@ -35,6 +35,9 @@ class Usage:
     # The part of output_tokens that was reasoning, where the backend says (OpenAI's reasoning_tokens, Claude's
     # thinking_tokens, Gemini's thoughts). Already in output_tokens: it's reported, never priced on its own.
     reasoning_tokens: int = 0
+    # OpenAI's hosted tools a Responses backend ran for the reply, by tool (web_search, code_interpreter, ...), each
+    # billed per call on top of tokens (Price.hosted_tool_per_1k).
+    hosted_calls: dict[str, int] = field(default_factory=dict)
 
     @property
     def prompt_tokens(self) -> int:
@@ -54,12 +57,23 @@ class Usage:
             self.cache_write_1h_tokens = max(self.cache_write_1h_tokens or 0, other.cache_write_1h_tokens)
         self.web_search_requests = max(self.web_search_requests, other.web_search_requests)
         self.reasoning_tokens = max(self.reasoning_tokens, other.reasoning_tokens)
+        if other.hosted_calls:
+            self.hosted_calls = {k: max(self.hosted_calls.get(k, 0), other.hosted_calls.get(k, 0))
+                                 for k in {**self.hosted_calls, **other.hosted_calls}}
         if other.billed_usd is not None:
             self.billed_usd = max(self.billed_usd or 0.0, other.billed_usd)
 
 
 def _server_tools(price: Price, u: Usage) -> float:
-    return u.web_search_requests * price.web_search_per_1k / 1000
+    hosted = sum(n * price.hosted_tool_per_1k.get(tool, 0.0) for tool, n in u.hosted_calls.items())
+    return (u.web_search_requests * price.web_search_per_1k + hosted) / 1000
+
+
+def prompt_ceiling(price: Price, hour: bool = False) -> float:
+    """The most a prompt token can be billed at this price: as input, or as a cache write where that costs more (Claude's
+    is 1.25 x input), or as a 1-hour cache write (2 x) when the request carries, or will get, an hour marker (``hour``).
+    A worst case counts the whole prompt at this: a cold prompt is all written to the cache."""
+    return max(price.input, price.write(), price.write_1h() if hour else 0.0)
 
 
 def cost(price: Price, u: Usage) -> float:

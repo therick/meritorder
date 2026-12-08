@@ -383,17 +383,70 @@ def anthropic_web_search(spec: dict) -> dict:
     return tool
 
 
+# Hosted tools OpenAI runs at no charge of their own (their tokens are in the reply's usage): a remote MCP server's tools,
+# and its own tool search. Every other hosted tool is taken to be charged per call: a new one isn't sent until a route
+# says what it costs (decision 102).
+FREE_HOSTED = {"mcp", "tool_search"}
+UNPRICED = "OpenAI charges for each call, and this route has no price for it (price.hosted_tool_per_1k)"
+# The most hosted-tool calls one reply may make where they're charged (sent as the Responses API's ``max_tool_calls``), so
+# the per-request cost limit has a worst case to count.
+HOSTED_CALLS_CAP = 50
+HOSTED_CALLS_KEY = "hosted_tool_calls"  # in a converted reply's usage: {tool: calls}
+_CLIENT_CALLS = ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call", "mcp_call", "mcp_approval_request")
+
+
+def hosted_kind(tool_type: str) -> str:
+    """A hosted tool's name in ``price.hosted_tool_per_1k``: its type, with OpenAI's dated and preview variants as one
+    (web_search_preview_2025_03_11 is web_search; computer_use_preview and computer are computer_use)."""
+    t = str(tool_type or "")
+    if t.startswith("web_search"):
+        return "web_search"
+    if t.startswith("computer"):
+        return "computer_use"
+    return t
+
+
+def charged_hosted(registry: dict | None, priced: dict | None) -> dict[str, float]:
+    """The hosted tools of a request that a Responses route with these prices is sent and charges for: {tool: dollars per
+    1,000 calls}."""
+    kinds = {hosted_kind(spec.get("type") or "") for spec in (registry or {}).get("hosted") or []}
+    return {k: float((priced or {})[k]) for k in kinds if k not in FREE_HOSTED and k in (priced or {})}
+
+
+def hosted_calls(output: list | None) -> dict[str, int]:
+    """The hosted-tool calls in a Responses reply's output items, by tool: OpenAI bills each on top of tokens. A code
+    interpreter is billed by the container, so its calls in one container count once."""
+    counts: dict[str, int] = {}
+    containers: set[str] = set()
+    for item in output or []:
+        t = item.get("type") if isinstance(item, dict) else None
+        if not isinstance(t, str) or not t.endswith("_call") or t in _CLIENT_CALLS:
+            continue
+        kind = hosted_kind(t[:-len("_call")])
+        if kind == "code_interpreter" and item.get("container_id"):
+            if item["container_id"] in containers:
+                continue
+            containers.add(item["container_id"])
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
 def place_hosted(registry: dict | None, fmt: str, api: str = "chat", base_url: str = "",
-                 names: set[str] | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
+                 names: set[str] | None = None, priced: dict | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
     """Hosted tools on one backend: the Anthropic server tools that stand in for them, and each one left out, with why.
 
-    A backend speaking the Responses API takes them all as they are. Claude (not on Bedrock, which has no web search)
+    A backend speaking the Responses API takes as they are the ones its route has a price for (``priced``:
+    ``price.hosted_tool_per_1k``) and the ones that cost nothing per call (FREE_HOSTED); OpenAI bills the others per
+    call, so one with no price is left out rather than run unpriced. Claude (not on Bedrock, which has no web search)
     gets live web search as its own; OpenAI's cached-only search (Codex's default) has no equivalent there, and live
     search would read pages the user chose not to. ``names``: the request's function tools, which a server tool's name
     mustn't clash with."""
     hosted = (registry or {}).get("hosted") or []
-    if not hosted or (fmt == "openai" and api == "responses"):
+    if not hosted:
         return [], []
+    if fmt == "openai" and api == "responses":
+        return [], [(spec.get("name") or spec.get("type") or "?", UNPRICED) for spec in hosted
+                    if hosted_kind(spec.get("type") or "") not in FREE_HOSTED and hosted_kind(spec.get("type") or "") not in (priced or {})]
     added: list[dict] = []
     dropped: list[tuple[str, str]] = []
     for spec in hosted:
@@ -411,26 +464,35 @@ def place_hosted(registry: dict | None, fmt: str, api: str = "chat", base_url: s
     return added, dropped
 
 
-def fit_upstream(up: dict, body: dict, fmt: str, api: str = "chat", base_url: str = "") -> list[tuple[str, str]]:
+def fit_upstream(up: dict, body: dict, fmt: str, api: str = "chat", base_url: str = "", priced: dict | None = None) -> list[tuple[str, str]]:
     """Finishes a backend's request made from a Responses turn: TOOLS_KEY comes out (only a backend speaking the
-    Responses API reads it, to send the tools as they came), Claude gets web search as its own server tool, and what
-    the backend goes without is returned, with why."""
+    Responses API reads it, to send the tools as they came, less the hosted ones its route has no price for, and with a
+    cap on the calls of the ones it charges for), Claude gets web search as its own server tool, and what the backend
+    goes without is returned, with why. ``priced``: the route's ``price.hosted_tool_per_1k``."""
     registry = body.get(TOOLS_KEY)
     if not registry:
         return []
-    if not (fmt == "openai" and api == "responses"):
+    responses = fmt == "openai" and api == "responses"
+    if not responses:
         up.pop(TOOLS_KEY, None)
     names = {(t.get("function") or {}).get("name") for t in body.get("tools") or []}
-    added, dropped = place_hosted(registry, fmt, api, base_url, names)
+    added, dropped = place_hosted(registry, fmt, api, base_url, names, priced)
     if added:
         up["tools"] = [*(up.get("tools") or []), *added]
+    if responses and registry.get("hosted"):
+        gone = {(spec.get("type"), spec.get("name")) for spec in registry["hosted"]
+                if hosted_kind(spec.get("type") or "") not in FREE_HOSTED and hosted_kind(spec.get("type") or "") not in (priced or {})}
+        sent = {**registry, "native": [t for t in registry.get("native") or [] if (t.get("type"), t.get("name")) not in gone]}
+        if charged_hosted(registry, priced):
+            sent["max_tool_calls"] = HOSTED_CALLS_CAP
+        up[TOOLS_KEY] = sent
     return dropped
 
 
-def dropped_tools(body: dict, fmt: str, api: str = "chat", base_url: str = "") -> list[tuple[str, str]]:
+def dropped_tools(body: dict, fmt: str, api: str = "chat", base_url: str = "", priced: dict | None = None) -> list[tuple[str, str]]:
     """The hosted tools a turn goes without on this backend, and why (``x-meritorder-dropped-tools``)."""
     registry = body.get(TOOLS_KEY)
     if not registry:
         return []
     names = {(t.get("function") or {}).get("name") for t in body.get("tools") or []}
-    return place_hosted(registry, fmt, api, base_url, names)[1]
+    return place_hosted(registry, fmt, api, base_url, names, priced)[1]

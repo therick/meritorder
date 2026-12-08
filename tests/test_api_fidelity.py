@@ -416,7 +416,8 @@ async def test_claude_overload_after_content_reaches_openai_client_as_an_error_a
     assert evs[-1][1] == "[DONE]"
     row = (await ledger(gw))[-1]
     assert row["status"] >= 400 and row["input_tokens"] == 900  # the provider's own count, not an estimate
-    assert "usage" not in (row["tags"] or {})
+    # ... but Claude never said how much it wrote before failing: what streamed is counted, and the row says so.
+    assert row["output_tokens"] >= 1 and row["tags"]["usage"] == "estimated"
 
 
 async def test_openai_error_after_content_ends_the_anthropic_clients_stream(monkeypatch):
