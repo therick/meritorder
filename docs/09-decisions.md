@@ -2982,7 +2982,7 @@ others. Nothing is ever enabled, raised or moved to a team by the match. The sam
 sign-in: a first sign-in under an id (no record yet) is refused when a disabled record has the address the token
 gives, so someone deactivated before they ever signed in doesn't get a fresh record later.
 
-**Not chosen:** refusing a non-GUID `externalId` (SCIM was never run against a real tenant, and a refusal would stop
+**Not chosen:** refusing a non-GUID `externalId` (SCIM hadn't been run against a real tenant then, and a refusal would stop
 provisioning for a tenant whose ids differ for a reason we haven't seen; the alert says the same thing without that
 risk); keying SCIM by email instead (an address changes on marriage or rebranding, and Entra's sign-in tokens don't
 mark it verified); letting the match raise a role too (the address on a sign-in record comes from a token claim, and
@@ -2992,6 +2992,11 @@ would come back with them).
 
 **Revisit if:** a sync from a real Entra tenant shows another id in `externalId` by default, or tenants need the
 matched record re-enabled automatically: then a stored link made at sign-in, from a verified claim, is the way.
+
+**Checked (8 Dec 2026, a real Entra tenant):** the non-gallery app's default user mapping sends `mailNickname` as
+`externalId`, as assumed; with `objectId` mapped instead, provisioning matched the record sign-in had made (by
+`userName`, the user principal name, which sign-in stores as the email address) and sent the object ID, so the two
+met on one record. Group mappings followed `externalId`, and a rename changed nothing.
 
 ## 104. What a provider bills on top of tokens needs a price on the route, or isn't sent
 
