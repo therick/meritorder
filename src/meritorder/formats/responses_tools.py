@@ -385,7 +385,7 @@ def anthropic_web_search(spec: dict) -> dict:
 
 # Hosted tools OpenAI runs at no charge of their own (their tokens are in the reply's usage): a remote MCP server's tools,
 # and its own tool search. Every other hosted tool is taken to be charged per call: a new one isn't sent until a route
-# says what it costs (decision 102).
+# says what it costs (docs/09-decisions.md, "What a provider bills on top of tokens").
 FREE_HOSTED = {"mcp", "tool_search"}
 UNPRICED = "OpenAI charges for each call, and this route has no price for it (price.hosted_tool_per_1k)"
 # The most hosted-tool calls one reply may make where they're charged (sent as the Responses API's ``max_tool_calls``), so

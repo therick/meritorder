@@ -329,7 +329,10 @@ def test_responses_backend_replies_with_custom_calls():
 
 def test_hosted_tools_per_backend():
     reg = {"hosted": [WEB_SEARCH, LIVE_SEARCH, {"type": "image_generation"}]}
-    assert place_hosted(reg, "openai", "responses") == ([], [])
+    # A Responses backend takes the ones its route prices; one OpenAI would bill unseen is left out.
+    assert place_hosted(reg, "openai", "responses", priced={"web_search": 10, "image_generation": 40}) == ([], [])
+    assert [name for name, _ in place_hosted(reg, "openai", "responses", priced={"web_search": 10})[1]] == ["image_generation"]
+    assert len(place_hosted(reg, "openai", "responses")[1]) == 3
     added, dropped = place_hosted(reg, "anthropic", base_url="https://api.anthropic.com")
     assert added == [{"type": "web_search_20250305", "name": "web_search", "allowed_domains": ["docs.python.org"],
                       "user_location": {"type": "approximate", "city": "Austin", "country": "US"}}]
@@ -347,7 +350,7 @@ def test_hosted_tools_per_backend():
     chat = dict(body)
     assert [n for n, _ in fit_upstream(chat, body, "openai")] == ["web_search"] and TOOLS_KEY not in chat
     kept = dict(body)
-    assert fit_upstream(kept, body, "openai", "responses") == [] and TOOLS_KEY in kept
+    assert fit_upstream(kept, body, "openai", "responses", priced={"web_search": 10}) == [] and kept[TOOLS_KEY]["max_tool_calls"] == 50
     assert fit_upstream({}, {"messages": []}, "openai") == []
 
 
@@ -380,7 +383,8 @@ def gateway(monkeypatch, claude: Upstream | None = None, chat: Upstream | None =
     raw["models"] = {
         "claude": {"quality": {"coding": 5, "general": 5}, "routes": [{"backend": "claude", "model": "claude-x", "price": {"input": 3, "output": 15}}]},
         "kimi": {"quality": {"coding": 4, "general": 4}, "routes": [{"backend": "kimi", "model": "kimi-x", "price": {"input": 1, "output": 4}}]},
-        "gpt": {"quality": {"coding": 5, "general": 5}, "routes": [{"backend": "oai", "model": "gpt-x", "price": {"input": 1, "output": 8}}]},
+        "gpt": {"quality": {"coding": 5, "general": 5}, "routes": [{"backend": "oai", "model": "gpt-x",
+                                                                    "price": {"input": 1, "output": 8, "hosted_tool_per_1k": {"web_search": 10}}}]},
     }
     raw["baseline_model"] = "claude"
     gw = build_gateway(build_config(raw, quiet=True), store=MemoryStore(), state=MemoryState())

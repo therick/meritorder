@@ -221,7 +221,7 @@ November 2026) define them:
 | `tool_search` with `execution: "client"` | A function tool with the same parameters; the tools a search finds join the request's tools from then on | `tool_search_call` with its `arguments` |
 | `local_shell` | A function tool taking the exec action (`command`, `timeout_ms`, `working_directory`, `env`, `user`) | `local_shell_call` with that `action` |
 | `additional_tools` input items (Codex's "Responses lite" mode) | Tools, merged with `tools`; a later definition replaces an earlier one | as above |
-| Hosted: `web_search`, `image_generation`, `file_search`, ... | Claude (not on Bedrock) gets live web search as its own server tool (`web_search_20250305`, with the allowed domains and the user's location). Everything else is left out, named in `x-meritorder-dropped-tools` and logged: Codex's default search, cached-only (`external_web_access: false`), among them | Claude's search runs inside its reply; the answer comes back as text |
+| Hosted: `web_search`, `image_generation`, `file_search`, ... | Claude (not on Bedrock) gets live web search as its own server tool (`web_search_20250305`, with the allowed domains and the user's location). A backend with `api: responses` gets the ones its route has a price for (`price.hosted_tool_per_1k`, [06](06-auth-and-spend.md#what-gets-charged)), with `max_tool_calls: 50`, and remote MCP and tool search, which cost nothing per call. Everything else is left out, named in `x-meritorder-dropped-tools` and logged: Codex's default search, cached-only (`external_web_access: false`), among them | Claude's search runs inside its reply; the answer comes back as text |
 
 History converts the same way: `custom_tool_call`, `local_shell_call` and `tool_search_call` items become the assistant's
 tool calls, with their arguments written as compact JSON, and their outputs become tool messages. The same input gives
@@ -435,6 +435,10 @@ and the worker runs them, a slice of a minute at a time while it holds the job's
   the deployment stops, starts draining or leaves the configuration, and a request the GPU refuses (a 4xx) or fails twice.
   A request with no fallback (a model only on your GPUs) waits for the GPU until the batch's deadline, then expires; one
   the GPU can't run fails with the GPU's error.
+- **Handed on once.** The requests move to the provider's job in the same write that makes it, and only while the
+  worker still holds the GPU job's lease. A second worker that takes the GPU job afterwards (the first stalled or died)
+  finds nothing on it to hand on, so no request reaches a provider twice. The provider gets the same 20 minutes to take
+  the job as at submission; past that its requests fail, and a job it did make is cancelled.
 - **The client's deadline holds.** A provider gives the handed-on job a fresh 24-hour window, which would end after the
   client's. So the worker checks a handed-on job again at the batch's deadline at the latest, cancels it there if it's
   still running, and what the provider hadn't run comes back expired (504), as from a provider whose window closed; what
@@ -534,13 +538,21 @@ Content from before key ids existed is tried with each key.
 ### The worker
 
 Jobs are claimed from Postgres with a lease per job (`FOR UPDATE SKIP LOCKED`, as eval runs are), so several workers share
-them, and one that dies mid-job hands it on when its lease runs out (15 minutes). The first check comes
+them, and one that dies mid-job hands it on when its lease runs out (15 minutes). A worker renews the leases of the
+jobs it has claimed every 5 minutes while it works through them, so a long GPU slice or a slow upload doesn't lose a
+job to another worker; it checks that a job is still its own before starting on it, and stops if it isn't. The first check comes
 `batches.poll_seconds` (60) after a job is submitted, and the wait doubles while nothing changes, up to `max_poll_seconds`
 (1,800). Provider errors back off the same way, honoring `Retry-After`, and alert after five in a row. A job the provider no
 longer knows (404) fails its requests at no cost. The gateway gives a provider 20 minutes to take a job (counted from
-when it starts sending it, not while it waits its turn), then counts it as refused. A job still "submitting" 30 minutes
-after that start (the gateway stopped before the provider answered) fails too, and a provider job it may have made isn't
-tracked. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
+when it starts sending it, not while it waits its turn), then counts it as refused. A provider's job id is stored the moment
+the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job, and
+an upload made for a job that was never created is deleted. A job still "submitting" 30 minutes after that start (the
+gateway or worker stopped) is followed like any other if its provider id was stored: the provider is running it and
+will bill it. Without an id it fails. One gap is left: a process that dies while the provider's create call is in
+flight can leave a job the gateway never heard of. An ended job whose results can't be read is tried again; if the
+provider no longer has them (404 or 410, five times), or anything else still fails 24 hours after the job ended, its
+remaining requests fail at no cost, the batch ends, its reservation is released, and an alert says the provider's bill
+for that job isn't in the ledger. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
 picks up where it stopped. A GPU job is worked on a slice at a time and asked again within seconds while it has requests
 and the deployment has room (15 seconds when it has none); the worker follows the GPUs' state as the gateways do, from
 what the controller publishes. Without Postgres

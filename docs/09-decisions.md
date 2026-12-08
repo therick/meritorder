@@ -2979,3 +2979,35 @@ would come back with them).
 
 **Revisit if:** a sync from a real Entra tenant shows another id in `externalId` by default, or tenants need the
 matched record re-enabled automatically: then a stored link made at sign-in, from a verified claim, is the way.
+
+## 104. What a provider bills on top of tokens needs a price on the route, or isn't sent
+
+**Why:** three things reached a provider and were billed above what the ledger, the budgets and the per-request limit
+counted. OpenAI's hosted tools (web search, code interpreter, image generation, file search) went to a Responses
+backend as they came, and each call is charged on top of the tokens: 20 searches and an image cost a few cents of
+tokens on the ledger. Claude's `inference_geo: us` multiplies every token price by 1.1 and `speed: fast` by more, and
+both were charged at the standard price. Decision 97 met the same thing for OCR add-ons, and `service_tier: priority`
+is refused for it.
+
+**How:** the route says what each costs. `price.hosted_tool_per_1k: {tool: dollars per 1,000 calls}`: the reply's
+hosted-tool call items are counted by tool and charged, a code interpreter's calls in one container once. A hosted
+tool with no price on the route isn't sent there: the turn goes without it and `x-meritorder-dropped-tools` names it,
+as for a backend that has no such tool. Where charged tools are sent, the gateway sets `max_tool_calls: 50`, so the
+per-request limit has a worst case: 50 calls at the dearest tool's price. Remote MCP and OpenAI's tool search cost
+nothing per call and pass; any other hosted tool is taken to be charged, so a new one waits for a price.
+`price.option_multipliers: {option: {value: factor}}`: a request with `inference_geo` or `speed` goes only to routes
+that declare the value, every token price is multiplied for the charge and for the worst case, and with no such route
+the request is refused with a 400 naming the option. A `price` that sets only these keeps the live list's token prices.
+No prices are shipped for either.
+
+**Not chosen:** refusing a request whose hosted tool has no price (Codex sends `web_search` on every turn, so every
+Codex turn on an OpenAI backend would fail until an admin wrote a price; leaving the tool out is what already happens
+on every backend that doesn't have it, and the header says so). Dropping `inference_geo` instead of refusing (it's a
+data-residency request to Anthropic: sending it on without the field is worse than a 400; on a route to another provider's API the field was never sent, and that is a data-policy question, not a price). Shipping OpenAI's and
+Anthropic's prices (they differ by tool, model and date, the live lists don't carry them, and a wrong shipped price is
+a wrong bill that looks checked). Pricing image generation by its image tokens (the Responses reply doesn't report
+them). No cap on tool calls (then the per-request limit isn't a limit for these requests).
+
+**Revisit if:** the live price lists start carrying hosted-tool prices or fast-mode prices (then read them like any
+other price); OpenAI reports a hosted tool's cost in `usage` (charge that); the cap of 50 calls cuts real research
+turns short (make it a setting); a client's own `max_tool_calls` should be carried through (it isn't read today).

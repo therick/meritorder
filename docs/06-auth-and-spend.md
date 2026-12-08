@@ -1219,11 +1219,29 @@ send email, so treat them as a backstop for anything that doesn't go through the
 | `gpu_budget_usd_month` | GPU time alone (replicas × hourly price), a cap of its own; the same time also counts in the org budget. At 100% running GPUs drain and none start, pins included |
 | `max_gpu_usd_per_hour` | Burn-rate cap for the whole GPU fleet; deployments whose demand best covers their cost get capacity first. Each replica counts at its expected (cheapest) price, or, while it runs, at what it really burns when that's more (a pricier region, a spot price that moved). A GPU with no price is never started, so nothing escapes the cap |
 | `max_gpu_replicas` | Replica cap across all deployments |
-| `max_request_usd` | Per request. One that sets `max_tokens` is checked at its worst case (input tokens × input price + `max_tokens` × output price; self-hosted routes count as $0): cheaper candidates are used instead, and if none fit it's refused (400) with what it would have cost. One without `max_tokens` may write as much as the model can, less whatever wouldn't fit under the limit (the reply's `x-meritorder-max-tokens` header says how much it got, and `x-meritorder-max-tokens-source: cost limit` that it was trimmed); it's refused only if its input alone costs more |
+| `max_request_usd` | Per request. One that sets `max_tokens` is checked at its worst case (input tokens × the prompt's highest price + `max_tokens` × output price; self-hosted routes count as $0; the parts are below the table): cheaper candidates are used instead, and if none fit it's refused (400) with what it would have cost. One without `max_tokens` may write as much as the model can, less whatever wouldn't fit under the limit (the reply's `x-meritorder-max-tokens` header says how much it got, and `x-meritorder-max-tokens-source: cost limit` that it was trimmed); it's refused only if its input alone costs more |
 | `alert_at` | Fractions of the org and GPU budgets that send alerts (default 80% and 100%) |
 
 GPUs can also be stopped, pinned, or stopped all at once from the console; see
 [05](05-gpu-autoscaling.md#controls-and-safeguards).
+
+**What the per-request worst case counts.** It is a bound on what the request can be charged, so each part is counted
+at the most it can cost:
+
+- **The prompt**, at the highest price one of its tokens can be billed: the input price, or the cache-write price where
+  that's higher (Claude's is 1.25 × input, and the gateway turns caching on itself, so a cold prompt is all written), or
+  the 1-hour cache-write price (2 × input) when the request has a 1-hour marker or the backend is set to an hour
+  (`cache_ttl_seconds`) and the gateway will add one. A warm prompt is charged far less than this; the limit is on the
+  worst case.
+- **The output**, at `max_tokens` (or the allowance) × the output price, for each of `n` choices.
+- **OpenAI's hosted tools** on a Responses backend, where the route prices them: 50 calls (the cap the gateway sends
+  as `max_tool_calls`) at the dearest tool's price.
+- **Price-raising options** (`inference_geo`, `speed`): every token price above times the route's multiplier.
+
+A long-prompt tier applies as it would be billed. The token counts are the gateway's estimates before the request is
+sent, so a bill can pass the limit by the estimate's error (a few percent once a model's replies have calibrated it).
+Not in the bound: Claude's own web searches, which have no cap unless the client's tool sets `max_uses` ($10 per
+1,000 searches).
 
 ## What gets charged
 
@@ -1233,7 +1251,34 @@ GPUs can also be stopped, pinned, or stopped all at once from the console; see
 | Embeddings | The reply's token count at the route's input price; on a GPU, its time (the row below), whether or not the route has a price. A reply that reports no usage is counted by the gateway, never recorded as free |
 | Self-hosted | Chargeback: the GPU time the request's tokens take at `capacity_tokens_per_second`, at the replica's hourly price (SkyPilot's catalog price for the running replicas, or on Kubernetes their node type's configured price, else `gpu_cost_per_hour`), so it's not $0. Idle GPU time isn't charged to anyone; the GPU budget covers all GPU time |
 | Server-side tools | Anthropic web search at $10 per 1,000 searches (`price.web_search_per_1k`), on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled |
+| OpenAI's hosted tools | On a backend with `api: responses`: each call in the reply (`web_search`, `file_search`, `code_interpreter`, `image_generation`, `computer_use`...) at the route's `price.hosted_tool_per_1k` for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in `x-meritorder-dropped-tools`. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. No prices are shipped: OpenAI's differ by tool and change, so an admin writes them (below) |
+| Price-raising options | Claude's `inference_geo` (other than `global`) and `speed` (other than `standard`) raise every token price at Anthropic. A request with one goes only to a route that says what it multiplies the price by (`price.option_multipliers`), is charged and limited at that, and is refused (400, naming the option) when no route does. In a batch they're refused |
+| A reply with no usage | A reply or stream that finishes without saying what it used (some OpenAI-compatible servers) is charged at the gateway's estimate, tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)). A batch result with no usage is charged what was reserved for it |
 | Batch requests | The route's batch price: the live list's batch price, else the provider's published discount (half; Moonshot 40%, xAI 20%), or the route's `price.batch`. On a GPU, the GPU time it took, like live GPU work |
+
+**Pricing what a provider charges on top.** Both are written on the route, and a `price` that sets only these keeps
+the live list's token prices:
+
+```yaml
+models:
+  gpt:
+    routes:
+      - backend: openai
+        model: gpt-x
+        price:
+          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30}   # your provider's prices
+  claude-opus:
+    routes:
+      - backend: anthropic
+        model: claude-opus-x
+        price:
+          option_multipliers: {inference_geo: {us: 1.1}, speed: {fast: 2}}               # likewise
+```
+
+The numbers above show the shape; take the real ones from your provider's price page. A hosted tool is named by its
+type, with OpenAI's dated and preview variants as one (`web_search_preview` is `web_search`; `computer_use_preview`
+is `computer_use`). Image generation is billed by OpenAI by the image's tokens, which the reply doesn't report: price
+a call at what one image costs at the size and quality you allow.
 
 **A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
