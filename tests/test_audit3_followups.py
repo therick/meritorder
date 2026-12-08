@@ -91,7 +91,7 @@ def test_the_shipped_openai_routes_price_web_search_file_search_and_code_interpr
     for r in routes:
         assert r.price is not None and r.price.hosted_tool_per_1k == {
             "web_search": 10, "file_search": 2.5,  # per 1,000 calls
-            # per 1,000 containers, one 20-minute session each, by memory (decision 9x)
+            # per 1,000 containers, one 20-minute session each, by memory (decision 110)
             "code_interpreter": 30, "code_interpreter_4g": 120, "code_interpreter_16g": 480, "code_interpreter_64g": 1920}
         assert r.price.input > 0 and r.price.output > 0  # the live list's token prices are kept
     registry = {"hosted": [{"type": "web_search"}, {"type": "web_search_preview"}, {"type": "file_search"},

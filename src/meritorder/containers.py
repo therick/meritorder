@@ -1,4 +1,4 @@
-"""The memory size of an OpenAI code-interpreter container a request names by id (decision 9x).
+"""The memory size of an OpenAI code-interpreter container a request names by id (decision 110).
 
 OpenAI bills a container per 20-minute session at a price set by its memory. A request that makes a new container says
 the size in the tool (``container.memory_limit``); one that names an existing container (``"container": "cntr_..."``)

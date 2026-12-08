@@ -3084,7 +3084,7 @@ nothing for a `web_search_call`. And a client's own `max_tool_calls` was dropped
 OpenAI's pricing page lists per call, with the page and the date it was read beside them (December 8, 2026). The
 routes are reasoning models, where the preview search tool costs the same $10. Code interpreter is charged by the
 container's size and time, not the call, and image generation and computer use have no per-call price on the page: no
-price is shipped for them, so they still aren't sent (code interpreter is priced by the container since decision 9x,
+price is shipped for them, so they still aren't sent (code interpreter is priced by the container since decision 110,
 below). A hosted call's output item goes back to a Responses client as
 the provider wrote it: it rides beside the message through the Chat Completions layer (`hosted_items`) and is put back
 ahead of the answer, and in a stream as the item's `added` and `done` events when the provider finishes it. The

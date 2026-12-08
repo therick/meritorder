@@ -1327,7 +1327,7 @@ dearest size the route prices and the row is tagged `usage: estimated` ([08](08-
 failed lookup isn't kept, so the next request asks again. Such a request goes only to a route that prices 64 GB, the
 largest size. The per-request limit doesn't wait for the lookup: it counts each code interpreter in the request as one
 container (OpenAI reuses the container a reply's earlier call used), at its size, or 64 GB for one named by id, and
-the rest of the 50 calls at the dearest per-call price ([decision 9x](09-decisions.md)).
+the rest of the 50 calls at the dearest per-call price ([decision 110](09-decisions.md)).
 
 **A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,

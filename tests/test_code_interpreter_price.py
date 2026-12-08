@@ -1,4 +1,4 @@
-"""OpenAI's code interpreter, priced by the container (decision 9x). It was dropped on every route: OpenAI bills it per
+"""OpenAI's code interpreter, priced by the container (decision 110). It was dropped on every route: OpenAI bills it per
 20-minute container session by the container's memory, not per call, so no per-call price could be shipped. Now each
 container a reply used is charged one session at the size the request asked for, or for a container named by id, the
 size the provider's container object gives."""

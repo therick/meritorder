@@ -340,7 +340,7 @@ models:
   # (the page also says sessions are "billed by the minute, with a 5-minute minimum"). The reply doesn't say how long a
   # container ran, so each container a reply used is charged a whole 20-minute session at the size the request asked
   # for (`container.memory_limit`, 1 GB when left out; a container named by id, the size OpenAI gives for it): code_interpreter is per
-  # 1,000 1 GB containers, code_interpreter_4g and so on for the others (decision 9x). Not priced here, so not sent:
+  # 1,000 1 GB containers, code_interpreter_4g and so on for the others (decision 110). Not priced here, so not sent:
   # image generation and computer use (no per-call price is published). The file-search price doesn't cover storage
   # ($0.10 / GB a day), which no request carries.
   # A price here keeps the live list's token prices (docs/06, "Pricing what a provider charges on top").
