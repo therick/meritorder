@@ -730,7 +730,8 @@ class Gateway:
         that may be about one caller's requests don't stop everyone's (backends/base.py)."""
         now = time.time()
         self.metrics.inc("meritorder_failovers_total", {"backend": backend.name, "status": str(e.status)})
-        out = backend.record_failure(now, model, e.status, e.retry_after, e.message, e.body, who)
+        out = backend.record_failure(now, model, e.status, e.retry_after, e.message, e.body, who, said=e.said,
+                                     in_a_row=self.cfg.routing.breaker_soft_failures)
         if out is None:
             return
         scoped = e.status in MODEL_SCOPED_STATUS
@@ -1154,20 +1155,24 @@ class Gateway:
         # Exploration (decision 59): only on live traffic people sent, never one pinned to a backend; never up when a budget
         # is nearly spent.
         explore = not (headers.get("x-meritorder-backend") or principal.internal or principal.tags.get("eval_run"))
-        # Moderation (moderation.py, decision 82): started at a task start, beside routing.
+        # Moderation (moderation.py, decision 82): started beside routing, whenever a person wrote something not read yet.
         mod = team.moderation
         mod_future: asyncio.Future | None = None
         mod_tags: dict[str, str] = {}
         mod_read = 0
         if compacted:
             session.moderated = 0  # the history was rewritten: what a person wrote in it is read again
-        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run") and boundary:
-            if not continuing:
+        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run"):
+            if boundary and not continuing:
                 session.flagged = None  # a new task; one that carries on keeps what its earlier prompts were flagged for
             # Every message a person wrote that hasn't been checked yet, not only the last: a first request can arrive
-            # with a history, and a flagged prompt in it is still the task's prompt.
+            # with a history, and a flagged prompt in it is still the task's prompt. And on any request, not only one
+            # that starts a task: a prompt can arrive beside a tool result, or before an assistant message the client
+            # wrote, and neither is a task start (sessions.is_task_boundary).
             prompt_text, mod_read = moderation.unread(body, session.moderated, mod.read_chars)
-            if prompt_text.strip() and (skip := moderation.skipped(self, team, headers)):
+            if not prompt_text.strip():
+                session.moderated = mod_read  # tool results and the model's turns: nothing a person wrote to look at again
+            elif skip := moderation.skipped(self, team, headers):
                 # The prompt may not go to the moderation backend (the caller's data policy, or the team's backends), so
                 # it isn't sent. A caller must not get past a team's moderation by sending a policy header: refuse
                 # refuses, and route treats the task as flagged.
@@ -1178,7 +1183,7 @@ class Gateway:
                                             f"can't be checked ({skip})", "permission_error")
                 if mod.mode == "route":
                     session.flagged = sorted({*(session.flagged or []), moderation.UNCHECKED})
-            elif prompt_text.strip():
+            else:
                 mod_future = asyncio.ensure_future(moderation.check(self, team, prompt_text))
                 if mod.mode == "shadow":
                     session.moderated = mod_read  # route and refuse: once the result is in (below)
@@ -1232,6 +1237,11 @@ class Gateway:
         if pinned and not (principal.at_least("admin") or principal.tags.get("eval_run")):
             raise GatewayError(403, "only admins can pin a backend with X-MeritOrder-Backend", "permission_error")
         narrowed = self.narrow(decision, team, session, principal, pinned)
+        if narrowed.get("flagged") is False and decision.auto and not route_args["boundary"]:
+            # Flagged in the middle of a task (a prompt beside a tool result), with the session kept on a model that isn't
+            # one of the safe ones: decided again as a task start, so it can move to one.
+            decision = self.router.decide(**{**route_args, "boundary": True})
+            narrowed = self.narrow(decision, team, session, principal, pinned)
         if narrowed.get("flagged") is False:
             raise GatewayError(400, f"this request was flagged by moderation ({what}), and none of the models team '{team.name}' "
                                     "sends flagged requests to (moderation.safe_models) can take it", "invalid_request_error")
@@ -1294,6 +1304,12 @@ class Gateway:
                                         f"above the ${max_usd:,.2f} per-request limit. Lower max_tokens, shorten the context, or use a cheaper model.",
                                    "invalid_request_error")
             decision.candidates = within
+        if not decision.candidates:
+            # A decision made again (above) and then narrowed to nothing: the router refuses a request nothing can serve,
+            # but what's narrowed afterwards can leave none. An answer that says so, not a failed assertion further down.
+            raise GatewayError(503, "no backend is available for this request once the team's rules (moderation, screening, a pinned "
+                                    "backend) and the per-request cost limit are applied; try again later, or ask for another model",
+                               "overloaded_error")
         tags = {**request_tags(headers, principal), **(gateway_tags or {})}
         if decision.floor is not None and "capped at" in decision.floor.reason and "budget_step_down" in decision.floor.reason:
             tags["budget_step_down"] = str(decision.floor.level)  # this task went to cheaper models to save the budget
@@ -2096,7 +2112,7 @@ class Gateway:
             except Exception as e:  # upstream broke mid-stream
                 if isinstance(e, BackendError):  # a stream committed to before it sent anything, which then never did
                     status, error = e.status, e.message
-                    self.backend_failed(ctx.cand.backend, ctx.cand.route.model, e, ctx.cand.model)
+                    self.backend_failed(ctx.cand.backend, ctx.cand.route.model, e, ctx.cand.model, ctx.principal.user_id)
                 elif isinstance(e, CutOff):
                     status, error = 502, f"{ctx.cand.backend.name}: {e}"
                 else:

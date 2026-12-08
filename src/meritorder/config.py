@@ -1517,6 +1517,10 @@ class RoutingConfig(BaseModel):
     shadow_knee: float = 0.6  # self-hosted utilization where the shadow price starts rising
     shadow_floor: float = 0.02  # shadow price below the knee, as a fraction of API price
     max_attempts: int = Field(default=3, ge=1)  # backends tried per request; 0 would try none
+    # A 403 or 404 that may be about one request opens the breaker once several callers see it (decision 92). With one
+    # caller that never happens, so this many of them in a row on a backend (a 404: on one model there), with no success
+    # between, open it too, whoever sent them. 0: only several callers do.
+    breaker_soft_failures: int = Field(default=10, ge=0)
     # A stream is held back until its first content, so a failure before then can go to another backend. A model that
     # reasons for a minute sends none for a minute, and clients and proxies give up on a silent connection: this long
     # after the backend answered, the gateway commits to the stream (headers and what came so far go to the client) and

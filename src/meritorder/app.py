@@ -278,7 +278,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             else:
                 cost = {"price_per_mtok": None if price is None else {
                     "input": price.input, "output": price.output,
-                    "cache_read": price.cache_read if price.cache_read is not None else round(price.input * 0.1, 6)}}
+                    "cache_read": round(price.read(), 6)}}  # the input price where the model has no cache discount
             return {"backend": r.backend, "model": r.model, **datapolicy.facts(b.cfg), **cost, "available": bool(b.available and b.healthy(now))}
 
         def model_row(m) -> dict:

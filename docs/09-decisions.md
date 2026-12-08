@@ -2414,14 +2414,19 @@ show a need. Redacting a percent-encoded or escaped secret (rare in practice; it
 **Why:** a team serving people outside engineering (support bots, an internal assistant) wants to know when prompts ask
 for harm, and to send those only to models trained to handle them, without a guard model in the request path.
 
-**How:** per team, the prompt that starts a task (what a person wrote, never tool results) goes to OpenAI's moderation
-endpoint (`omni-moderation-latest`, free with an OpenAI key). In shadow it runs beside the model call, adding nothing,
+**How:** per team, each new prompt (what a person wrote, never tool results) goes to OpenAI's moderation
+endpoint (`omni-moderation-latest`, free with an OpenAI key). Usually that is the request that starts a task, but the
+check is tied to the text, not to the task start: whatever a person wrote that the session hasn't had read is read on
+the request that brings it. (It was tied to the task start at first. A prompt sent beside a tool result, or before
+an assistant message the client wrote, starts no task and so was never read: a way past `refuse` and `route` for
+anyone who shaped a request that way.) In shadow it runs beside the model call, adding nothing,
 and the row records the categories. To act on it (route, refuse), routing has to know first, so it waits, at most
 `wait_ms` (800 ms; the endpoint usually answers in a few hundred), once per task: the result holds for the task's later
 requests. Route keeps a flagged task to `safe_models`; refuse refuses it. A failed or late check lets the request through,
 tagged: the check never becomes the reason work stops.
 
-**Not chosen:** moderating every request (agent turns are tool results, already the subject of screening), or tool
+**Not chosen:** sending every request to moderation (agent turns are tool results, already the subject of screening;
+a request with nothing new from a person sends nothing), or tool
 results (other people's words, where moderation's categories mean little); a local classifier (the owner's choice: no
 model in the request path); refusing on a failed check (an outage at OpenAI would stop every team using it).
 
@@ -2616,13 +2621,23 @@ event is rebuilt from the fields the gateway read, so the client can't read an e
 did. A 2xx answer that is neither is refused (502), and an event that isn't a JSON-RPC message is dropped. Anything
 with a `result` or `error` is an answer. Every `tools/call` in a request is checked; one without an `id` is refused,
 since it has no answer to carry a refusal and isn't a call in JSON-RPC, and so is a batch that reuses an `id`, where
-answers couldn't be matched to requests. Scans read the whole message, object keys included; the size limits (4 MB,
+answers couldn't be matched to requests. The same holds on the way in (a second audit found the gateway checked the
+request it parsed and then sent the client's bytes): the server is sent the parsed request, serialized again. A
+request that two JSON readers could read differently is refused with a JSON-RPC error and sent nowhere: a key twice
+in one object at any depth (Python keeps the last, others the first), or a key in a message or its `params` that is
+one of the names the checks read (`jsonrpc`, `id`, `method`, `params`, `result`, `error`; `name`, `arguments`) in
+another case, which a reader that matches names without case (Go's `encoding/json`) takes as the same key. So
+`"method": "ping", "Method": "tools/call"` can't be a ping here and a tool call there. `NaN` and `Infinity`, which
+aren't JSON, are refused too. Scans read the whole message, object keys included; the size limits (4 MB,
 32 MB) bound the work. The server's `instructions` are pinned in the same table as tools, under the name
 `(server instructions)`, so the Tools page's review and approval work for them unchanged: recorded under `shadow`,
 left out until approved under `enforce`. Prompt, resource and resource-template listings get the description checks
 (counted, not shown per item), and `prompts/get` and `resources/read` results the key scan.
 
-**Not chosen:** passing unknown content types through (the agent's client decides what a body is, not its label, so the
+**Not chosen:** refusing keys that differ only by case everywhere in a request (a tool's arguments are the tool's
+own: `{"a": 1, "A": 2}` can be real data, and the gateway reads no argument by name); dropping the lookalike key and
+sending the rest (the client meant something by it, and guessing which is how the two readers came to differ);
+passing unknown content types through (the agent's client decides what a body is, not its label, so the
 gateway can't know what it let by); refusing an unparseable event's whole stream (one bad event from a server shouldn't
 end a long call; dropping it is enough); checking an id-less `tools/call` and sending it on (a refusal has nowhere to
 go, and servers needn't act on it); a separate table and console page for instructions (one more thing to review in a
@@ -2668,17 +2683,28 @@ accident or on purpose.
 
 **How:** a 401 opens the breaker as before, and so does a 403 that speaks of the key, permissions, authorization,
 billing or the subscription, and a 404 that speaks of the model or deployment or names the model sent (and either with
-no message at all). Any other 403 or 404 still sends that request to the next backend, but is only counted: the
-breaker opens after 3 of them from at least 2 different callers within 5 minutes, and any success on the backend (for
-a 404, on that model) starts the count again (`backends/base.py`).
+no message at all). What it speaks of is read from the provider's own words, before the gateway adds the backend's
+name or fills an empty body with "upstream error" (which once made an empty 403 read as one with a message). Any
+other 403 or 404 still sends that request to the next backend, but is only counted: the breaker opens after 3 of them
+from at least 2 different callers within 5 minutes, and any success on the backend (for a 404, on that model) starts
+the count again (`backends/base.py`). A failure whose caller isn't known is counted, but isn't a caller of its own.
+
+Where one key or one person makes every request there is no second caller, so that rule alone never opens the breaker
+and never alerts: a revoked key answered 403 in unfamiliar words would be tried first by every request. So the
+breaker also opens after 10 of them in a row on a backend (a 404: on one model there) with no success in between,
+whoever sent them (`routing.breaker_soft_failures`; 0 turns this off).
 
 **Not chosen:** never opening on 403 and 404 (a revoked key that answers 403 with unfamiliar wording, or a deployment
-that's gone, would be tried first by every request forever); a list of each provider's content-refusal messages (the
+that's gone, would be tried first by every request forever); counting callers only (the same, on an install with one
+caller); a time window on the ten in a row (a quiet install's ten failures can be hours apart, and nothing working in
+between is what says the backend is broken); a list of each provider's content-refusal messages (the
 wording changes, and an unknown one would open the breaker: the unsafe way to be wrong); sharing the counts between
 gateways through Redis (each gateway's own breaker is how every other failure is counted).
 
 **Revisit if:** a provider's key or model errors turn out not to match the wording (the breaker then opens later than
-it should, after several callers fail), or one caller with two keys is seen opening breakers on purpose.
+it should, after several callers fail), or one caller is seen opening breakers on purpose: with two keys, or with
+ten refused requests in a row on a backend nobody else is using at that moment (it is skipped for a minute, and the
+first request that works there closes it).
 
 ## 93. An embedding tier stays on the model it first resolved to
 
@@ -2816,3 +2842,30 @@ NetworkPolicy itself (it's only enforced where the network plugin does, and the 
 cluster: the operator knows, the controller can't check).
 
 **Revisit if:** vLLM's events socket gains authentication, or Kubernetes deployments get a gate of their own.
+
+## 99. A price far from the last one is held for a day, counted from when the list first said so
+
+**Why:** a refreshed price below a tenth of the last one, or above ten times it, is more often a list's mistake (a
+unit error, a placeholder) than a price change, and a wrong low price wins every ranking. The hold that catches it
+compared input and output prices only, so a per-page, per-image or cache-read price could fall a thousandfold and be
+applied at once. And its 24 hours started again whenever what the list said changed at all, or when one refresh
+couldn't fetch the list, so a real change on a list that moves a little, or is briefly unreachable, could stay held
+for good.
+
+**How:** every price a route has is compared with its previous one (`catalog.suspect`): token prices with cache
+reads and writes, image and audio tokens, a media model's units, OCR add-ons, each long-prompt tier against what a
+prompt of that length paid before, and batch prices. A unit price that disappears counts as a drop to nothing; a
+cache or media-token price that disappears falls back to the input or text price, so it doesn't. The hold lasts 24
+hours from when the list first said so. While it lasts, a listed price that moves within the bounds of what the list
+said last is the same change: the hold goes on, and nobody is alerted again. A listed price that jumps out of bounds
+again, against what the list said last, starts the 24 hours again and is reported. A refresh that couldn't fetch the
+route's list says nothing either way: the hold is carried over with its start time. `meritorder prices` applies the
+same rules against the file it rewrites.
+
+**Not chosen:** never restarting the hold (a list flapping between two wrong values would have whichever it showed at
+hour 24 applied); restarting on any change (the old behaviour: a price that moves by a cent is never applied);
+comparing only the prices a model's kind uses (lists add fields, and a rule that knows each kind is one more place to
+forget a field).
+
+**Revisit if:** a provider really does cut a price tenfold and a day's wait matters (set the route's `price:` to
+apply it at once), or a list's legitimate changes are often out of bounds.

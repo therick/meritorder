@@ -273,7 +273,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
         except BackendError as e:
             last = e
             if e.retryable or e.status in NEXT_BACKEND_ON:
-                gw.backend_failed(backend, route.model, e, model)
+                gw.backend_failed(backend, route.model, e, model, principal.user_id)
                 continue
             break
         try:
@@ -294,12 +294,12 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
         except BackendError as e:
             last = e
             if e.retryable or e.status in NEXT_BACKEND_ON:
-                gw.backend_failed(backend, route.model, e, model)
+                gw.backend_failed(backend, route.model, e, model, principal.user_id)
                 continue
             break
         except MediaError as e:  # the provider answered with something the gateway can't read
             last = BackendError(502, f"{backend.name}: {e.message}", retryable=True)
-            gw.backend_failed(backend, route.model, last, model)
+            gw.backend_failed(backend, route.model, last, model, principal.user_id)
             continue
         if backend.record_success(route.model):
             gw.spawn(alerts.recovered(gw.state, backend.name, None))

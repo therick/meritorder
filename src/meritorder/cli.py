@@ -1178,6 +1178,17 @@ def cmd_prices(args) -> None:
     cfg = load_config(args.config)
     path, n, missing, data = refresh_prices(cfg)
     print(f"Wrote {n} route prices to {path}")
+    for name, src in (data.get("sources") or {}).items():
+        if not src.get("ok"):
+            print(f"Couldn't fetch prices from {name} ({src.get('error')}): its routes keep the prices the file had.")
+    if data.get("held"):
+        from .live_prices import HOLD_SECONDS, _fmt
+
+        print("Price changes held back (below a tenth of the file's price, or above ten times it: usually a mistake in the list).")
+        print(f"The file keeps the previous price; run this again {HOLD_SECONDS // 3600} hours after the list first said so and it's "
+              "taken, or set the route's price in the config:")
+        for key, h in sorted(data["held"].items()):
+            print(f"  {key}: {_fmt(data['prices'].get(key))} kept; the list says {_fmt(h.get('listed'))}")
     if missing:
         print("Not in their price lists (check the model IDs):")
         for m in missing:

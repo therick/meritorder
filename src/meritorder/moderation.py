@@ -2,7 +2,8 @@
 
 OpenAI's moderation endpoint (``omni-moderation-latest``, free with an OpenAI key) reads what a person wrote (never tool
 results) each time a new prompt arrives: every message of theirs the session hasn't had checked yet, newest first, up to
-``read_chars`` characters. So a first request that arrives with a history has its history read too. It says which of
+``read_chars`` characters. So a first request that arrives with a history has its history read too, and so is a prompt
+on a request that starts no task (one beside a tool result, or before an assistant message the client wrote). It says which of
 its categories the text falls in: harassment, hate, self-harm, sexual, violence, illicit, and their finer kinds.
 ``teams[].moderation.mode``:
 

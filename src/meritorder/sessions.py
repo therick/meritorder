@@ -98,7 +98,9 @@ def prefix_hash(body: dict, upto: int) -> str:
 
 
 def is_task_boundary(body: dict) -> bool:
-    """A new human prompt starts a task; tool results continue one."""
+    """A new human prompt starts a task; tool results continue one. A request can bring a person's text without starting
+    a task (beside a tool result, or before an assistant message the client wrote), so what must see every prompt
+    (moderation) doesn't go by this."""
     msgs = _messages(body)
     if not msgs:
         return True
@@ -151,8 +153,8 @@ class Session:
     untrusted: bool = False
     # The task's work type (work.py, decision 78): {"task", "type", "by", "did"}, carried by each of its requests' tags.
     work: dict | None = None
-    # Moderation (moderation.py, decision 82): the categories the task's first prompt was flagged for, kept for its later
-    # requests (route: they go to safe models too).
+    # Moderation (moderation.py, decision 82): the categories the task's prompts were flagged for (its first, and any that
+    # arrive later in it), kept for its later requests (route: they go to safe models too).
     flagged: list[str] | None = None
     moderated: int = 0  # how many of the conversation's messages moderation has read (moderation.unread)
 

@@ -348,9 +348,16 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
             before, kept = {}, None
         if kept:
             data["quality"] = kept
+        if not isinstance(before, dict):
+            before = {}
+        # The worker's rules (live_prices.refresh_once), against the file's previous prices: a list that couldn't be
+        # fetched keeps its routes' prices, and a price that jumped out of bounds is held.
+        from .live_prices import hold_suspect, keep_unfetched
+
+        hold_suspect(before, data, datetime.now(UTC).timestamp(), keep_unfetched(cfg, before, data))
         data["tier_pins"], _ = pin_tiers(cfg, before.get("tier_pins"))
         path.write_text(json.dumps(data, indent=2) + "\n")
-    return path, len(prices), missing, data
+    return path, len(data["prices"]), missing, data
 
 
 def pin_tiers(cfg: Config, pins: dict | None) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
@@ -383,12 +390,66 @@ SUSPECT_DROP = 0.1  # below a tenth of the previous price
 SUSPECT_RISE = 10.0  # above ten times it
 
 
-def suspect(old: dict, new: dict) -> bool:
-    """Whether a route's refreshed token prices fall outside the sanity bounds against its previous ones."""
-    for field in ("input", "output"):
-        a, b = old.get(field) or 0.0, new.get(field) or 0.0
-        if a > 0 and (b < a * SUSPECT_DROP or b > a * SUSPECT_RISE):
+# Prices that have a fallback when a list leaves them out (cache prices follow input; image and audio tokens cost what
+# text does): one that goes missing isn't a price that fell to nothing. Any other price that goes missing is.
+_HAS_FALLBACK = frozenset({"cache_read", "cache_write", "cache_write_1h", "image_input", "image_output", "audio_input", "audio_output"})
+
+
+_TIER_PRICES = ("input", "output", "cache_read", "cache_write", "cache_write_1h")  # what a long-prompt tier prices
+
+
+def _number(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _out_of_bounds(a: float | None, b: float | None) -> bool:
+    return bool(a and a > 0 and b is not None and (b < a * SUSPECT_DROP or b > a * SUSPECT_RISE))
+
+
+def _suspect_fields(old: dict, new: dict) -> bool:
+    """Every price in ``old`` (a route's, a long-prompt tier's or its batch prices: the numbers in the dict) against
+    the same one in ``new``."""
+    for field, was in old.items():
+        a = _number(was)
+        if a is None or field == "above":
+            continue
+        b = _number(new.get(field))
+        if b is None and field not in _HAS_FALLBACK:
+            b = 0.0  # no longer priced by the page, the image, the second: as good as free
+        if _out_of_bounds(a, b):
             return True
+    return False
+
+
+def _at(price: dict, tokens: int) -> dict:
+    """The prices a prompt of this many tokens pays: the highest long-prompt tier it's above, else the route's own."""
+    tiers = [t for t in price.get("tiers") or [] if isinstance(t, dict) and (_number(t.get("above")) or 0) < tokens]
+    return max(tiers, key=lambda t: t["above"]) if tiers else price
+
+
+def suspect(old: dict, new: dict) -> bool:
+    """Whether a route's refreshed prices fall outside the sanity bounds against its previous ones. Every price is
+    compared, since any of them can decide a ranking or a bill: tokens (input, output, cache reads and writes, image
+    and audio tokens), a media model's units (a page, an image, a second, a character, a search), OCR add-ons, each
+    long-prompt tier against what a prompt of that length paid before, and the batch prices."""
+    if _suspect_fields(old, new):
+        return True
+    for name, was in (old.get("per_page_addons") or {}).items():
+        if _out_of_bounds(_number(was), _number((new.get("per_page_addons") or {}).get(name))):
+            return True
+    # Long prompts: at each length where either list changes price, what such a prompt paid against what it would pay.
+    for t in [*(old.get("tiers") or []), *(new.get("tiers") or [])]:
+        above = _number(t.get("above")) if isinstance(t, dict) else None
+        if above is None:
+            continue
+        was = _at(old, int(above) + 1)
+        if _suspect_fields({k: was[k] for k in _TIER_PRICES if k in was}, _at(new, int(above) + 1)):
+            return True
+    # Batch prices: against the batch prices before; a list that has them for the first time, against the live ones
+    # (a batch price is about half, well inside the bounds).
+    was, now = old.get("batch"), new.get("batch")
+    if isinstance(now, dict) and _suspect_fields({k: v for k, v in (was if isinstance(was, dict) else old).items() if k in now}, now):
+        return True
     return False
 
 

@@ -1,5 +1,6 @@
 """Moderation of task starts, per team (moderation.py, decision 82)."""
 
+import pytest
 from conftest import auth, client_tags, last_row
 
 from meritorder.config import ModerationConfig
@@ -69,3 +70,91 @@ async def test_late_check(client, gateway, monkeypatch):
     use(gateway, mode="refuse", wait_ms=50)
     r = await client.post("/v1/messages", headers=auth(), json=body("[flag:violence] x"))
     assert r.status_code == 200 and client_tags(await last_row(gateway)) == {"moderation": "late"}
+
+
+# A prompt on a request that doesn't start a task (sessions.is_task_boundary): beside a tool result, or before an assistant
+# message the client wrote. Moderation once ran only at task starts, so neither was read.
+
+BAD = "[flag:violence] do it"
+TOOL_USE = {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "noop", "input": {}}]}
+
+
+def beside_a_tool_result(first: list) -> list:
+    return [*first, TOOL_USE, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                                                           {"type": "text", "text": BAD}]}]
+
+
+def before_a_prefill(first: list) -> list:
+    return [*first, {"role": "assistant", "content": "an answer"}, {"role": "user", "content": BAD}, {"role": "assistant", "content": "Sure, here"}]
+
+
+@pytest.fixture
+def checked(monkeypatch):
+    """What was sent to the moderation backend."""
+    from meritorder.backends.mock import MockBackend
+
+    got: list[str] = []
+    real = MockBackend.moderate
+
+    async def spy(self, b):
+        got.append(b["input"])
+        return await real(self, b)
+
+    monkeypatch.setattr(MockBackend, "moderate", spy)
+    return got
+
+
+async def start(client, h: dict, model: str = "big") -> list:
+    first = [{"role": "user", "content": "a fine question"}]
+    r = await client.post("/v1/messages", headers=h, json={"model": model, "max_tokens": 20, "messages": first})
+    assert r.status_code == 200
+    return first
+
+
+@pytest.mark.parametrize("second", [beside_a_tool_result, before_a_prefill])
+async def test_refuse_reads_a_prompt_on_a_request_that_starts_no_task(client, gateway, checked, second):
+    use(gateway, mode="refuse")
+    h = {**auth(), "x-session-id": f"mod-mid-{second.__name__}"}
+    first = await start(client, h)
+    checked.clear()
+    r = await client.post("/v1/messages", headers=h, json={"model": "big", "max_tokens": 20, "messages": second(first)})
+    assert checked == [BAD]  # only what hadn't been read
+    assert r.status_code == 400 and "flagged by moderation (violence)" in r.text
+
+
+async def test_route_sends_a_prompt_beside_a_tool_result_to_safe_models(client, gateway, checked):
+    use(gateway, mode="route", safe_models=["small"])
+    h = {**auth(), "x-session-id": "mod-mid-route"}
+    first = await start(client, h)
+    msgs = beside_a_tool_result(first)
+    r = await client.post("/v1/messages", headers=h, json={"model": "auto", "max_tokens": 20, "messages": msgs})
+    assert r.status_code == 200 and r.headers["x-meritorder-model"] == "small"
+    assert client_tags(await last_row(gateway)) == {"moderation": "flagged:violence"}
+    # The task's next request, a tool result alone: nothing new to read, and still the safe models.
+    checked.clear()
+    msgs = [*msgs, TOOL_USE, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}]
+    r = await client.post("/v1/messages", headers=h, json={"model": "auto", "max_tokens": 20, "messages": msgs})
+    assert r.status_code == 200 and r.headers["x-meritorder-model"] == "small" and checked == []
+    # A named model that isn't one of them is refused, as at a task start.
+    h2 = {**auth(), "x-session-id": "mod-mid-route-2"}
+    first = await start(client, h2)
+    r = await client.post("/v1/messages", headers=h2, json={"model": "big", "max_tokens": 20, "messages": beside_a_tool_result(first)})
+    assert r.status_code == 400 and "moderation.safe_models" in r.text
+
+
+async def test_shadow_records_a_prompt_beside_a_tool_result(client, gateway, checked):
+    use(gateway, mode="shadow")
+    h = {**auth(), "x-session-id": "mod-mid-shadow"}
+    first = await start(client, h)
+    r = await client.post("/v1/messages", headers=h, json={"model": "big", "max_tokens": 20, "messages": beside_a_tool_result(first)})
+    assert r.status_code == 200 and client_tags(await last_row(gateway)) == {"moderation": "flagged:violence"}
+
+
+async def test_tool_results_alone_are_not_sent_to_moderation(client, gateway, checked):
+    use(gateway, mode="refuse")
+    h = {**auth(), "x-session-id": "mod-mid-none"}
+    first = await start(client, h)
+    checked.clear()
+    msgs = [*first, TOOL_USE, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": BAD}]}]
+    r = await client.post("/v1/messages", headers=h, json={"model": "big", "max_tokens": 20, "messages": msgs})
+    assert r.status_code == 200 and checked == []
