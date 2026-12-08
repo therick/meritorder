@@ -59,6 +59,13 @@ def ok(body: Any, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, media_type="application/scim+json")
 
 
+def wants_members(request: Request) -> bool:
+    """False when the request names ``members`` in ``excludedAttributes`` (RFC 7644 §3.9). Entra sends it on every group
+    it reads before an update (``GET /Groups/{id}?excludedAttributes=members``): a large group's member list each time."""
+    excluded = request.query_params.get("excludedAttributes") or ""
+    return "members" not in {a.strip().lower() for a in excluded.split(",")}
+
+
 def truthy(v: Any) -> bool:
     return v.strip().lower() == "true" if isinstance(v, str) else bool(v)
 
@@ -315,7 +322,7 @@ def build_router(gateway) -> APIRouter:
     async def list_groups(request: Request):
         if (err := authorized(request)) is not None:
             return err
-        members = "members" not in (request.query_params.get("excludedAttributes") or "")
+        members = wants_members(request)
         groups = await gateway.store.scim_groups()
         flt = request.query_params.get("filter")
         if flt:
@@ -348,7 +355,7 @@ def build_router(gateway) -> APIRouter:
         if (err := authorized(request)) is not None:
             return err
         g = await gateway.store.scim_group(gid)
-        return ok(group_resource(g, request)) if g else scim_error(404, "no such group")
+        return ok(group_resource(g, request, wants_members(request))) if g else scim_error(404, "no such group")
 
     async def _set_members(g: dict, members: list[str], request: Request, external_id: str | None) -> JSONResponse:
         """``external_id``: what the group's was before this request. If it changed, the group maps to another team or

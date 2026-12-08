@@ -207,6 +207,19 @@ async def test_group_errors_and_filters(client, scim):
     assert "members" in full and full["meta"]["location"].endswith(f"/Groups/{g['id']}")
 
 
+async def test_excluded_members_on_a_single_group(client, scim):
+    """Entra reads a group with GET /Groups/{id}?excludedAttributes=members before each update (seen live)."""
+    await make_user(client, "u-1")
+    g = await make_group(client, "Research", "grp-research", members=["u-1"])
+    one = (await client.get(f"/scim/v2/Groups/{g['id']}?excludedAttributes=members", headers=SCIM)).json()
+    assert "members" not in one and one["externalId"] == "grp-research" and one["displayName"] == "Research"
+    for q in ("displayName,members", "Members"):
+        assert "members" not in (await client.get(f"/scim/v2/Groups/{g['id']}?excludedAttributes={q}", headers=SCIM)).json()
+    assert (await client.get(f"/scim/v2/Groups/{g['id']}", headers=SCIM)).json()["members"] == [{"value": "u-1"}]
+    listed = (await client.get("/scim/v2/Groups?excludedAttributes=members", headers=SCIM)).json()["Resources"][0]
+    assert "members" not in listed
+
+
 async def test_paging_parameters(client, scim):
     for i in range(3):
         await make_group(client, f"G{i}")

@@ -5,10 +5,14 @@ This doc covers who can call the gateway (keys, sign-in, teams and roles) and ho
 
 **What's been checked.** Token verification runs in CI with a real signing key: expired, forged,
 wrong audience or issuer, algorithm confusion, and tokens shaped like Google's. Budgets, limits and
-safeguards are tested in CI against both in-memory storage and real Redis and Postgres. Sign-in,
-group mapping and SCIM have **not** been run against a real Entra tenant, and Google sign-in and
-Google Groups have not been run against a real Workspace domain. Those calls are written from the
-providers' docs and tested against mocks.
+safeguards are tested in CI against both in-memory storage and real Redis and Postgres. On 8 December
+2026 the console's Entra sign-in and SCIM provisioning were run against a real Entra tenant (a non-gallery
+enterprise application, as set up below): sign-in made the record under the object ID with the group's team
+and role; provisioning found that record instead of making a second; a group arrived with its `externalId`,
+renaming it changed nothing, and leaving it lowered team and role; disabling the person in Entra disabled the
+record, ended their session and refused their next sign-in. `meritorder login` (device code) and Entra tokens
+used directly as bearer tokens weren't part of that run. Google sign-in and Google Groups have not been run
+against a real Workspace domain; those calls are written from Google's docs and tested against mocks.
 
 ## Getting a key into pi and Claude Code
 
@@ -100,6 +104,24 @@ Sign-in switches on when `MERITORDER_OIDC_ISSUER` and `MERITORDER_OIDC_CLIENT_ID
 map group IDs to teams and roles in `auth.oidc` in the config; SCIM provisioning (below) disables
 people when they leave. Google needs a little more: see [Signing in with Google](#signing-in-with-google),
 and [Google Groups](#google-groups) to map Google groups the same way.
+
+**Setting up Entra.** One application does sign-in and SCIM:
+
+1. Entra → Enterprise applications → New application → **Create your own application** → "Integrate any other
+   application you don't find in the gallery (Non-gallery)". This makes both the app registration (sign-in) and
+   the enterprise application (Provisioning, and who is assigned).
+2. `MERITORDER_OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0` and `MERITORDER_OIDC_CLIENT_ID` = the
+   app registration's Application (client) ID.
+3. App registration → Token configuration → **Add groups claim** → Security groups. Without it the ID token has no
+   `groups` claim and `team_from_groups` / `role_from_groups` don't apply at sign-in (SCIM still applies them).
+4. App registration → API permissions: if your tenant doesn't let users consent to apps (Enterprise applications →
+   Consent and permissions), **Grant admin consent** for Microsoft Graph's `openid`, `profile`, `email` and
+   `offline_access`; otherwise people get Entra's "Need admin approval" page instead of signing in.
+5. For the console's button, the redirect URI and secret in [SSO in the browser](#sso-in-the-browser); for
+   `meritorder login`, Authentication → "Allow public client flows" on.
+
+A person's record is keyed by their object ID (the token's `oid`) and shows their user principal name as the email
+address (the `preferred_username` claim): Entra sends no `email` claim for an account without a mailbox.
 
 The issuer must be an `https://` URL, and so must the address it serves its signing keys from: the
 configuration doesn't load with a plain `http://` issuer unless it's `localhost` (a test identity
@@ -748,13 +770,29 @@ disabled them on the People page. To keep someone out, disable or remove them in
 
 Setup, in Entra → Enterprise applications → your app → Provisioning:
 
-1. Provisioning mode Automatic; Tenant URL `https://<gateway>/scim/v2`, Secret token = `MERITORDER_SCIM_TOKEN`.
+1. Provisioning mode Automatic; Tenant URL `https://<gateway>/scim/v2`, Secret token = `MERITORDER_SCIM_TOKEN`;
+   Test Connection. The gateway must be reachable from the internet: Entra's provisioning service calls it.
 2. **Map the object ID to `externalId`. This step is required.** Attribute mapping → Provision Microsoft Entra ID
    Users → the row whose target is `externalId` → set its source attribute to `objectId` (Entra's default is
    `mailNickname`). Sign-in knows a person by their object ID (the token's `oid`), and SCIM knows them by
    `externalId`; they must be the same value, or one person gets two records.
 3. Leave the group mapping as Entra ships it: `objectId` → `externalId`, `displayName`, `members`.
-4. Assign the groups to provision, and start provisioning.
+4. Assign the groups to provision (Users and groups; assigning a group needs Entra ID P1 or P2, otherwise assign
+   people one by one), and start provisioning. Provision on demand, on the same page, sends one person or one
+   group (with up to five of its members) at once, to check the setup without waiting for a cycle.
+
+What Entra does with these mappings:
+
+- **Matching.** Entra looks a person up by `userName` (their user principal name) before creating them, and the
+  gateway answers with the record that has that email address. Someone who signed in before they were provisioned
+  keeps that record (same object ID); nothing new is made.
+- **Groups** are matched by `displayName` the first time and by the gateway's id after that, so renaming a group in
+  Entra renames it here and changes no one's team or role (the mappings use `externalId`).
+- **Leaving a group** removes the membership here, and their team and role are recomputed. If that group was how
+  they were assigned to the app, they're out of scope as well, and Entra deactivates them: their record is disabled.
+- **Disabling** someone in Entra (Account enabled: No) sends `active: false` on the next cycle, even though Entra's
+  `active` mapping only names `IsSoftDeleted`; enabling them sends `active: true`, and their record is enabled
+  again. Sign-in is refused while it's disabled.
 
 **How SCIM groups map.** `team_from_groups` and `role_from_groups` are keyed by the group's Entra object ID, as
 for sign-in. A SCIM group counts by its `externalId` only. Its display name never counts: a group's owner
