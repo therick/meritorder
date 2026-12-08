@@ -194,7 +194,14 @@ mode 600, next to <code>credentials.json</code>, which also records the gateway 
 the key file at request time (<code>!cat ...</code> for pi, <code>apiKeyHelper</code> for Claude Code), so logging in again
 rotates the key without touching them. pi is configured to send its session ID as <code>x-session-id</code> and
 to add cache breakpoints, which Merit Order uses for sticky routing and caching. <code>setup pi</code> keeps the
-previous <code>models.json</code> as <code>models.json.bak</code>.</p>
+previous <code>models.json</code> as <code>models.json.bak</code>. A backup has the mode of the file it copies (a settings file
+that is 600 because it holds a token gets a 600 backup), and the key file's folder is 700.</p>
+<p>These commands take the gateway's address and the key from <code>--gateway</code> and <code>--key</code>, from
+<code>MERITORDER_URL</code> and <code>MERITORDER_API_KEY</code> in your shell's environment, or from what <code>meritorder login</code>
+saved, in that order. They never read a <code>.env</code> in the folder you run them in: a repository you cloned
+can't choose where your key is sent. (The commands that run or administer an install, such as <code>serve</code>,
+<code>worker</code>, <code>migrate</code>, <code>keys</code> and <code>accounts</code>, do read <code>.env</code> there, except for those two variables. A file
+you name yourself with <code>MERITORDER_ENV_FILE</code> is read by every command.)</p>
 <p><code>setup --key &lt;key&gt;</code> saves that key to the key file when it differs from the one there (the harnesses read
 the file, not the flag). A harness config that isn't valid JSON or TOML is left as it is, and setup says
 which file to fix.</p>
@@ -272,6 +279,11 @@ and role, which drive budgets, policy, and reports. Unknown, revoked, or expired
 map group IDs to teams and roles in <code>auth.oidc</code> in the config; SCIM provisioning (below) disables
 people when they leave. Google needs a little more: see <a href="#signing-in-with-google">Signing in with Google</a>,
 and <a href="#google-groups">Google Groups</a> to map Google groups the same way.</p>
+<p>The issuer must be an <code>https://</code> URL, and so must the address it serves its signing keys from: the
+configuration doesn't load with a plain <code>http://</code> issuer unless it's <code>localhost</code> (a test identity
+provider). The signing keys are fetched when a token names a key the gateway doesn't know, at most
+once every 30 seconds, and again after an hour; a token naming an unknown key in between is refused
+without a call to the identity provider.</p>
 <h2 id="signing-in-to-the-console">Signing in to the console</h2>
 <p>People sign in to the console as themselves and get a session; keys are for harnesses, CI and services
 (<a href="decisions.html#69-people-sign-in-to-the-console-with-an-account-a-password-here-or-sso-not-a-pasted-key-keys-are-for-harnesses-and-services">decision 69</a>).</p>
@@ -356,6 +368,11 @@ directly:</p>
 docker compose exec gateway meritorder accounts create pat@example.com --link --url http://localhost:8080   # prints an invite link
 docker compose exec gateway meritorder accounts reset pat@example.com --url http://localhost:8080          # prints a reset link
 </code></pre>
+<p><code>accounts create</code> for someone who already exists keeps their team and role unless <code>--team</code> or <code>--role</code> names
+new ones. Changing either ends what they had open, as on the People page: open password links, sessions, and
+keys from <code>meritorder login</code>. With <code>--link</code>, someone who has a password gets a reset link. A password is checked
+before anything is written (a refused one creates nobody), against <code>auth.local.min_password_length</code> as the
+gateways have it.</p>
 <p>A static admin key from the environment or the config file keeps working after that. Outside a laptop, take it out
 once people have their own accounts and restart the gateway: anyone who has it can do anything.</p>
 <p><strong>Sessions.</strong> A session is a random token in an <code>HttpOnly</code>, <code>SameSite=Strict</code> cookie: <code>mo_session</code> over plain HTTP,
@@ -392,7 +409,9 @@ six-digit code from an authenticator app (1Password, Apple Passwords, Google Aut
 console and in <code>meritorder login</code> (<a href="decisions.html#73-two-factor-sign-in-for-local-accounts-authenticator-codes-and-recovery-codes">decision 73</a>).
 People who sign in with SSO get two-factor from their identity provider instead.</p>
 <ul>
-<li><strong>Turning it on:</strong> the console shows a QR code to scan, an <code>otpauth://</code> link (opening it on the phone or Mac with the
+<li><strong>Turning it on</strong> takes a console session opened with your password (or SSO), not an API key or a console
+  opened with one: whoever holds one of your keys can't put their own authenticator on your account.
+  The console shows a QR code to scan, an <code>otpauth://</code> link (opening it on the phone or Mac with the
   app adds the account) and the key to type in; entering the code the app shows turns it on, ends your other sessions, and shows ten recovery codes,
   once. Each recovery code signs you in once in place of a code.</li>
 <li><strong>Codes:</strong> the standard time-based kind (SHA-1, 6 digits, 30 seconds), accepted one step either side for clock drift;
@@ -503,8 +522,11 @@ nothing and train on nothing.</p>
 X-MeritOrder-Zero-Retention: required
 </code></pre>
 <p>Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
-of the choice, as a team's <code>allowed_backends</code> would be. If nothing is left, the request is refused with <code>403</code> and a
-message starting <code>data_policy:</code> that names each route's reason. Embeddings follow the same rules, and so does every
+of the choice, as a team's <code>allowed_backends</code> would be. If the policy refused every route, the request is refused with
+<code>403</code> and a message starting <code>data_policy:</code> that names each route's reason. If a route the policy allows is only down,
+busy or being skipped after a failure, that's an outage and not a refusal: <code>auto</code> moves a session to another model the
+policy allows, and otherwise the answer is a <code>503</code> with <code>Retry-After</code> that says what's wrong with that route and which
+routes the policy left out. Embeddings follow the same rules, and so does every
 request of a batch, embeddings included (the headers go on the call that creates the batch).</p>
 <p>The gateway's own calls about a request follow its policy too, and the team's <code>allowed_backends</code>, since they carry
 the request's text: <code>/v1/messages/count_tokens</code> (counted by the gateway when no allowed backend can count it),
@@ -712,7 +734,9 @@ turn), embedding inputs, <code>count_tokens</code> and batch requests:</p>
 <p>The marker's hex is the start of the secret's SHA-256, so the same secret gets the same marker on every turn and every
 gateway: the conversation's bytes don't change turn to turn and the prompt cache keeps hitting, and the model can still
 tell two keys apart. A marker the model repeats is left as it is. Thinking blocks (their signature covers their text),
-images, documents and encrypted reasoning aren't changed.</p>
+images, encrypted reasoning, and documents sent as base64, a file id or a URL aren't changed. A document sent as text
+is scanned like any other text. Inside a tool call's input every string is scanned, whatever its key is called (a
+<code>url</code> argument holding a database URL with a password).</p>
 <p>Requests carrying a secret are tagged <code>screen_redacted</code> (the kinds, joined with <code>+</code>); <code>meritorder_secrets_redacted_total</code>
 counts them by kind and team (a secret in the history counts on each request that carries it), and
 <code>meritorder_secrets_blocked_total</code> the refused requests. Scanning takes about 1.5 ms a turn for a 500 KB agent
@@ -857,7 +881,14 @@ request screening recognizes its tools (<code>mcp__&lt;server&gt;__&lt;tool&gt;<
 gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would look like its Merit Order key was wrong.</p>
 <p><strong>What the gateway checks.</strong></p>
 <ul>
-<li><strong>Who may use what.</strong> Tools a team may not use are left out of its tool lists, and calls to them are refused.</li>
+<li><strong>Who may use what.</strong> Tools a team may not use are left out of its tool lists, and calls to them are refused. An
+  exclusion (<code>!linear/delete_*</code>) matches whatever the case of the name a call sends.</li>
+<li><strong>Only tools the server lists.</strong> A call is sent on only when it names a tool exactly as the server lists it: the
+  allow-list and the pins are checked against that name, and a server that matches names loosely would otherwise run
+  a tool under a spelling nothing was checked for. The gateway keeps the names from the tool lists it passes to
+  clients (for a day, in Redis); when it holds none, it asks the server for its list itself before the call, as the
+  caller. A name that isn't listed is refused (<code>not_listed</code> in the call log), and so is a call when the list can't
+  be read (<code>list_unavailable</code>).</li>
 <li><strong>Pinned tool definitions.</strong> The first time a tool is listed, its name, title, description, schemas and annotations
   are hashed and kept. A server that later changes a tool (the "rug pull", where a description is rewritten to steer
   the agent) is recorded as <code>changed</code>. With <code>pinning: enforce</code> the changed tool is hidden, and calls to it refused, until
@@ -885,7 +916,8 @@ gateway (401 or 403), the agent gets a 502 that says so, not a 401 that would lo
   message or its <code>params</code> that is <code>jsonrpc</code>, <code>id</code>, <code>method</code>, <code>params</code>, <code>result</code>, <code>error</code>, <code>name</code> or <code>arguments</code> in
   another case (<code>Method</code>, <code>Name</code>). Some servers match names without case or take the first of two keys, and would run
   a call the checks never saw. A tool's own arguments may use any names.</li>
-<li><strong>A per-person limit</strong> on tool calls a minute.</li>
+<li><strong>A per-person limit</strong> on tool calls a minute, and limits on particular tools. A call the gateway refused before
+  it reached these (a tool the team may not use, a key in its arguments) counts against none of them.</li>
 <li><strong>Sessions.</strong> A server's session ID is bound to the person who opened it; anyone else presenting it gets a 404.</li>
 </ul>
 <p>A refused call comes back as a tool result with <code>isError: true</code> and the reason, so the agent can read it and tell the
@@ -988,6 +1020,9 @@ tool that runs skills goes too. Everything else in the request is untouched. The
 every turn, so the prompt cache's prefix doesn't change; only changing the policy mid-session does, once. Requests
 with something left out are tagged <code>agent_tools=removed:&lt;n&gt;</code> (shadow: <code>would_remove:&lt;n&gt;</code>), and
 <code>meritorder_agent_tools_removed_total</code> counts it by team and kind.</p>
+<p>The Tools page's list of what agents offered is bounded, since the names come from requests: a team's list
+keeps at most 2,000 names (the ones seen longest ago go first), a name not seen for 30 days goes, and a name
+over 200 characters isn't listed (the policy still applies to it).</p>
 <p><strong>What it can't do.</strong> It limits what an agent is offered, not what a person can do on their own machine: a skill the
 person names themselves (<code>/skill</code>, <code>$skill</code>) reaches the model as their own message, an agent can still read a skill's
 file with its file tools, and an MCP server named like an allowed one passes. To make sure agents only use your
@@ -1078,17 +1113,51 @@ unless their team lists that role in <code>stored_responses.readers</code>.</p>
 <p><strong>SCIM provisioning</strong> (<code>/scim/v2</code>, enabled by <code>MERITORDER_SCIM_TOKEN</code>): Entra pushes people and
 group changes as they happen. Group membership recomputes team and role with the same mappings as
 sign-in (an admin's pin still wins), and anyone deactivated or removed in Entra is disabled at once:
-their keys stop working within a minute (spend history is kept), and anything they kept in the Responses
-API's stored mode is deleted. SCIM's <code>active</code> flag works both ways: if Entra later sends the person as active
-again, they are enabled again, even if an admin disabled them on the People page. To keep someone out, disable
-or remove them in Entra too.</p>
+their keys stop working within a minute (spend history is kept), their console sessions and agents'
+sign-ins end, and anything they kept in the Responses API's stored mode is deleted. SCIM's <code>active</code> flag
+works both ways: if Entra later sends the person as active again, they are enabled again, even if an admin
+disabled them on the People page. To keep someone out, disable or remove them in Entra too.</p>
+<p>Setup, in Entra → Enterprise applications → your app → Provisioning:</p>
+<ol>
+<li>Provisioning mode Automatic; Tenant URL <code>https://&lt;gateway&gt;/scim/v2</code>, Secret token = <code>MERITORDER_SCIM_TOKEN</code>.</li>
+<li><strong>Map the object ID to <code>externalId</code>. This step is required.</strong> Attribute mapping → Provision Microsoft Entra ID
+   Users → the row whose target is <code>externalId</code> → set its source attribute to <code>objectId</code> (Entra's default is
+   <code>mailNickname</code>). Sign-in knows a person by their object ID (the token's <code>oid</code>), and SCIM knows them by
+   <code>externalId</code>; they must be the same value, or one person gets two records.</li>
+<li>Leave the group mapping as Entra ships it: <code>objectId</code> → <code>externalId</code>, <code>displayName</code>, <code>members</code>.</li>
+<li>Assign the groups to provision, and start provisioning.</li>
+</ol>
+<p><strong>How SCIM groups map.</strong> <code>team_from_groups</code> and <code>role_from_groups</code> are keyed by the group's Entra object ID, as
+for sign-in. A SCIM group counts by its <code>externalId</code> only. Its display name never counts: a group's owner
+chooses the name, and any member of the directory may be able to create a group. A group sent without an
+<code>externalId</code> maps to nothing.</p>
+<p><strong>If step 2 was missed.</strong> Someone provisioned before their first sign-in then has two records: one from SCIM
+(id: their mail nickname) and one from sign-in (id: their object ID), which their keys belong to. The gateway
+handles this as far as it safely can, by the email address the two records share:</p>
+<ul>
+<li>Creating a person whose <code>externalId</code> isn't an object ID (with an Entra issuer) logs a warning and raises an
+  alert, once a day, that says what to change.</li>
+<li>Deactivating or deleting the person in Entra disables every record with their email address, revokes the
+  other records' keys and ends their sessions. Reactivating them in Entra enables only the record SCIM knows;
+  an admin enables the other on the People page.</li>
+<li>Someone deactivated before they ever signed in has no sign-in record to disable. Their first sign-in is then
+  refused (403, naming the disabled record): no new record is made for an id whose email address, as the
+  directory gives it, is a disabled record's. This holds for any disabled record with that address, whoever
+  disabled it. A record sign-in made earlier is not refused by this; it was disabled with the other, and an admin
+  who enabled it since meant to.</li>
+<li>A group change that lowers their role lowers it on the other record too. It never raises a role or moves a
+  team there: a match by email address must not give anyone access. Their next sign-in sets team and role from
+  their own token's groups.</li>
+</ul>
+<p>Fix the mapping and restart provisioning: Entra then finds each person by email and updates the record sign-in
+made. The records with nickname ids stay; disable them on the People page.</p>
+<p>Neither sign-in nor SCIM creates a person whose id is the user of a static key in the config file, or <code>admin</code>
+(the bootstrap key's): the key would start acting as that person. Rename the static key's user instead.</p>
 <p><strong>Entra group overage.</strong> A person in more than 200 groups gets a token without the <code>groups</code> claim (Entra
 puts a pointer to Microsoft Graph in <code>_claim_names</code> instead). The gateway doesn't call Graph, so their group
 mappings don't apply: they get the email mappings and <code>default_team</code>, and the gateway logs a warning naming
 them. Configure the app registration to send only groups assigned to the application ("Groups assigned to the
-application" in Token configuration), or map them by email, or provision them with SCIM.
-Setup: Entra → Enterprise applications → your app → Provisioning → Automatic; Tenant URL
-<code>https://&lt;gateway&gt;/scim/v2</code>, Secret token = <code>MERITORDER_SCIM_TOKEN</code>.</p>
+application" in Token configuration), or map them by email, or provision them with SCIM (setup above).</p>
 <h2 id="signing-in-with-google">Signing in with Google</h2>
 <p>Google sign-in uses the same <code>meritorder login</code> (device code) and the same <code>/auth/exchange</code> as Entra.
 Google's tokens and login flow differ in a few ways, and the gateway handles each:</p>
@@ -1259,8 +1328,8 @@ the metadata server gives a token with the broader <code>cloud-platform</code> s
 Identity does), the Cloud Identity API accepts that too, and the service account can still only read
 groups: that's all its role allows. Keys and tokens are never logged or stored.</p>
 <p><strong>When groups are read.</strong> At sign-in, and again for people using the gateway: anyone who made a
-request since their groups were last read is read again once <code>refresh_seconds</code> (60) have passed, by
-one gateway at a time. A removal reaches the user record then, and every gateway's key cache within a
+request, or used the console signed in with Google, since their groups were last read is read again
+once <code>refresh_seconds</code> (60) have passed, by one gateway at a time. A removal reaches the user record then, and every gateway's key cache within a
 minute after, as when SCIM brings an Entra group change: about two minutes in all by default. People
 who stop using the gateway aren't read until they're back. Each reading is one call to Google per
 person (and a page per 1,000 groups). People who signed in with Google before groups were turned on
@@ -1355,6 +1424,12 @@ operator allows (the YAML file on disk is the operator's and isn't checked; <cod
 elsewhere) is refused with a message saying what the field may read. The operator adds names in the gateways'
 environment: <code>MERITORDER_CONFIG_SECRET_ENVS</code> for secret fields and <code>MERITORDER_CONFIG_ENVS</code> for <code>${NAME}</code> elsewhere
 (comma-separated, a trailing <code>*</code> for a prefix). Restoring an old version applies the same rules.</p>
+<p>A <code>*_env</code> or <code>*_file</code> field holds the variable's name or the file's path written out in full: <code>${NAME}</code> inside one
+is refused, since it would be expanded after the check and the file read wouldn't be the file checked. A file is
+checked again each time it's read, with symlinks and <code>..</code> resolved then: one that no longer resolves to an allowed
+file inside <code>MERITORDER_SECRETS_DIR</code> isn't read, and the backend counts as having no key. That also covers a
+version stored before these rules. Literal secrets are refused for backends and bill sources whether the section
+is written as a mapping or a list.</p>
 <h2 id="where-budgets-and-limits-are-set">Where budgets and limits are set</h2>
 <p>Every budget and limit below is a field in the configuration. There are two places a configuration
 can come from, and only one is in effect at a time:</p>
@@ -1651,7 +1726,7 @@ send email, so treat them as a backstop for anything that doesn't go through the
 </tr>
 <tr>
 <td><code>max_request_usd</code></td>
-<td>Per request. One that sets <code>max_tokens</code> is checked at its worst case (input tokens × input price + <code>max_tokens</code> × output price; self-hosted routes count as $0): cheaper candidates are used instead, and if none fit it's refused (400) with what it would have cost. One without <code>max_tokens</code> may write as much as the model can, less whatever wouldn't fit under the limit (the reply's <code>x-meritorder-max-tokens</code> header says how much it got, and <code>x-meritorder-max-tokens-source: cost limit</code> that it was trimmed); it's refused only if its input alone costs more</td>
+<td>Per request. One that sets <code>max_tokens</code> is checked at its worst case (input tokens × the prompt's highest price + <code>max_tokens</code> × output price; self-hosted routes count as $0; the parts are below the table): cheaper candidates are used instead, and if none fit it's refused (400) with what it would have cost. One without <code>max_tokens</code> may write as much as the model can, less whatever wouldn't fit under the limit (the reply's <code>x-meritorder-max-tokens</code> header says how much it got, and <code>x-meritorder-max-tokens-source: cost limit</code> that it was trimmed); it's refused only if its input alone costs more</td>
 </tr>
 <tr>
 <td><code>alert_at</code></td>
@@ -1661,6 +1736,23 @@ send email, so treat them as a backstop for anything that doesn't go through the
 </table></div>
 <p>GPUs can also be stopped, pinned, or stopped all at once from the console; see
 <a href="gpu-autoscaling.html#controls-and-safeguards">05</a>.</p>
+<p><strong>What the per-request worst case counts.</strong> It is a bound on what the request can be charged, so each part is counted
+at the most it can cost:</p>
+<ul>
+<li><strong>The prompt</strong>, at the highest price one of its tokens can be billed: the input price, or the cache-write price where
+  that's higher (Claude's is 1.25 × input, and the gateway turns caching on itself, so a cold prompt is all written), or
+  the 1-hour cache-write price (2 × input) when the request has a 1-hour marker or the backend is set to an hour
+  (<code>cache_ttl_seconds</code>) and the gateway will add one. A warm prompt is charged far less than this; the limit is on the
+  worst case.</li>
+<li><strong>The output</strong>, at <code>max_tokens</code> (or the allowance) × the output price, for each of <code>n</code> choices.</li>
+<li><strong>OpenAI's hosted tools</strong> on a Responses backend, where the route prices them: 50 calls (the cap the gateway sends
+  as <code>max_tool_calls</code>; the request's own <code>max_tool_calls</code> when that's lower) at the dearest tool's price.</li>
+<li><strong>Price-raising options</strong> (<code>inference_geo</code>, <code>speed</code>): every token price above times the route's multiplier.</li>
+</ul>
+<p>A long-prompt tier applies as it would be billed. The token counts are the gateway's estimates before the request is
+sent, so a bill can pass the limit by the estimate's error (a few percent once a model's replies have calibrated it).
+Not in the bound: Claude's own web searches, which have no cap unless the client's tool sets <code>max_uses</code> ($10 per
+1,000 searches).</p>
 <h2 id="what-gets-charged">What gets charged</h2>
 <div class="table-wrap"><table>
 <thead>
@@ -1687,11 +1779,43 @@ send email, so treat them as a backstop for anything that doesn't go through the
 <td>Anthropic web search at $10 per 1,000 searches (<code>price.web_search_per_1k</code>), on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled</td>
 </tr>
 <tr>
+<td>OpenAI's hosted tools</td>
+<td>On a backend with <code>api: responses</code>: each call in the reply (<code>web_search</code>, <code>file_search</code>, <code>code_interpreter</code>, <code>image_generation</code>, <code>computer_use</code>...) at the route's <code>price.hosted_tool_per_1k</code> for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in <code>x-meritorder-dropped-tools</code>. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped <code>openai</code> routes carry OpenAI's published prices for web search ($10 per 1,000 calls) and file search ($2.50), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Code interpreter is charged by the container's size and time, and image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own <code>max_tool_calls</code> is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (<code>web_search_call</code>...) as OpenAI wrote them</td>
+</tr>
+<tr>
+<td>Price-raising options</td>
+<td>Claude's <code>inference_geo</code> (other than <code>global</code>) and <code>speed</code> (other than <code>standard</code>) raise every token price at Anthropic. A request with one goes only to a route that says what it multiplies the price by (<code>price.option_multipliers</code>), is charged and limited at that, and is refused (400, naming the option) when no route does. In a batch they're refused</td>
+</tr>
+<tr>
+<td>A reply with no usage</td>
+<td>A reply or stream that finishes without saying what it used (some OpenAI-compatible servers) is charged at the gateway's estimate, tagged <code>usage: estimated</code> (<a href="reporting.html#estimated-rows">08</a>). A batch result with no usage is charged what was reserved for it</td>
+</tr>
+<tr>
 <td>Batch requests</td>
 <td>The route's batch price: the live list's batch price, else the provider's published discount (half; Moonshot 40%, xAI 20%), or the route's <code>price.batch</code>. On a GPU, the GPU time it took, like live GPU work</td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>Pricing what a provider charges on top.</strong> Both are written on the route, and a <code>price</code> that sets only these keeps
+the live list's token prices:</p>
+<pre><code class="language-yaml">models:
+  gpt:
+    routes:
+      - backend: openai
+        model: gpt-x
+        price:
+          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30}   # your provider's prices
+  claude-opus:
+    routes:
+      - backend: anthropic
+        model: claude-opus-x
+        price:
+          option_multipliers: {inference_geo: {us: 1.1}, speed: {fast: 2}}               # likewise
+</code></pre>
+<p>The numbers above show the shape; take the real ones from your provider's price page. A hosted tool is named by its
+type, with OpenAI's dated and preview variants as one (<code>web_search_preview</code> is <code>web_search</code>; <code>computer_use_preview</code>
+is <code>computer_use</code>). Image generation is billed by OpenAI by the image's tokens, which the reply doesn't report: price
+a call at what one image costs at the size and quality you allow.</p>
 <p><strong>A price list's mistake isn't followed.</strong> OpenRouter lists <code>-1</code> for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
@@ -1710,6 +1834,45 @@ batch request get a 503 that says so ("no price known for this route yet; set <c
 unless the model has another, priced route. The worker raises a critical alert for each such route, once a day. A
 self-hosted route is charged by its GPU time, so a named request may use one without a price. Mock backends stand in for
 an API and follow the same rule: give their routes a <code>price:</code> (the shipped config's mocks have one).</p>
+<p><strong>Output tokens include thinking, wherever the provider counts it.</strong> OpenAI counts a model's reasoning inside
+<code>completion_tokens</code>. Some OpenAI-format providers don't: Vertex's OpenAI-compatible endpoint answers a thinking Gemini
+request with <code>completion_tokens: 6</code>, <code>completion_tokens_details.reasoning_tokens: 187</code>, <code>prompt_tokens: 49</code> and
+<code>total_tokens: 242</code> (measured 8 December 2026; streamed, the same request gave 6, 361, 49 and 416). The thinking is
+billed as output, and only <code>total_tokens</code> shows it. So for every Chat Completions reply the gateway compares
+<code>total_tokens</code> with <code>prompt_tokens + completion_tokens</code>, and counts what's left over as output
+(<a href="decisions.html">decision 106</a>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>The reply says</th>
+<th>Output tokens counted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>total = prompt + completion (OpenAI, Azure, OpenRouter, Mistral, DeepSeek), or no <code>total_tokens</code></td>
+<td><code>completion_tokens</code></td>
+</tr>
+<tr>
+<td>total is larger, and <code>reasoning_tokens</code> is reported</td>
+<td><code>completion_tokens</code> plus the difference, up to <code>reasoning_tokens</code> (6 + 187 = 193 above)</td>
+</tr>
+<tr>
+<td>total is larger, and no <code>reasoning_tokens</code></td>
+<td><code>completion_tokens</code> plus the difference</td>
+</tr>
+<tr>
+<td>total is larger by exactly the cached tokens</td>
+<td><code>completion_tokens</code>: the provider left the cached part out of <code>prompt_tokens</code>, and it isn't output</td>
+</tr>
+</tbody>
+</table></div>
+<p>The ledger row, the budgets, the <code>x-meritorder-cost-usd</code> header and the usage a translated reply carries (a Messages or
+Responses client's <code>output_tokens</code>) all use that count. <code>reasoning_tokens</code> is still reported as the provider gave it,
+as a part of the output. A Chat Completions client on a Chat Completions backend gets the provider's <code>usage</code> object
+untouched, so there the ledger can show more output than the reply's <code>completion_tokens</code>.</p>
+<p>A stream may report usage more than once (the prompt first, the whole count at the end). Each report that counts the
+prompt replaces the one before, so a prompt reported first without its cached part and then with it is counted once.</p>
 <p><strong>OpenRouter's <code>usage.cost</code></strong> comes back on every response without asking: OpenRouter's usage accounting docs (November
 2026) say <code>usage: {include: true}</code> is deprecated and has no effect, so the gateway doesn't send it. Streams ask for
 usage with <code>stream_options.include_usage</code>, as for every OpenAI-format backend. A response without <code>usage.cost</code> is

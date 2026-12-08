@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+- A third audit: six code reviews and three end-to-end tests with the real SDKs, Claude Code and Codex (#59–#64). The
+  ones that change behaviour:
+  - **Upgrade notes.**
+    - `meritorder` commands a person runs (`usage`, `setup`, `batch`, `export`, ...) no longer read a `.env` from the
+      folder they're run in, so a cloned repository can't point them, or Claude Code, at another host (decision 105).
+    - The compressor and embedder refuse to start without their key unless bound to localhost, and in Compose they
+      get only their own key and `HF_TOKEN`, not the whole `.env`.
+    - A saved configuration can't use `${...}` inside a `*_env` or `*_file` secret reference.
+    - SCIM: map Entra's `objectId` to `externalId` (docs/06 lists the steps). A SCIM group gives its team and role by
+      its `externalId` only, never by its name.
+    - Anthropic's `inference_geo` and `speed`, and OpenAI's hosted tools, are refused or left out unless the route
+      prices them (`price.option_multipliers`, `price.hosted_tool_per_1k`; decision 104). The shipped OpenAI routes
+      price web search ($10 per 1,000 calls) and file search ($2.50), from OpenAI's page of 8 December 2026
+      (decision 107).
+    - A malformed request (a string where an object or a list goes, `max_tokens: "ten"`) is a 400 naming the field.
+      `n` above 1 is refused on backends that write one reply; `auto` leaves them out.
+  - **Money.**
+    - Thinking that a provider counts outside `completion_tokens` (Gemini on Vertex) is billed as output (decision
+      106).
+    - A reply with no usage is estimated, not free.
+    - A reply cut off and sent again elsewhere keeps a row for the first attempt.
+    - A GPU batch hand-off reaches a provider once.
+    - The per-request limit counts the prompt at the cache-write price.
+    - OpenAI's hosted-tool calls are counted and priced.
+  - **Security.**
+    - A secret file named by a saved configuration is checked again when it's read.
+    - SCIM deactivation reaches the record sign-in made.
+    - Two-factor can't be turned on with an API key.
+    - Redaction reads text documents and tool-call inputs.
+    - Signing keys aren't fetched for every forged token.
+    - `meritorder accounts create` withdraws open links when it changes a role.
+    - The MCP gateway calls only tools the server lists.
+  - **Routing.**
+    - An image mid-task re-routes at the task's level.
+    - A data-policy outage is a 503 that names the policy, not a 403.
+    - A tier's level holds when a session outgrows its model.
+    - Evals skip a backend's 401/403/404 instead of grading them.
+    - A quality feed that loses models keeps their scores (decision 102).
+    - Alias patterns no longer match sibling models (`-lite`, `-mini`).
+  - **Breakers.**
+    - A backend that breaks every stream after its first words is skipped.
+    - Ten soft failures in a row from one caller close a route for 60 seconds, not doubling.
+  - **Operations.**
+    - Each worker step runs on its own.
+    - Webhook alerts that fail are retried.
+    - Eval runs have a lease.
+    - Migrations take a lock.
+    - The controller's Deployment is recreated, not rolled.
+    - The NetworkPolicy lets the release's own pods reach the gateway.
+    - `meritorder transcribe` works.
+    - Budgets show cents.
+  - **Formats.**
+    - Non-streaming replies keep logprobs and citations.
+    - Stored and unstored WebSocket turns keep their history.
+    - Gemini gets file URLs as files.
+    - Compression leaves file reads alone.
+    - Anthropic `search_result` blocks become text.
+    - Codex's model-list request is answered in Codex's format.
 - A second audit: the first audit's fixes reviewed again, and the learned router, reports, the console, batches and
   the Responses WebSocket read for the first time (#53–#57). The ones that change behaviour:
   - **Upgrade note: KV events on Kubernetes.** `serve.kv_events: true` with `provisioner: kubernetes` no longer loads

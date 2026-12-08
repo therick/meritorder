@@ -231,7 +231,7 @@ compressor takes only its command-line flags.</p>
 <tr>
 <td>Worker</td>
 <td><code>meritorder worker</code> (a cycle every 60 s, <code>--interval</code>; <code>--metrics-port</code>, or <code>MERITORDER_WORKER_METRICS_PORT</code>, for its <code>/metrics</code>)</td>
-<td>Postgres (it refuses to start without it), Redis</td>
+<td>Postgres (it refuses to start without it), Redis (without it the worker's alerts reach the log and the webhook but not the console, which reads them from Redis)</td>
 <td>One or more: batch jobs and eval runs are claimed with a lease, so several share them</td>
 </tr>
 <tr>
@@ -285,8 +285,8 @@ through these steps.</p>
 <td>Conversation content otherwise (never stored, except in the opt-in response cache, batch uploads until they're submitted, and batch work for GPUs until it runs and its results until retention ends, all sealed, in Postgres or the operator's bucket)</td>
 </tr>
 <tr>
-<td><strong>Redis</strong></td>
-<td>Session metadata, spend and rate-limit counters, published GPU state and controls, each gateway's in-flight counts, backend health, the live feed, compression decisions (by content hash), notes on which GPU replica holds a session's cache, people's Google groups as last read, opt-in response cache</td>
+<td><strong>Redis</strong> (6.2 or newer)</td>
+<td>Session metadata, spend and rate-limit counters, published GPU state and controls, each gateway's in-flight counts, each backend's last results (for the console; the circuit breakers that skip a failing backend are each gateway's own, in memory, and not shared), alerts and what the console's attention list shows, the live feed, compression decisions (by content hash), notes on which GPU replica holds a session's cache, people's Google groups as last read, opt-in response cache</td>
 <td>Anything that must survive a flush (a missing spend counter is seeded again from the ledger)</td>
 </tr>
 <tr>
@@ -368,7 +368,8 @@ adapter to that contract (<a href="decisions.html#88-every-endpoint-is-provider-
   <code>features</code>). <code>/v1/capabilities</code> lists every kind's standard options and each model's features; <code>/v1/routes</code> and the
   Models page show them too.</li>
 <li><strong>An option is never dropped silently.</strong> A request asking for one a model can't honor skips that model's routes; if
-  no route can, it's refused with a 400 naming the option, the provider that can't, and the models that can.</li>
+  no route can, it's refused with a 400 naming the option as the request spells it, each route's backend and in
+  plain words whose API lacks it, and the models that can (or that no other model configured can).</li>
 <li><strong>A provider's own extras are explicit.</strong> Options outside the standard go in <code>provider_options</code>, passed to the
   provider as they are and tagged on the ledger, so a request that depends on one provider says so. They add to a
   request and never replace part of it: one that names a standard field, or what the gateway sets itself (the model,

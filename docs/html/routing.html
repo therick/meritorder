@@ -284,6 +284,8 @@ day. <code>agent_by_tools: true</code> brings that rule back for a team that wan
 </tr>
 </tbody>
 </table></div>
+<p><code>X-Route-Floor</code> is a task type and a level: <code>coding:&lt;1-5&gt;</code> or <code>general:&lt;1-5&gt;</code>. Anything else (<code>coding:9</code>, a typo in the
+task type) is refused with a 400 that names the header, as an invalid <code>X-MeritOrder-Priority</code> is, rather than ignored.</p>
 <p>When the wording matches more than one list, the hardest wins: "write tests for the deadlock fix" is hard wording
 (level 4), not simple. Each sign of hard work counts: "the importer deadlocks under load" is two (level 5). Words for
 how big a person thinks a task is ("quick fix", "small change", "one-liner") aren't on the simple list: on the routing
@@ -428,7 +430,9 @@ overrides a tier's level. The ledger records the tier's name as the requested mo
   pinned: {model: claude-sonnet}      # a fixed model
 </code></pre>
 <p><code>GET /v1/routes</code> lists each tier's candidate models and where each can send a request: provider, price, and the data
-facts in <a href="auth-and-spend.html#data-policy">06</a>.</p>
+facts in <a href="auth-and-spend.html#data-policy">06</a>. Where a route prices what a provider charges on top of tokens, it
+lists that too (<code>hosted_tool_per_1k</code>, <code>option_multipliers</code>, <a href="auth-and-spend.html#what-gets-charged">06</a>); the
+console's Models page shows both under the route.</p>
 <h2 id="the-cost-function">The cost function</h2>
 <p>For each candidate backend <code>b</code>, over the session's expected remaining turns:</p>
 <pre><code>cost(b) = rebuild(b) + expected_remaining_turns × per_turn(b)
@@ -2105,11 +2109,15 @@ gets the strong model at ~zero cost. Three guardrails keep this from backfiring:
 model's context window (below).</p>
 <h2 id="older-model-names">Older model names</h2>
 <p>A request that names another version of a configured model, such as <code>claude-sonnet-4-5</code> from a settings file, a script
-or an older client, matches the model through its aliases (<code>claude-sonnet-*</code>) and gets the model's current version
+or an older client, matches the model through its aliases (<code>claude-sonnet-[0-9]*</code>) and gets the model's current version
 (<code>claude-sonnet-5-5</code>). The response says so: <code>x-meritorder-upgraded-from: claude-sonnet-4-5</code>. <code>routing.upgrade_versions</code>
 (on by default; Configuration → Routing) turns it off: then only the model's name, aliases without a version
 (<code>sonnet</code>) and the version its routes serve are accepted, and another version gets a 404 that names the current one.
 To serve an older version on purpose, configure it as its own model.</p>
+<p>Write an alias for other versions with a separator and a digit, <code>gpt-6-astra-[0-9]*</code> or <code>claude-sonnet-[0-9]*</code>, not
+<code>gpt-6-astra*</code>. A bare <code>*</code> also matches a sibling model (<code>gpt-6-astra-mini</code>, a <code>-lite</code>, <code>-fast</code> or <code>-nano</code>), which
+would then be answered by the flagship at the flagship's price. The shipped configuration's aliases are written this
+way, and a test keeps them so; a sibling that isn't configured gets a 404.</p>
 <p>Settings the current version refuses are fitted to it on the way out (formats/thinking.py). An old thinking budget
 (<code>thinking: {type: enabled, budget_tokens}</code>), which Fable, Opus 4.7 and later, Sonnet 5 and later and Haiku 5.5 refuse,
 becomes adaptive thinking; when the request names no effort, the budget sets one (under 4,096 tokens <code>low</code>, under 16,384
@@ -2122,7 +2130,11 @@ Models that take the settings as sent aren't touched.</p>
 tool results included. When <code>auto</code> or a tier chooses, the models known not to read what the request carries are ruled
 out, as a model whose window is too small is, and the route reason says so ("ruled out qwen3-coder (no image input)").
 When no model at the level reads it, the best model the team may use that does is taken, as when nothing meets the
-floor. A model the client names is sent the request anyway, with a note in the route reason: the provider decides
+floor. Mid-task too: when an image arrives in a tool result (a screenshot an agent read) and the session's model is
+known not to read it, the task moves at its own level to the cheapest model that does, and the route reason says
+"session model X doesn't read image; re-routed at coding:2". If no model the team may use reads it, the session keeps
+its model and the provider decides. A model the client names is sent the request anyway, with a note in the route
+reason: the provider decides
 (<a href="decisions.html#87-a-chat-request-with-images-pdfs-or-audio-goes-to-a-model-that-reads-them">decision 87</a>).</p>
 <p>What each model reads (<code>inputs</code>: text, image, pdf, audio, video) comes from OpenRouter's list (<code>input_modalities</code>) and
 LiteLLM's (<code>supports_vision</code>, <code>supports_pdf_input</code>, <code>supports_audio_input</code>, <code>supports_video_input</code>) when prices are
@@ -2154,7 +2166,9 @@ the request is sent anyway. A model the client names always gets the request.</p
   its reason says its window may be too small.</li>
 <li><strong>Outgrowing mid-task.</strong> A session normally keeps its model until the next human prompt. If the
   conversation no longer fits that model, the router re-routes at the session's floor, and the routing
-  reason says "session outgrew X's context window".</li>
+  reason says "session outgrew X's context window". A level that was set (a tier, <code>X-Route-Floor</code>, a budget's cap)
+  stays a minimum for the move, as at the task's start: only models that meet it qualify, also for a team routing by
+  cost per success or expected cost.</li>
 <li><strong>"Too long" from a provider.</strong> A 400/413 that says the prompt doesn't fit (Anthropic's "prompt is too
   long", OpenAI's "maximum context length", and the like) isn't a backend failure: for <code>auto</code> the request
   goes to a qualifying model with a bigger window (re-deciding when no remaining candidate has one, e.g.
@@ -2396,8 +2410,12 @@ what it contains: <code>x-meritorder-ocr-provider</code> and <code>x-meritorder-
 </table></div>
 <p>A model can declare otherwise (<code>features</code> in its config: <code>mistral-ocr-3</code> ships with its own list, since it has no blocks
 or confidence scores). A request asking for an option the model it names can't honor isn't sent there: with another
-route of the same model that can, it goes there; with none, it's refused with a 400 that names the option and the
-models that can (<code>/v1/capabilities</code> lists each OCR model's features under <code>ocr_route.features</code>). Nothing asked for is
+route of the same model that can, it goes there; with none, it's refused with a 400 that names the option, whose
+API lacks it, and the models that can (<code>/v1/capabilities</code> lists each OCR model's features under
+<code>ocr_route.features</code>): <code>'ocr-di' can't take this request as asked: on backend 'azure-di', table_format isn't offered
+by Azure Document Intelligence's read model. Models that can: mistral-ocr</code>. A rerank model on OpenRouter, Jina or
+vLLM asked for <code>max_tokens_per_doc</code> is told that the Cohere-style API those providers serve has no such option, and
+that Cohere's own does. Nothing asked for is
 dropped. A provider's own options beyond these go in <code>provider_options</code> (an object, passed as it is: Mistral's request
 fields; Document Intelligence's <code>locale</code>, <code>features</code> such as <code>barcodes</code>, <code>queryFields</code>; a chat model's
 <code>temperature</code>), and the request is tagged <code>provider_options</code>. They add to the request and can't replace part of it: one

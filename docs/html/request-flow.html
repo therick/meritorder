@@ -200,9 +200,9 @@ connection. So the wait is limited:</p>
   gateway commits to the stream. The client gets the response headers and whatever the backend sent so far (the role
   chunk, <code>message_start</code>), and a keepalive. From then on a failure can't go to another backend: the client has the
   start of this reply. It's reported in the stream, as an error in the client's API format, and the ledger records
-  it. The backend is counted as failing for it, as for a failure before the commit, and as working only once content
-  starts. <code>null</code> waits for content however long it takes, as before.</li>
-<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15): whenever the client has been sent nothing for this long, before the
+  it. The backend is counted as failing for it, as for a failure before the commit. <code>null</code> waits for content however
+  long it takes, as before.</li>
+<li><strong><code>routing.stream_keepalive_seconds</code></strong> (15; <code>null</code>: none are sent, at the commit or later): whenever the client has been sent nothing for this long, before the
   first content or later on, it gets a keepalive: an SSE comment (<code>: keepalive</code>), which no client reads as an event,
   or <code>ping</code> on <code>/v1/messages</code> once the message has started, as Anthropic's own API sends. The time is counted from
   the last bytes the client got, not from the backend's last event: a backend can be sending events that don't reach
@@ -220,7 +220,11 @@ stream that stops without it was cut off (the provider or a connection in betwee
 the whole reply. Before any content that's a failure like any other, and the next backend is tried. After content,
 the client gets what came and then an error in its API's format, never a made-up stop reason; the ledger records
 status 502 with the cost estimated (<a href="reporting.html#estimated-rows">08</a>); a stored response is kept as <code>failed</code>. A
-non-streaming request the gateway reads as a stream (a long reply) fails with 502 and can go to the next backend.</p>
+non-streaming request the gateway reads as a stream (a long reply) fails with 502 and can go to the next backend.
+If the provider had written something by then (or sent an error event after text), it bills the prompt and what it
+wrote: that attempt gets a ledger row of its own with the cost estimated the same way, as a refused attempt does, with
+the failure's status, the tag <code>usage: estimated</code>, and no baseline of its own (the answer's row carries the request's).
+When no backend answers, the request's own row carries the last attempt's cost.</p>
 <h2 id="hot-path-budget">Hot-path budget</h2>
 <p>The gateway should add <strong>single-digit milliseconds</strong> before the first byte goes upstream.
 Everything on the hot path is in-memory or one Redis round trip:</p>
@@ -424,8 +428,8 @@ November 2026) define them:</p>
 </tr>
 <tr>
 <td>Hosted: <code>web_search</code>, <code>image_generation</code>, <code>file_search</code>, ...</td>
-<td>Claude (not on Bedrock) gets live web search as its own server tool (<code>web_search_20250305</code>, with the allowed domains and the user's location). Everything else is left out, named in <code>x-meritorder-dropped-tools</code> and logged: Codex's default search, cached-only (<code>external_web_access: false</code>), among them</td>
-<td>Claude's search runs inside its reply; the answer comes back as text</td>
+<td>Claude (not on Bedrock) gets live web search as its own server tool (<code>web_search_20250305</code>, with the allowed domains and the user's location). A backend with <code>api: responses</code> gets the ones its route has a price for (<code>price.hosted_tool_per_1k</code>, <a href="auth-and-spend.html#what-gets-charged">06</a>), with <code>max_tool_calls: 50</code> (or the request's own, when lower), and remote MCP and tool search, which cost nothing per call. The shipped <code>openai</code> routes price web search and file search. Everything else is left out, named in <code>x-meritorder-dropped-tools</code> and logged: Codex's default search, cached-only (<code>external_web_access: false</code>), among them</td>
+<td>Claude's search runs inside its reply; the answer comes back as text. A Responses backend's hosted calls come back as their own items (<code>web_search_call</code>, <code>file_search_call</code>...), ahead of the answer</td>
 </tr>
 </tbody>
 </table></div>
@@ -446,6 +450,14 @@ the streams accumulate in the SDKs' own stream handlers and the objects validate
 thinking docs, and OpenAI's Chat Completions and Responses references, November 2026.</p>
 <p>Nothing the request carries is dropped without a word: content goes across in the other API's own form, or the request
 is refused with a 400 that says why.</p>
+<p><strong>Shapes are checked at the door.</strong> Before routing, a Chat Completions or Messages request's fields are checked for
+what they are, not for what they say: <code>messages</code> entries and content parts are objects, <code>tools</code> and <code>tool_calls</code> are
+lists of objects, <code>system</code> is a string or a list of blocks, <code>stop</code> and <code>stop_sequences</code> are strings, <code>response_format</code>,
+<code>stream_options</code>, <code>thinking</code>, <code>metadata</code> and a Messages <code>tool_choice</code> are objects, <code>max_tokens</code> is a whole number
+(<code>formats/shapes.py</code>). A Responses request gets the same for <code>instructions</code>, <code>text</code>, <code>tools</code>, <code>max_output_tokens</code> and
+its input items. The first field that isn't gets a 400 naming it (<code>'messages[1].content[0]' must be an object (a content
+part), not null</code>), in the client's own error format. Values are the provider's to judge. A shape the check doesn't know
+that a converter can't read is a 400 too ("the request couldn't be read"), with a warning in the gateway's log.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -464,6 +476,41 @@ is refused with a 400 that says why.</p>
 <td>A file the other provider can't open</td>
 <td>A <code>document</code> or <code>image</code> from Anthropic's Files API (<code>source.type: file</code>): 400</td>
 <td>A <code>file_id</code> (a file uploaded to OpenAI), or a file that isn't a PDF or text: 400</td>
+</tr>
+<tr>
+<td>A file on its way to Gemini (<code>api: gemini</code>)</td>
+<td>A URL document becomes <code>fileData</code> (<code>fileUri</code>, and a MIME type from the file's name, else PDF), which Gemini fetches; base64 goes as <code>inlineData</code></td>
+<td>The same for a <code>file</code> part whose <code>file_data</code> is a URL. A <code>file_id</code>: 400</td>
+</tr>
+<tr>
+<td>Responses <code>input_image</code> by <code>file_id</code></td>
+<td></td>
+<td>Only a backend with <code>api: responses</code> gets it, as <code>file_id</code> again. Every other backend (Chat Completions, Claude, Gemini): 400, since no other API has images by OpenAI file id</td>
+</tr>
+<tr>
+<td>Search results (<code>search_result</code> blocks)</td>
+<td>Become text in place: "Search result: title", "Source: …", then the passage. In a tool result they're the tool message's text. Claude's citations back to them don't carry over</td>
+<td></td>
+</tr>
+<tr>
+<td>Any other block in a user turn or a tool result (<code>container_upload</code>, a type the gateway doesn't know)</td>
+<td>400 naming the type. A <code>tool_reference</code> (a tool that a tool search found) becomes a line of text</td>
+<td></td>
+</tr>
+<tr>
+<td>JSON mode without a schema</td>
+<td></td>
+<td><code>response_format: {"type": "json_object"}</code> becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. <code>json_schema</code> becomes <code>output_config.format</code>. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend</td>
+</tr>
+<tr>
+<td><code>n</code> above 1</td>
+<td></td>
+<td>400: Claude writes one reply per request. The same on a backend with <code>api: gemini</code> or <code>api: responses</code>. With <code>auto</code>, these backends are left out for such a request, so it goes to the best model on a Chat Completions backend (a session kept on Claude moves for it); it's refused only when no other backend can take it. A model asked for by name isn't swapped: name one on a Chat Completions backend, or send <code>n</code> requests</td>
+</tr>
+<tr>
+<td>Tool history without <code>tools</code></td>
+<td></td>
+<td>Claude refuses <code>tool_use</code> and <code>tool_result</code> blocks in a request that defines no tools, so the calls and results go as text ("[Called tool …]", "[Result of tool …]"), with a result's images after its text</td>
 </tr>
 <tr>
 <td>Responses <code>input_file</code></td>
@@ -502,6 +549,12 @@ is refused with a 400 that says why.</p>
 </tr>
 </tbody>
 </table></div>
+<p>A <code>/v1/responses</code> client gets no <code>reasoning</code> items from a Claude backend or a Chat Completions backend, also with
+<code>reasoning.summary</code> or <code>include: ["reasoning.encrypted_content"]</code>: the reply has the message and the tool calls, and
+<code>usage.output_tokens_details.reasoning_tokens</code> says how much the model thought. The gateway can't make encrypted
+reasoning content, and a summary item would be stored and chained from, then sent to another provider as reasoning
+it never wrote (<a href="decisions.html">decision 91</a>). Reasoning items a client sends in <code>input</code> are left out of what a
+Chat Completions or Claude backend gets. A backend with <code>api: responses</code> isn't asked for them either.</p>
 <p>Replies:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -535,10 +588,15 @@ is refused with a 400 that says why.</p>
 <td>An error in the stream</td>
 <td>The error chunk, then <code>[DONE]</code>: no finish chunk after it</td>
 <td>The <code>error</code> event ends the stream: no <code>message_delta</code> or <code>message_stop</code> after it</td>
-<td><code>error</code>, then <code>response.failed</code> with the error; no <code>response.completed</code></td>
+<td><code>error</code>, then <code>response.failed</code> with the error; no <code>response.completed</code>. The same two events when the stream is cut off without an error of the provider's</td>
 </tr>
 </tbody>
 </table></div>
+<p>A non-streaming request that may run long is read from the provider as a stream and put together by the gateway. The
+reply has what the same reply sent whole would: <code>logprobs</code> per choice, <code>annotations</code>, <code>audio</code>, and any field of the
+provider's own in the deltas, besides the text, reasoning and tool calls. And a backend with <code>api: responses</code> whose
+reply ends <code>incomplete</code> while it is writing a function call finishes with <code>length</code>, not <code>tool_calls</code>: the call's
+arguments aren't whole.</p>
 <p>Either way the ledger records the failure (status 400 or more), and a stream that broke off is costed as in
 <a href="reporting.html#estimated-rows">08</a>. A stream that stops without its end is handled the same way
 (<a href="#while-a-stream-hasnt-started">above</a>).</p>
@@ -800,6 +858,10 @@ and the worker runs them, a slice of a minute at a time while it holds the job's
   the deployment stops, starts draining or leaves the configuration, and a request the GPU refuses (a 4xx) or fails twice.
   A request with no fallback (a model only on your GPUs) waits for the GPU until the batch's deadline, then expires; one
   the GPU can't run fails with the GPU's error.</li>
+<li><strong>Handed on once.</strong> The requests move to the provider's job in the same write that makes it, and only while the
+  worker still holds the GPU job's lease. A second worker that takes the GPU job afterwards (the first stalled or died)
+  finds nothing on it to hand on, so no request reaches a provider twice. The provider gets the same 20 minutes to take
+  the job as at submission; past that its requests fail, and a job it did make is cancelled.</li>
 <li><strong>The client's deadline holds.</strong> A provider gives the handed-on job a fresh 24-hour window, which would end after the
   client's. So the worker checks a handed-on job again at the batch's deadline at the latest, cancels it there if it's
   still running, and what the provider hadn't run comes back expired (504), as from a provider whose window closed; what
@@ -924,13 +986,25 @@ and <code>meritorder batch storage</code> show the key ids, until when the old o
 Content from before key ids existed is tried with each key.</p>
 <h3 id="the-worker">The worker</h3>
 <p>Jobs are claimed from Postgres with a lease per job (<code>FOR UPDATE SKIP LOCKED</code>, as eval runs are), so several workers share
-them, and one that dies mid-job hands it on when its lease runs out (15 minutes). The first check comes
+them, and one that dies mid-job hands it on when its lease runs out (15 minutes). A worker renews the leases of the
+jobs it has claimed every 5 minutes while it works through them, so a long GPU slice or a slow upload doesn't lose a
+job to another worker; it checks that a job is still its own before starting on it, and stops if it isn't. An eval run
+has a lease too: the worker running it renews it every 30 seconds, and a run whose lease is 3 minutes old is marked
+failed (its worker stopped) by whichever worker looks next. A worker that starts leaves the runs of the others alone.</p>
+<p>Each step of the worker's cycle (partitions, rollup, spend counters, alerts, prices, bills, router training, stored
+responses' retention, the MCP log) runs on its own: one that fails is logged and the rest still run. The first check comes
 <code>batches.poll_seconds</code> (60) after a job is submitted, and the wait doubles while nothing changes, up to <code>max_poll_seconds</code>
 (1,800). Provider errors back off the same way, honoring <code>Retry-After</code>, and alert after five in a row. A job the provider no
 longer knows (404) fails its requests at no cost. The gateway gives a provider 20 minutes to take a job (counted from
-when it starts sending it, not while it waits its turn), then counts it as refused. A job still "submitting" 30 minutes
-after that start (the gateway stopped before the provider answered) fails too, and a provider job it may have made isn't
-tracked. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
+when it starts sending it, not while it waits its turn), then counts it as refused. A provider's job id is stored the moment
+the provider returns it. A submission cut short after that (the 20 minutes, a shutdown) cancels the provider's job, and
+an upload made for a job that was never created is deleted. A job still "submitting" 30 minutes after that start (the
+gateway or worker stopped) is followed like any other if its provider id was stored: the provider is running it and
+will bill it. Without an id it fails. One gap is left: a process that dies while the provider's create call is in
+flight can leave a job the gateway never heard of. An ended job whose results can't be read is tried again; if the
+provider no longer has them (404 or 410, five times), or anything else still fails 24 hours after the job ended, its
+remaining requests fail at no cost, the batch ends, its reservation is released, and an alert says the provider's bill
+for that job isn't in the ledger. Settling reads the results once, in chunks of 500, each in one transaction with its ledger rows, so a restart
 picks up where it stopped. A GPU job is worked on a slice at a time and asked again within seconds while it has requests
 and the deployment has room (15 seconds when it has none); the worker follows the GPUs' state as the gateways do, from
 what the controller publishes. Without Postgres

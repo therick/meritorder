@@ -187,7 +187,7 @@ organization picks one.</p>
 <tr>
 <td><strong>Postgres / Redis</strong></td>
 <td>Containers in the compose file</td>
-<td>Usually managed cloud services</td>
+<td>Usually managed cloud services (Redis 6.2 or newer: the gateways use <code>GETEX</code>)</td>
 </tr>
 <tr>
 <td><strong>Secrets</strong></td>
@@ -203,7 +203,11 @@ organization picks one.</p>
   where GPUs run, not how Merit Order itself runs.)</li>
 <li><strong>One active controller, enforced by a Postgres advisory lock.</strong> Works the same under both.</li>
 <li><strong>Migrations are a command</strong> (<code>meritorder migrate</code>): a one-off service in Compose, a pre-install /
-  pre-upgrade hook in Helm.</li>
+  pre-upgrade hook in Helm. Two runs at once are safe: each migration takes a Postgres advisory lock in
+  its transaction and looks again whether the other run applied it. A migration waits at most 10 seconds
+  for a table's lock (<code>MERITORDER_MIGRATE_LOCK_SECONDS</code>), so an <code>ALTER TABLE</code> behind a long query gives
+  up instead of holding every ledger insert behind it; it is tried six times, then the command fails
+  with nothing changed, to be run again.</li>
 <li><strong>CI checks both</strong> on every change: a Compose smoke test (build, start, send requests) and a Helm
   lint plus schema validation of the rendered manifests (kubeconform).</li>
 <li>Nomad, ECS, Docker Swarm, etc. can be community recipes; they aren't officially supported.</li>
@@ -277,6 +281,13 @@ Kubernetes, build and push them to your own registry). From then on, tag <code>v
 </tr>
 </tbody>
 </table></div>
+<p><strong>Redis 6.2 or newer.</strong> The gateways use <code>GETEX</code> (added in 6.2), and Compose runs Redis 7. An older server answers
+those commands with an error, and model-based compression's stored decisions fail on it.</p>
+<p><strong>A worker needs Redis for its alerts to reach the console.</strong> Alerts are kept in Redis (the last 100, and the ones
+the webhook hasn't taken yet), and the console's attention list reads them there. A worker and a gateway that share
+only Postgres each keep their own in memory: the worker's alerts (budgets, prices, bills, digests) go to the log and
+the webhook, and never show in the console. Set <code>MERITORDER_REDIS_URL</code> on both as soon as a worker runs. Compose and
+the chart do.</p>
 <p><strong>Redis keeps nothing on disk.</strong> The compose file starts it with <code>--save "" --appendonly no</code>. The spend counters that
 budgets read live in Redis, but the ledger in Postgres is the source of truth. A Redis that restarts empty seeds each
 counter from the ledger on the next request. A Redis restored from an old snapshot (an RDB file, a replica that was
@@ -306,8 +317,17 @@ run yet: it needs a cloud account, and <code>scripts/skypilot_check.py</code> do
 the config, and a team can't turn on model-based compression without it) and restart. Pick the model with
 <code>MERITORDER_COMPRESSOR_MODEL</code> (the gateways ask for the same one), the device with
 <code>MERITORDER_COMPRESSOR_DEVICE</code>, CPU threads with <code>MERITORDER_COMPRESSOR_THREADS</code> (default: the container's CPU
-limit), and a shared secret with <code>MERITORDER_COMPRESSOR_KEY</code>, also in <code>.env</code>: the compressor checks it and the
-gateways send it (<code>Authorization: Bearer</code>). Each process compresses one request at a time.
+limit), and a shared secret with <code>MERITORDER_COMPRESSOR_KEY</code> (any long random string), also in <code>.env</code>: the
+compressor checks it and the gateways send it (<code>Authorization: Bearer</code>). The compressor doesn't start without the
+key unless it listens on <code>127.0.0.1</code> only; the embedder (<code>MERITORDER_EMBEDDER_KEY</code>) is the same. Of <code>.env</code>, these
+two services get only their own key and <code>HF_TOKEN</code> (Compose names each variable; they have no <code>env_file</code>), and in
+Kubernetes only those two keys of the Secret: they download and load a model, and have no use for provider keys or
+the database's address. The published models load at a fixed Hugging Face commit (<code>sidecar.py</code>,
+<code>DEFAULT_REVISIONS</code>), so a later push to the model's repository changes nothing here; pin another model, or another
+commit, with <code>MERITORDER_COMPRESSOR_REVISION</code> / <code>MERITORDER_EMBEDDER_REVISION</code> (<code>main</code> follows the repository).
+One request may carry at most 32 MB, 4,096 texts and 8 million characters (<code>MERITORDER_COMPRESSOR_MAX_BODY_BYTES</code>,
+<code>_MAX_TEXTS</code>, <code>_MAX_CHARS</code>; the embedder: 32 MB, <code>MERITORDER_EMBEDDER_MAX_BODY_BYTES</code>); past that it answers 413 and
+the gateway sends the tool results as they are. Each process compresses one request at a time.
 Measured (<a href="caching-and-sessions.html#measured-on-the-published-models">04</a>): on a CPU, the default model
 (XLM-RoBERTa large) takes about half a second per 512-token chunk even with 12 cores, so most results miss the
 1-second deadline and go uncompressed; multilingual BERT on a CPU does every 4k-character result and most 16k ones
@@ -858,7 +878,10 @@ streams open, some of them minutes long. A gateway told to stop (SIGTERM) does t
    until that turn ends and is closed then. A <code>response.create</code> sent on it meanwhile, or waiting behind the running
    turn, gets an error event (503, code <code>gateway_stopping</code>): the client reconnects and sends it again.</li>
 <li>Cuts the streams and WebSocket turns still open then. Each is written to the ledger as broken off: status 499, with
-   what it used so far (the provider bills that much), as when a client disconnects.</li>
+   what it used so far (the provider bills that much), as when a client disconnects. A stream's row says
+   <code>gateway stopping</code> where a client's own disconnect says <code>client disconnected</code>. A request that had no answer yet
+   gets a 503 (<code>this gateway is stopping; send the request again</code>). The server logs one line with the number of
+   requests it cut, not a traceback for each.</li>
 <li>Finishes its background work: ledger rows, counters, telemetry, and the ledger rows that were waiting to be written
    again (<a href="auth-and-spend.html#budgets">06</a>).</li>
 </ol>
@@ -934,13 +957,18 @@ who opened the page. <code>MERITORDER_API_DOCS=on</code> serves them, for develo
 <p><strong>Network policies.</strong> With <code>networkPolicy.enabled</code> (off by default; it needs a CNI that enforces policies, such as
 Calico, Cilium or the cloud's), the chart adds NetworkPolicies that limit who may connect: the gateways' port 8080
 from <code>networkPolicy.gatewayFrom</code> (NetworkPolicy peers, e.g. the ingress controller's namespace; empty: any source,
-that port only), the worker's metrics port from <code>networkPolicy.metricsFrom</code>, and the worker, controller and
-compressor only from the release's own pods. Outbound traffic isn't limited, since the gateways call providers,
-Postgres, Redis and GPU replicas wherever those are.</p>
+that port only), the worker's metrics port from <code>networkPolicy.metricsFrom</code>, and the worker, controller,
+compressor and embedder only from the release's own pods. When <code>gatewayFrom</code> is set, the chart always adds the
+release's own pods to it (the worker runs eval runs through the gateway) and the peers in <code>metricsFrom</code>.
+Prometheus scrapes the gateways' <code>/metrics</code> on port 8080: with <code>metrics.serviceMonitor</code>, list its namespace in
+<code>metricsFrom</code> (or in <code>gatewayFrom</code>), or its scrapes of the gateways are dropped. Outbound traffic isn't limited,
+since the gateways call providers, Postgres, Redis and GPU replicas wherever those are.</p>
 <pre><code class="language-yaml">networkPolicy:
   enabled: true
   gatewayFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  metricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 </code></pre>
 <h2 id="configuration">Configuration</h2>
 <p><code>config/meritorder.yaml</code> (plus <code>include:</code>d files and environment variables for secrets) describes
@@ -965,7 +993,7 @@ backends:
 
 models:
   claude-opus:
-    aliases: [&quot;claude-opus-*&quot;]
+    aliases: [&quot;claude-opus-[0-9]*&quot;]   # other versions; never a bare *, which takes a sibling model too
     quality: {coding: 5, general: 5}   # used with quality.source: config, or until a source is fetched
     routes:
       - {backend: anthropic, model: claude-opus-5-5}             # price from the live list
@@ -1132,7 +1160,7 @@ the YAML file on disk. The operator widens them with three variables on the gate
 <tr>
 <td>Entra / Google / OIDC tokens</td>
 <td>Not stored</td>
-<td>Verified against the issuer's signing keys (and, for Google, the Workspace domain and a verified email), then exchanged for a short-lived <code>mo-</code> key</td>
+<td>Verified against the issuer's signing keys, fetched over https only (and, for Google, the Workspace domain and a verified email), then exchanged for a short-lived <code>mo-</code> key</td>
 </tr>
 <tr>
 <td><code>MERITORDER_FEATURE_KEY</code> (optional)</td>
@@ -1236,6 +1264,16 @@ more than one):</p>
 <p>The <code>ExternalSecret</code> is a pre-install/pre-upgrade hook, because the migration hook needs
 <code>MERITORDER_DATABASE_URL</code> before anything else starts. Its synced Secret is kept across upgrades;
 delete it by hand after <code>helm uninstall</code>.</p>
+<p>With <code>migrations.enabled</code> (the default), the chart-made Secret (<code>secretEnv</code>) and the ConfigMap (<code>configFiles</code>)
+are hooks too, for the same reason, and Helm doesn't track what a hook made. Three things follow:</p>
+<ul>
+<li>An upgrade replaces them before the migration runs. If the migration then fails, the release stays on the old
+  Deployments, but a pod that restarts, or one the autoscaler adds, reads the new config and Secret with the old
+  image. Fix the migration and upgrade again, or <code>helm upgrade</code> back to the old values.</li>
+<li><code>helm rollback</code> doesn't put the old Secret and ConfigMap back: roll back by upgrading with the old values.</li>
+<li><code>helm uninstall</code> leaves <code>&lt;release&gt;-meritorder-env</code> (provider keys, with <code>secretEnv</code>) and
+  <code>&lt;release&gt;-meritorder-config</code> in the namespace. Delete them by hand.</li>
+</ul>
 <h3 id="rotating-keys">Rotating keys</h3>
 <div class="table-wrap"><table>
 <thead>
@@ -1421,7 +1459,7 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <tr>
 <td><code>controller.enabled</code></td>
 <td><code>false</code></td>
-<td>Turn on with self-hosted backends; extra replicas stand by</td>
+<td>Turn on with self-hosted backends; extra replicas stand by. Its Deployment is replaced, not rolled (<code>strategy: Recreate</code>): the old pod stops before the new one starts, so a ReadWriteOnce claim for SkyPilot's home can move with it</td>
 </tr>
 <tr>
 <td><code>controller.imageSuffix</code></td>
@@ -1471,11 +1509,11 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <tr>
 <td><code>compressor.enabled</code></td>
 <td><code>false</code></td>
-<td><code>meritorder compressor</code> on the <code>-compressor</code> image, with a Service; every component then gets <code>MERITORDER_COMPRESSOR_URL</code> and <code>MERITORDER_COMPRESSOR_MODEL</code>. A shared secret, <code>MERITORDER_COMPRESSOR_KEY</code>, goes in the env Secret, which the compressor pod and every gateway read</td>
+<td><code>meritorder compressor</code> on the <code>-compressor</code> image, with a Service; every component then gets <code>MERITORDER_COMPRESSOR_URL</code> and <code>MERITORDER_COMPRESSOR_MODEL</code>. <code>MERITORDER_COMPRESSOR_KEY</code> (a long random string) goes in the env Secret: the compressor doesn't start without it. The compressor pod gets only that key and <code>HF_TOKEN</code> from the Secret, the gateways all of it. <code>embedder.enabled</code> is the same with <code>MERITORDER_EMBEDDER_KEY</code></td>
 </tr>
 <tr>
 <td><code>compressor.model</code>, <code>compressor.revision</code>, <code>compressor.device</code></td>
-<td>XLM-RoBERTa large, unpinned, <code>auto</code></td>
+<td>XLM-RoBERTa large, the commit the service pins for it, <code>auto</code></td>
 <td><code>auto</code> uses a GPU when the pod has one: add <code>nvidia.com/gpu: 1</code> to <code>compressor.resources.limits</code> and a <code>compressor.nodeSelector</code>. Without a GPU, use the multilingual BERT model: XLM-RoBERTa large is too slow on a CPU for the 1-second deadline (<a href="caching-and-sessions.html#measured-on-the-published-models">04</a>)</td>
 </tr>
 <tr>
@@ -1501,7 +1539,12 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 <tr>
 <td><code>metrics.serviceMonitor</code></td>
 <td><code>false</code></td>
-<td>Prometheus Operator scraping <code>/metrics</code></td>
+<td>Prometheus Operator scraping <code>/metrics</code> on the gateway's and the worker's Services only (the compressor and embedder have none). With NetworkPolicies, see <code>networkPolicy.metricsFrom</code></td>
+</tr>
+<tr>
+<td><code>networkPolicy.enabled</code>, <code>.gatewayFrom</code>, <code>.metricsFrom</code></td>
+<td><code>false</code>, <code>[]</code>, <code>[]</code></td>
+<td>Who may connect to each component (<a href="#ingress-and-tls">Ingress and TLS</a>)</td>
 </tr>
 <tr>
 <td><code>metrics.tokenKey</code></td>
@@ -1658,7 +1701,11 @@ These are the rules the repo follows:</p>
 </tr>
 <tr>
 <td><strong>Images</strong></td>
-<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped.</td>
+<td>Slim base image (<code>python:3.14-slim</code>; the package itself supports Python 3.12 and newer), non-root user (uid 10001). The Helm chart runs it with a read-only root filesystem and all capabilities dropped. Base images in the Dockerfile and <code>compose.yaml</code> are named by tag; Renovate's <code>docker:pinDigests</code> (in <code>renovate.json</code>) proposes pinning each to its digest and keeps the digests current. SkyPilot in the <code>-gpu</code> image is installed with pip at a pinned version, its own dependencies unpinned and unhashed: not yet fixed.</td>
+</tr>
+<tr>
+<td><strong>Models</strong></td>
+<td>The compressor and embedder load their published models at a fixed Hugging Face commit, with <code>trust_remote_code</code> off (the embedder reads safetensors only), and hold none of the provider keys (<a href="#containers">Containers</a>).</td>
 </tr>
 <tr>
 <td><strong>Reporting issues</strong></td>

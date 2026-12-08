@@ -278,6 +278,10 @@ for nothing: about 12% where reads cost a tenth of input, 20% for Opus and Sonne
 <td>The level a mid-task turn keeps, and an outgrown session is re-routed at; why the task got it (shown on every request of the task)</td>
 </tr>
 <tr>
+<td><code>floor_explicit</code></td>
+<td>Whether the level was set (a tier, <code>X-Route-Floor</code>, a budget's cap) and not classified: then it stays a minimum when the task moves to another model mid-way</td>
+</tr>
+<tr>
 <td><code>effort</code></td>
 <td>The reasoning effort chosen for the session, kept so the cache stays valid</td>
 </tr>
@@ -445,7 +449,7 @@ people or models wrote, and run on requests to any backend, GPU deployments incl
 <tbody>
 <tr>
 <td>What it does</td>
-<td>Strips terminal codes and trailing spaces, collapses repeated lines, keeps head and tail of huge outputs</td>
+<td>Strips terminal codes and trailing spaces, collapses runs of blank lines and repeated lines, keeps head and tail of huge outputs</td>
 <td>Drops the least useful words from prose (web pages, docs, long explanations)</td>
 </tr>
 <tr>
@@ -472,6 +476,22 @@ people or models wrote, and run on requests to any backend, GPU deployments incl
 </table></div>
 <p>When both are on, the rules run first and the model gets what they leave.</p>
 <h3 id="the-rules">The rules</h3>
+<p>A tool result of <code>min_chars</code> (4,000) characters or more is rewritten, in this order:</p>
+<ol>
+<li>Terminal escape codes (colours, cursor moves, window titles) are removed.</li>
+<li>Spaces and tabs at the end of each line are removed.</li>
+<li>Three or more line breaks in a row become two (one blank line).</li>
+<li>Three or more identical lines in a row become the line once and <code>[previous line repeated N more times]</code>.</li>
+<li>If it's still longer than <code>max_chars</code> (24,000), the first 60% (<code>head_fraction</code>) and the last 40% of that many
+   characters are kept, with <code>[... N lines, M characters omitted by Merit Order ...]</code> between them.</li>
+</ol>
+<p>Shorter results aren't touched. Steps 2 and 3 change a source file's bytes (PEP 8's two blank lines, trailing
+spaces in Markdown), and step 5 drops its middle, so results of the tools in <code>compression.model.skip_tools</code> are left
+exactly as they came, by the rules and by the model: by default <code>read</code>, <code>read_file</code>, <code>readfile</code>, <code>view</code>, <code>view_file</code>,
+<code>open_file</code>, <code>notebookread</code> and <code>str_replace_based_edit_tool</code>, matched by the name of the tool call in any case, glob
+patterns allowed. An agent builds its exact-match edits from what those returned. A file read another way (<code>cat</code> or
+<code>sed</code> through a shell tool) is a shell result like any other and goes through the rules: add the tool's name to
+<code>skip_tools</code> if your agents edit from it, at the price of leaving all its output alone.</p>
 <figure class="diagram"><pre class="mermaid">flowchart LR
     H[&quot;History from the harness&lt;br/&gt;(original tool outputs)&quot;] --&gt; C[&quot;Deterministic rules&lt;br/&gt;strip ANSI codes, collapse repeated lines,&lt;br/&gt;keep head + tail of huge outputs&quot;]
     C --&gt; S[&quot;Same compressed history&lt;br/&gt;every turn&quot;]
@@ -566,7 +586,7 @@ hardware: borderline words can flip. So the gateway never runs it twice on the s
 </tr>
 <tr>
 <td>Tools</td>
-<td>Results of <code>skip_tools</code> (default: read, read_file, view and other file readers), since an agent edits from what it read</td>
+<td>Results of <code>skip_tools</code> (default: read, read_file, view and other file readers), since an agent edits from what it read. The rules leave them alone too, so the config editor shows the list with either kind of compression on</td>
 </tr>
 <tr>
 <td>Words inside prose</td>
@@ -580,7 +600,7 @@ low. Line breaks and sentence ends (<code>.</code>, <code>?</code>, <code>!</cod
 lines. The text reads like notes. Meaning can still shift (a dropped adjective or verb: "a small team"
 becomes "team"), and quoting a compressed sentence back won't match the original: leave it off for teams
 whose agents quote web or document text exactly, or edit prose files read with a shell command (a file
-reader in <code>skip_tools</code>, or one that prints line numbers, is safe). Names in scripts without capital
+reader in <code>skip_tools</code> is never changed; one that prints line numbers is safe from the model, not from the rules). Names in scripts without capital
 letters (東京) aren't recognized as names, and the models drop them often.</p>
 <pre><code class="language-yaml">compressor:
   url: http://compressor:8090      # ${MERITORDER_COMPRESSOR_URL:-} in the shipped config
@@ -596,7 +616,7 @@ teams:
         rate: 0.5                  # keep about half of the prose's tokens (llmlingua's default)
         min_chars: 4000            # shorter results aren't sent to the model
         deadline_ms: 1000          # not done by then: sent as it is, for good
-        skip_tools: [read, read_file, view]
+        skip_tools: [read, read_file, view]   # left exactly as they came, by the rules too
 </code></pre>
 <p>The console has the same settings in Config → Teams, with the service's status.</p>
 <p><strong>The service.</strong> <code>meritorder compressor</code> (the <code>compressor</code> extra: llmlingua 0.2.2, torch,
@@ -979,7 +999,9 @@ the pipeline sees what a client resending its conversation sends: <code>auto</co
 cache and compression treat it the same. This is what OpenAI keeps for <code>store: false</code>, and what Codex CLI counts on: it
 sends <code>store: false</code> and, from its second turn, only the new items. Chaining from anything else (an older response, one
 from another connection) gets <code>previous_response_not_found</code>, and Codex then sends the whole conversation. In a team
-with stored mode, turns it stored chain as over HTTP, from any connection; <code>store: false</code> turns chain on the connection.</p>
+with stored mode, turns it stored chain as over HTTP, from any connection; <code>store: false</code> turns chain on the connection.
+A <code>store: false</code> turn that chains from a stored response (or belongs to a conversation) is kept with the stored history
+it was made from, so the turn after it sees all of it.</p>
 <p><strong>Upstream is HTTP.</strong> The connection ends at the gateway; each turn goes to the backend chosen for it the way that
 backend takes requests, OpenAI's included (its HTTP Responses API, continuing its own stored response with
 <code>responses_store</code>). Decision 54 says why.</p>
@@ -996,6 +1018,14 @@ must pass WebSocket upgrades through. <code>meritorder_responses_websocket_total
 rebuilt from a connection's memory, and warm-ups.</p>
 <p><code>meritorder setup codex</code> points Codex CLI at the gateway with the WebSocket transport on
 (<a href="how-it-all-works.html#11-setting-up-claude-code-and-pi">00</a>).</p>
+<p>At start, Codex asks its provider for a model catalog (<code>GET /v1/models?client_version=...</code>), in its own shape:
+<code>{"models": [...]}</code>, each entry with the model's base instructions and tool settings. The gateway answers that
+request with an empty catalog, and any other <code>GET /v1/models</code> with OpenAI's list. An entry for <code>auto</code> would have to
+carry Codex's own system prompt, which differs by Codex version and isn't the gateway's to write, and one with
+made-up instructions would replace it. So Codex keeps its bundled catalog and its fallback settings for <code>auto</code> (its
+own prompt, and the context window <code>setup codex</code> wrote as <code>model_context_window</code>), and says so once a turn:
+<code>Model metadata for auto not found. Defaulting to fallback metadata</code>. That line is expected. Before, the OpenAI list
+went back and Codex logged <code>failed to decode models response</code> twice at every start.</p>
 <p><strong>Codex's tools on any model.</strong> Whatever backend a turn lands on, Codex's tools work: its custom (freeform) tools such
 as <code>apply_patch</code> become function tools with one string argument and come back as <code>custom_tool_call</code> items, its
 namespaced tools (sub-agents, MCP servers) come back with their namespace, and <code>tool_search</code> and <code>local_shell</code> calls
@@ -1016,7 +1046,10 @@ metered as one ledger row tagged <code>compaction: responses</code>. The item's 
 not encrypted (it's the client's own conversation). A later turn carrying it is read as a user message with the
 summary, wherever it goes. A compaction item from OpenAI itself is refused (400) rather than dropped, and so is
 <code>compaction_trigger</code> (OpenAI's compaction inside a turn); Codex CLI compacts by summarizing on its own for a custom
-provider, which works through the gateway like any turn.</p>
+provider, which works through the gateway like any turn. The request's <code>tools</code> go along with the summarizing request,
+never to be called (<code>tool_choice: none</code>), so it starts like the conversation's own turns and reads their prompt cache.
+Sent without <code>tools</code>, a conversation's tool calls and results reach a Claude model as text: Claude refuses tool blocks
+in a request that defines no tools.</p>
 <h3 id="batches">Batches</h3>
 <p>Batches are the one place requests outlive the call that sent them, and the same rule holds: content
 passes through, and stays where it has to, for as long as the operator says. An OpenAI-style upload is
@@ -1049,7 +1082,9 @@ chatbots, RAG, evals, and repeated pipeline calls.</p>
   <a href="decisions.html#13-opt-in-response-cache-may-store-responses">decision 13</a>.</li>
 <li>Hits cost $0 and are recorded with the original cost as <code>savings_response_cache</code>. Streaming
   requests can be served from the cache (replayed as a stream); only non-streaming responses are
-  written to it. A replayed Messages reply has every block it was stored with, in order: thinking with its
+  written to it. A replayed Chat Completions reply has every choice under its own index (a reply to <code>n</code> above 1 has
+  several), with its reasoning, refusal, annotations and logprobs, and ends with a usage chunk when the request set
+  <code>stream_options.include_usage</code>. A replayed Messages reply has every block it was stored with, in order: thinking with its
   signature, redacted thinking and server-tool blocks included, so it can be sent back in the next turn.
   <code>/v1/responses</code> requests don't use it.</li>
 </ul></section>
