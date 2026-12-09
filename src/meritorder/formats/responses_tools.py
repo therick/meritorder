@@ -396,6 +396,7 @@ HOSTED_CALLS_KEY = "hosted_tool_calls"  # in a converted reply's usage: {tool: c
 # Responses client gets the web_search_call (and so on) it was charged for (formats/responses.py puts them back).
 HOSTED_ITEMS_KEY = "hosted_items"
 CLIENT_MAX_CALLS = "client_max_tool_calls"  # in TOOLS_KEY: the request's own max_tool_calls
+CONTEXT_CONTAINERS = "context_containers"  # in TOOLS_KEY: the containers earlier code_interpreter_call items ran in
 _CLIENT_CALLS = ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call", "mcp_call", "mcp_approval_request")
 
 
@@ -477,15 +478,72 @@ def unsized_containers(registry: dict | None, priced: dict | None, sizes: dict |
     return False
 
 
-def hosted_worst_case(registry: dict | None, priced: dict | None, cap: int) -> float:
+def in_context(registry: dict | None) -> set[str]:
+    """The containers a reply may run in without making one: those the request's code interpreters name by id, and
+    (auto mode's reuse) those earlier code_interpreter_call items in the conversation ran in."""
+    named = {spec["container"] for spec in (registry or {}).get("hosted") or []
+             if hosted_kind(spec.get("type") or "") == CONTAINER_TOOL and isinstance(spec.get("container"), str)}
+    return named | set((registry or {}).get(CONTEXT_CONTAINERS) or [])
+
+
+def context_price(registry: dict | None, priced: dict | None, known) -> float | None:
+    """What the dearest container earlier code_interpreter_call items in the conversation ran in costs, per 1,000: an
+    auto mode code interpreter may run the reply in it (OpenAI: auto "reuses an active container that was used by a
+    previous code_interpreter_call item in the model's context"). Each at its size where ``known(id)`` gives one, else
+    at the dearest size the route prices. None: the conversation has no such container."""
+    priced = priced or {}
+    ids = (registry or {}).get(CONTEXT_CONTAINERS) or []
+    dearest = max((float(v) for k, v in priced.items() if k.startswith(CONTAINER_TOOL)), default=None)
+    if not ids or dearest is None:
+        return None
+    out = []
+    for cid in ids:
+        size = known(cid)
+        kind = container_kind({"memory_limit": size}) if size else None
+        out.append(float(priced[kind]) if kind in priced else dearest)
+    return max(out)
+
+
+def reply_container_price(registry: dict | None, priced: dict | None, sizes: dict | None, ran_in: list[str],
+                          count: int) -> tuple[float | None, bool]:
+    """What the reply's ``count`` containers (its ``code_interpreter`` calls) cost on average, per 1,000, each at its own
+    size, and whether any was charged at a size the gateway couldn't find out. ``ran_in``: the containers the reply's
+    code_interpreter_call items name; ``sizes``: {id: "4g"} as the provider gave them. A container whose size isn't
+    known is charged as the dearest the route prices when it may be one made before (the request names it, or an
+    earlier call in the conversation ran in it: in_context); otherwise the reply made it, at the size the request asked
+    for (container_price). Calls that name no container are charged that too."""
+    declared = container_price(registry, priced, sizes)
+    if declared is None or count <= 0:
+        return declared, False
+    priced = priced or {}
+    dearest = max(float(v) for k, v in priced.items() if k.startswith(CONTAINER_TOOL))
+    before = in_context(registry)
+    ran = list(dict.fromkeys(ran_in))[:count]
+    total, guessed, as_asked = 0.0, False, count - len(ran)
+    for cid in ran:
+        size = (sizes or {}).get(cid)
+        kind = container_kind({"memory_limit": size}) if size else None
+        if kind in priced:
+            total += float(priced[kind])
+        elif size or cid in before:  # a size the route doesn't price, or a container made before whose size isn't known
+            total, guessed = total + dearest, True
+        else:
+            as_asked += 1
+    total += as_asked * declared
+    return total / count, guessed or bool(as_asked and unsized_containers(registry, priced, sizes))
+
+
+def hosted_worst_case(registry: dict | None, priced: dict | None, cap: int, reused: float | None = None) -> float:
     """The most a Responses reply's hosted calls can cost on a route with these prices, in dollars, with at most ``cap``
-    calls in all: each code interpreter sent runs in one container for the reply (OpenAI reuses the container a call
-    in the context used), and every other call is at the dearest per-call price (or a container's, when that's dearer)."""
+    calls in all: each code interpreter sent runs in one container for the reply, and every other call is at the dearest
+    per-call price (or a container's, when that's dearer). An auto mode code interpreter runs in a container of the size
+    it asks for, or in one it reuses (``reused``: context_price) when that's dearer."""
     charged = charged_hosted(registry, priced)
     if not charged:
         return 0.0
     per_call = max((v for k, v in charged.items() if not k.startswith(CONTAINER_TOOL)), default=0.0)
-    containers = sorted((float((priced or {})[spec_kind(spec)]) for spec in (registry or {}).get("hosted") or []
+    containers = sorted((max(float((priced or {})[spec_kind(spec)]), 0.0 if isinstance(spec.get("container"), str) else reused or 0.0)
+                         for spec in (registry or {}).get("hosted") or []
                          if hosted_kind(spec.get("type") or "") == CONTAINER_TOOL and spec_kind(spec) in charged), reverse=True)
     containers = containers[:cap]
     return (sum(max(c, per_call) for c in containers) + (cap - len(containers)) * per_call) / 1000
