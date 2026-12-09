@@ -311,6 +311,8 @@ class GpuRunner:
                 chunk = [(ln, fb) for ln, fb in chunk if ln["idx"] in set(took)]  # the rest were settled meanwhile
                 if not chunk:
                     continue
+                # As the stored row has it: what's sent. A lookup without a tag matches the provider's job by this count.
+                new["request_count"], new["estimated_cost"] = len(chunk), sum(fb.get("estimate") or 0 for _, fb in chunk)
                 try:
                     # The time the gateway's own submission gets (service.SUBMIT_LIMIT): inside poller.STUCK, after which a
                     # worker takes a job still "submitting" for one whose submitter stopped.

@@ -1,7 +1,8 @@
 """Each provider's batch API, behind one interface: submit a job, poll it, read its results, cancel it, delete what's left.
 
 A job holds requests already shaped for the backend (proxy.Gateway.build_upstream: Anthropic Messages or Chat Completions,
-or an embeddings request), each with a key (``r<line>``) that comes back with its result. Results come back the same way:
+or an embeddings request), each with a key (``r<line>``; sent to Anthropic and OpenRouter with the job's id in front,
+``BatchAPI.wire_key``) that comes back with its result. Results come back the same way:
 an Anthropic message or a Chat Completions reply (embeddings: the embeddings reply), whatever the provider's own format.
 
 Written from the providers' API references as of November 2026 (docs/02-request-flow.md#batches-work-that-can-wait lists what was followed
@@ -26,13 +27,15 @@ and so do self-hosted GPUs (gpu.py), where the gateway runs the requests itself.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote, urlencode
 
@@ -43,17 +46,31 @@ from ..backends.base import Backend, BackendError
 from ..config import BatchesConfig
 from ..formats import gemini_upstream as gemini
 from ..formats.responses_upstream import chat_to_responses_request, responses_to_chat_completion
+from ..state import claim as take_key
+from ..state import release as let_go
 from .buckets import Bucket, GCSBucket, S3Bucket, _AwsSigner, call, json_lines, split_bucket  # noqa: F401 (split_bucket: re-exported)
+from .store import ProviderIdTaken
 
 log = logging.getLogger("meritorder.batches")
 MB = 1024 * 1024
 KEY = re.compile(r"^r\d+$")
+# A request's key with its job's id in front (``<job id>-r<line>``): what Anthropic and OpenRouter are sent as custom_id,
+# so a provider batch's results say which job made it. Anthropic takes 1 to 64 of [a-zA-Z0-9_-]; a job id is 27.
+JOB_KEY = re.compile(r"^([A-Za-z0-9_]+)-(r\d+)$")
 
 
 @dataclass
 class Submitted:
     provider_id: str
     provider: dict = field(default_factory=dict)  # file ids, bucket paths: whatever polling, results and purging need
+
+
+@dataclass
+class Ambiguous:
+    """A lookup without a tag found provider jobs that could be this one's, and can't tell which (or whether one is):
+    more than one candidate, or one that another of the gateway's unconfirmed jobs could own as well. Never "no job"."""
+
+    ids: list[str]
 
 
 @dataclass
@@ -74,6 +91,7 @@ class Outcome:
     code: int = 200  # errored: the status the provider gave the request
     kind: str = ""  # errored: the provider's error type or code
     message: str = ""
+    foreign: str = ""  # the result's custom_id names another job (key is then ""): the provider job isn't this job's
 
 
 def _counts(processing=0, succeeded=0, errored=0, canceled=0, expired=0) -> dict[str, int]:
@@ -156,6 +174,9 @@ def _when(value) -> datetime | None:
 FIND_BEFORE = timedelta(minutes=10)
 FIND_AFTER = timedelta(minutes=40)
 FIND_PAGES = 20  # pages of a provider's list looked through at most
+# A lookup without a tag, and the claim of what it found, run one at a time per provider account (find_and_claim).
+FIND_LOCK_SECONDS = 180
+FIND_LOCK_WAIT = 50  # inside look_for's own 60 s
 
 
 def _window(job: dict) -> tuple[datetime, datetime]:
@@ -163,13 +184,38 @@ def _window(job: dict) -> tuple[datetime, datetime]:
     return start - FIND_BEFORE, start + FIND_AFTER
 
 
+def _out_of_pages(api: BatchAPI, what: str) -> BackendError:
+    """A lookup that read FIND_PAGES pages with more left can't say the job isn't there: "couldn't tell", which the
+    worker asks again (for a day, with an alert), never "no such job", which fails it."""
+    return BackendError(503, f"{api.backend.name}: looked through {FIND_PAGES} pages of {what} and more remain: can't tell whether "
+                             "the job is among them", retryable=True)
+
+
+# Statuses that are a gateway in between giving up, not the provider's answer: 408 (a proxy's request timeout), 502,
+# 504, and Cloudflare's 520-524 (in front of api.openai.com and api.anthropic.com; 524 is "the origin took too long").
+UNCLEAR = frozenset({408, 502, 504, 520, 521, 522, 523, 524})
+
+
 def _maybe_made(e: BaseException) -> bool:
     """Whether the provider may have made the job though the call that makes it failed: no answer came back (a time
-    limit, a cancelled task, a connection dropped after the request went out), or a gateway in between gave up (502,
-    504). A connection never made, and any other answer from the provider (a 4xx, a 500, a 503), means it didn't."""
+    limit, a cancelled task, a connection dropped after the request went out), or a gateway in between gave up (UNCLEAR).
+    A connection never made, and any other answer from the provider (a 4xx, a 500, a 503), means it didn't."""
     if isinstance(e, BackendError):
-        return not e.unreachable and e.status in (502, 504)
+        return not e.unreachable and e.status in UNCLEAR
     return True
+
+
+def account_of(backend: Backend) -> str:
+    """Which provider account a backend's batch API reaches: its API, address and credentials (the key's source, never
+    the key itself). Backends with the same account see each other's batches, so a lookup without a tag counts them
+    together. Two key settings that hold the same key aren't recognised as one account."""
+    c, a = backend.cfg, backend.cfg.auth
+    parts = (getattr(backend, "batch_api", None), (c.base_url or "").rstrip("/"), a.type, a.header, a.value_env, a.value_file,
+             hashlib.sha256((a.value or "").encode()).hexdigest(), a.region, a.profile, getattr(c, "project", None))
+    return hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
+
+
+_LOCAL_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
 
 
 class BatchAPI:
@@ -185,12 +231,14 @@ class BatchAPI:
     # fresh window, and the gateway cancels it at the batch's own deadline so the client's 24 hours hold.
     cancels = True
 
-    def __init__(self, backend: Backend, settings: BatchesConfig, store=None, content=None):
+    def __init__(self, backend: Backend, settings: BatchesConfig, store=None, content=None, state=None, account: list[str] | None = None):
         self.backend = backend
         self.cfg = backend.cfg
         self.settings = settings
         self.store = store  # only the mock's "provider" keeps anything, and it keeps it here
         self.content = content  # what the gateway holds, sealed (content.Content): only the GPUs' "provider" keeps anything there
+        self.state = state  # shared state: the lock a lookup without a tag holds (find_and_claim)
+        self.account = account or [backend.name]  # the backends on the same provider account (account_of), this one included
         b = backend.cfg.batch
         self.max_requests = b.max_requests or self.max_requests
         self.max_bytes = b.max_bytes or self.max_bytes
@@ -237,17 +285,153 @@ class BatchAPI:
                 job["_unsure"] = True
             raise
 
-    async def find(self, job: dict) -> Submitted | None:
-        """The provider's job made for this one (tagged with its id), if there is one. Raises BackendError when the
-        provider can't be asked."""
+    # The provider's jobs carry no tag to find them by (Anthropic, OpenRouter): a lookup matches by what's known, and runs
+    # under a lock per provider account with the claim of what it found (find_and_claim). The requests' custom_ids carry
+    # the job's id instead (wire_key), so the results say whose a provider job is, and settling checks them.
+    guesses = False
+
+    async def find(self, job: dict) -> Submitted | Ambiguous | None:
+        """The provider's job made for this one (tagged with its id), if there is one; Ambiguous when there are provider
+        jobs that could be it and it can't tell. Raises BackendError when the provider can't be asked, or when its list
+        is longer than the lookup reads (it can't tell either way)."""
         return None
 
     async def known(self, provider_id: str) -> bool:
-        """Whether another job of the gateway's already follows this provider job (a lookup that matches without a tag
-        must not take one of those)."""
+        """Whether another job of the gateway's already follows this provider job, on any backend of the same account (a
+        lookup that matches without a tag must not take one of those)."""
         if self.store is None or not hasattr(self.store, "batch_job_for_provider"):
             return False
-        return await self.store.batch_job_for_provider(self.backend.name, provider_id) is not None
+        for name in self.account:
+            if await self.store.batch_job_for_provider(name, provider_id) is not None:
+                return True
+        return False
+
+    async def claim(self, job: dict, sub: Submitted, owner: str | None = None, **fields) -> bool:
+        """Store the provider job's id on the job: False when another job already has it (the unique index on
+        (backend, provider_id)), and then it isn't this job's. Raises LostLease when ``owner`` no longer holds the job."""
+        job["provider"] = {**(job.get("provider") or {}), **sub.provider, **fields.pop("provider", {})}
+        if self.store is None:
+            return True
+        try:
+            row = await self.store.update_batch_job(job["id"], owner, provider_id=sub.provider_id, provider=job["provider"], **fields)
+        except ProviderIdTaken:
+            log.warning("batch job %s: %s at %s is already another job's: not this one's", job["id"], sub.provider_id, self.backend.name)
+            return False
+        if row is None and owner is not None:
+            raise LostLease(job["id"])
+        return True
+
+    @asynccontextmanager
+    async def find_lock(self):
+        """One lookup without a tag at a time per provider account, with the claim of what it found: across processes
+        through the shared state (Redis), in one process (no state) through a lock of its own. Raises BackendError
+        (couldn't ask) when another lookup holds it for longer than FIND_LOCK_WAIT."""
+        key = f"lock:batch-find:{account_of(self.backend)}"
+        if self.state is None:
+            lock = _LOCAL_LOCKS.setdefault((id(asyncio.get_running_loop()), key), asyncio.Lock())
+            async with lock:
+                yield
+            return
+        deadline = time.monotonic() + FIND_LOCK_WAIT
+        while not await take_key(self.state, key, FIND_LOCK_SECONDS):
+            if time.monotonic() > deadline:
+                raise BackendError(503, f"{self.backend.name}: another lookup of an unconfirmed batch job is under way", retryable=True)
+            await asyncio.sleep(0.2)
+        try:
+            yield
+        finally:
+            await let_go(self.state, key)
+
+    async def intents(self, job: dict) -> list[dict]:
+        """The gateway's jobs that could own a provider job made in this job's window: unconfirmed or still being
+        submitted, on this account, this one included."""
+        lo, hi = _window(job)
+        rows = []
+        if self.store is not None and hasattr(self.store, "open_batch_intents"):
+            rows = await self.store.open_batch_intents(self.account, lo - FIND_AFTER, hi + FIND_BEFORE)
+        return [r for r in rows if r["id"] != job["id"]] + [job]
+
+    @staticmethod
+    def could_own(intent: dict, at: datetime, total: int, model=None) -> bool:
+        """Whether a provider job made at ``at`` with ``total`` requests (of ``model``) could be ``intent``'s."""
+        lo, hi = _window(intent)
+        want = int(intent.get("request_count") or 0)
+        return lo <= at <= hi and (not want or total == want) and (not model or not intent.get("model") or model == intent["model"])
+
+    def wire_key(self, job: dict, key: str) -> str:
+        """A request's custom_id at the provider: its key, after the job's id where the provider's job has no tag."""
+        wired = f"{job['id']}-{key}"
+        return wired if self.guesses and JOB_KEY.match(wired) and len(wired) <= 64 else key
+
+    def line_key(self, job: dict, raw: str) -> str | None:
+        """A result's custom_id back as the line's key (``r<line>``); None when it isn't this job's. A job submitted
+        before custom_ids carried the job's id (no ``keys`` in its provider record) has its results as plain keys."""
+        if not self.guesses:
+            return raw
+        m = JOB_KEY.match(raw)
+        if m:
+            return m.group(2) if m.group(1) == job["id"] else None
+        return raw if KEY.match(raw) and (job.get("provider") or {}).get("keys") != "job" else None
+
+    def owner_key(self, job: dict, raw: str | None) -> bool | None:
+        """Whether a provider job whose first result has this custom_id is ``job``'s: True, False, or None when it can't
+        tell (no result read, or plain keys from before custom_ids carried the job's id, for a job of that time)."""
+        if raw is None:
+            return None
+        m = JOB_KEY.match(raw)
+        if m:
+            return m.group(1) == job["id"]
+        if KEY.match(raw) and (job.get("provider") or {}).get("keys") != "job":
+            return None
+        return False
+
+    # A provider's listed job, for match: (made at, requests, model or None), its first result's custom_id (None while it
+    # has none to read), and the job as adopted.
+    def listed(self, r: dict) -> tuple[datetime | None, int, str | None]:
+        raise NotImplementedError
+
+    async def first_key(self, r: dict) -> str | None:
+        return None
+
+    def submitted(self, r: dict) -> Submitted:
+        return Submitted(str(r["id"]), {})
+
+    async def match(self, job: dict, rows: list[dict]) -> Submitted | Ambiguous | None:
+        """This job's provider job among those listed, without a tag. A candidate: made in the job's window, with as many
+        requests (and its model), not followed by another job, not one this job gave back (``rejected``). One whose
+        results carry this job's id is it; one whose results carry another's isn't. Of the rest, exactly one candidate
+        is adopted only when no other of the gateway's open jobs could own it as well; otherwise Ambiguous (decision 108)."""
+        rejected = set((job.get("provider") or {}).get("rejected") or [])
+        found = []
+        for r in rows:
+            pid = str(r.get("id") or "")
+            at, total, model = self.listed(r)
+            if not pid or pid in rejected or at is None or not self.could_own(job, at, total, model) or await self.known(pid):
+                continue
+            mine = self.owner_key(job, await self.first_key(r))
+            if mine:
+                return self.submitted(r)  # its results carry this job's id
+            if mine is None:
+                found.append(r)
+        if not found:
+            return None
+        ids = [str(r["id"]) for r in found]
+        if len(found) == 1:
+            at, total, model = self.listed(found[0])
+            rivals = [i["id"] for i in await self.intents(job) if i["id"] != job["id"] and self.could_own(i, at, total, model)]
+            if not rivals:
+                return self.submitted(found[0])
+            log.warning("batch job %s: %s at %s could be its, or another unconfirmed job's (%s): not adopted until its results say",
+                        job.get("id"), ids[0], self.backend.name, ", ".join(rivals))
+        else:
+            log.warning("batch job %s: %d batches at %s could be its (%s): none adopted until their results say", job.get("id"),
+                        len(found), self.backend.name, ", ".join(ids))
+        return Ambiguous(ids)
+
+    def outcome(self, job: dict, o: Outcome) -> Outcome:
+        """A result with its custom_id as the line's key, or marked ``foreign`` when it's another job's."""
+        key = self.line_key(job, o.key)
+        return o if key == o.key else replace(o, key=key) if key is not None else replace(o, key="", foreign=o.key or "(none)")
 
     async def noted(self, job: dict, **provider) -> None:
         """What a submission uploaded (a file's id, a bucket folder), on the job's row before the provider's job is
@@ -285,7 +469,13 @@ class BatchAPI:
         that's cut short after this (a time limit, a restart) leaves a job the gateway can still find and stop."""
         job["_made"] = sub.provider_id
         if self.store is not None and sub.provider_id:
-            await self.store.update_batch_job(job["id"], provider_id=sub.provider_id, provider={**(job.get("provider") or {}), **sub.provider})
+            try:
+                await self.store.update_batch_job(job["id"], provider_id=sub.provider_id, provider={**(job.get("provider") or {}), **sub.provider})
+            except ProviderIdTaken:
+                # Another job's lookup took this job's provider job for its own: it gives it back when the results show
+                # whose it is (poller.disown), and this job's lookup finds it then. Left running meanwhile.
+                raise Unconfirmed(f"{self.backend.name}: the provider made the job ({sub.provider_id}), but another job follows it "
+                                  "for now") from None
         return sub
 
     async def poll(self, job: dict) -> Polled:
@@ -319,38 +509,49 @@ class AnthropicBatches(BatchAPI):
         return {"anthropic-version": self.cfg.anthropic_version or "2023-06-01"}
 
     finds = True
+    guesses = True
 
     async def submit(self, job, requests):
-        reqs = [{"custom_id": key, "params": {k: v for k, v in body.items() if k != "stream"}} for key, body in requests]
+        await self.noted(job, keys="job")  # its custom_ids carry its id (wire_key): on the row before the batch is made
+        reqs = [{"custom_id": self.wire_key(job, key), "params": {k: v for k, v in body.items() if k != "stream"}} for key, body in requests]
         d = await self.create(job, "POST", f"{self._base()}/v1/messages/batches", body={"requests": reqs}, headers=self._headers(),
                               what="creating a message batch")
         return await self.made(job, Submitted(str(d.get("id")), {"results_url": d.get("results_url")}))
 
+    def listed(self, r):
+        return _when(r.get("created_at")), sum(int(v or 0) for v in (r.get("request_counts") or {}).values()), None
+
+    def submitted(self, r):
+        return Submitted(str(r["id"]), {"results_url": r.get("results_url")})
+
+    async def first_key(self, r):
+        if r.get("processing_status") != "ended":
+            return None
+        lines = self._lines(r.get("results_url") or f"{self._base()}/v1/messages/batches/{r['id']}/results", headers=self._headers(),
+                            what="reading batch results")
+        try:
+            async for d in lines:
+                return str(d.get("custom_id") or "")
+        finally:
+            await lines.aclose()
+        return None
+
     async def find(self, job):
         """A message batch has no name, metadata or idempotency key (platform.claude.com/docs/en/api/creating-message-batches),
-        so it's matched by what is known: made in the submission's window, with as many requests as the job, and not
-        followed by another job. Exactly one such batch is adopted; with two or more, none is."""
-        lo, hi = _window(job)
-        want = int(job.get("request_count") or 0)
-        found, after = [], None
+        so it's matched by what is known (match): made in the submission's window, with as many requests as the job, not
+        followed by another job, and once it has ended, by its results' custom_ids."""
+        lo, _ = _window(job)
+        rows, after = [], None
         for _ in range(FIND_PAGES):  # newest first
             q = {"limit": 1000, **({"after_id": after} if after else {})}
             d = await self._json("GET", f"{self._base()}/v1/messages/batches?{urlencode(q)}", headers=self._headers(), what="listing batches")
-            rows = [r for r in d.get("data") or [] if isinstance(r, dict)]
-            for r in rows:
-                at = _when(r.get("created_at"))
-                total = sum(int(v or 0) for v in (r.get("request_counts") or {}).values())
-                if at and lo <= at <= hi and (not want or total == want) and r.get("id") and not await self.known(str(r["id"])):
-                    found.append(r)
-            oldest = _when(rows[-1].get("created_at")) if rows else None
+            page = [r for r in d.get("data") or [] if isinstance(r, dict)]
+            rows += page
+            oldest = _when(page[-1].get("created_at")) if page else None
             after = d.get("last_id")
             if not d.get("has_more") or not after or (oldest and oldest < lo):
-                break
-        if len(found) > 1:
-            log.warning("batch job %s: %d message batches at %s could be it (%s): none is adopted", job.get("id"), len(found),
-                        self.backend.name, ", ".join(str(r["id"]) for r in found))
-            return None
-        return Submitted(str(found[0]["id"]), {"results_url": found[0].get("results_url")}) if found else None
+                return await self.match(job, rows)
+        raise _out_of_pages(self, "message batches")
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/v1/messages/batches/{job['provider_id']}", headers=self._headers(), what="checking a batch")
@@ -365,15 +566,15 @@ class AnthropicBatches(BatchAPI):
             key, res = str(d.get("custom_id") or ""), d.get("result") or {}
             kind = res.get("type")
             if kind == "succeeded":
-                yield Outcome(key, "succeeded", res.get("message") or {})
+                yield self.outcome(job, Outcome(key, "succeeded", res.get("message") or {}))
             elif kind in ("canceled", "expired"):
-                yield Outcome(key, kind)
+                yield self.outcome(job, Outcome(key, kind))
             else:
                 err = ((res.get("error") or {}).get("error") or {})
                 kind = str(err.get("type") or "api_error")
                 code = {"invalid_request_error": 400, "authentication_error": 401, "permission_error": 403, "not_found_error": 404,
                         "request_too_large": 413, "rate_limit_error": 429, "overloaded_error": 529}.get(kind, 500)
-                yield Outcome(key, "errored", code=code, kind=kind, message=str(err.get("message") or "the request failed"))
+                yield self.outcome(job, Outcome(key, "errored", code=code, kind=kind, message=str(err.get("message") or "the request failed")))
 
     async def cancel(self, job):
         await self._request("POST", f"{self._base()}/v1/messages/batches/{job['provider_id']}/cancel", headers=self._headers(),
@@ -521,7 +722,7 @@ class OpenAIBatches(BatchAPI):
             after = rows[-1].get("id") if rows else None
             if not d.get("has_more") or not after or (oldest and oldest < lo):
                 return None
-        return None
+        raise _out_of_pages(self, "batches")
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -636,7 +837,7 @@ class MistralBatches(OpenAIBatches):
                     return Submitted(str(r["id"]), {"input_file_id": files[0] if files else (job.get("provider") or {}).get("input_file_id")})
             if len(rows) < 100:
                 return None
-        return None
+        raise _out_of_pages(self, "batch jobs")
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/batch/jobs/{job['provider_id']}", what="checking a batch job")
@@ -679,32 +880,38 @@ class OpenRouterBatches(BatchAPI):
         return "/v1/embeddings" if job.get("endpoint") == "embeddings" else "/v1/chat/completions"
 
     finds = True
+    guesses = True
 
     async def submit(self, job, requests):
-        reqs = [{"custom_id": key, "body": {k: v for k, v in body.items() if k not in ("stream", "stream_options")}} for key, body in requests]
+        await self.noted(job, keys="job")  # its custom_ids carry its id (wire_key): on the row before the batch is made
+        reqs = [{"custom_id": self.wire_key(job, key), "body": {k: v for k, v in body.items() if k not in ("stream", "stream_options")}}
+                for key, body in requests]
         d = await self.create(job, "POST", f"{self._base()}/batches", what="creating a batch", body={
             "endpoint": self.path(job), "model": job.get("model"), "completion_window": "24h", "requests": reqs})
         return await self.made(job, Submitted(str(d.get("id")), {}))
 
+    def listed(self, r):
+        return _when(r.get("created_at")), int((r.get("request_counts") or {}).get("total") or 0), r.get("model")
+
+    async def first_key(self, r):
+        if r.get("status") not in ("completed", "failed", "expired", "cancelled"):
+            return None
+        for x in (await self._batch({"provider_id": r["id"]})).get("results") or []:
+            if isinstance(x, dict):
+                return str(x.get("custom_id") or "")
+        return None
+
     async def find(self, job):
         """OpenRouter's batch takes no metadata (openrouter.ai/docs/guides/features/batch-api), so it's matched as
-        Anthropic's is: the job's model, made in the submission's window, with as many requests, not followed by another
-        job; exactly one. Its list call's fields aren't documented: they're read as its batch object's."""
-        lo, hi = _window(job)
-        want = int(job.get("request_count") or 0)
+        Anthropic's is (match), by its model too. Its list call's fields aren't documented: they're read as its batch
+        object's, newest first; a full page that doesn't reach back past the window can't tell."""
+        lo, _ = _window(job)
         d = await self._json("GET", f"{self._base()}/batches?limit=100", what="listing batches")
-        found = []
-        for r in d.get("data") or d.get("batches") or []:
-            if not isinstance(r, dict) or not r.get("id"):
-                continue
-            at, total = _when(r.get("created_at")), int((r.get("request_counts") or {}).get("total") or 0)
-            if (at and lo <= at <= hi and (not want or total == want) and (not job.get("model") or r.get("model") in (None, job["model"]))
-                    and not await self.known(str(r["id"]))):
-                found.append(r)
-        if len(found) > 1:
-            log.warning("batch job %s: %d batches at %s could be it: none is adopted", job.get("id"), len(found), self.backend.name)
-            return None
-        return Submitted(str(found[0]["id"]), {}) if found else None
+        rows = [r for r in d.get("data") or d.get("batches") or [] if isinstance(r, dict) and r.get("id")]
+        if len(rows) >= 100 and all((_when(r.get("created_at")) or lo) >= lo for r in rows):
+            raise BackendError(503, f"{self.backend.name}: the newest 100 batches are all from the submission's window: can't tell "
+                                    "whether the job is among older ones", retryable=True)
+        return await self.match(job, rows)
 
     async def _batch(self, job: dict) -> dict:
         return await self._json("GET", f"{self._base()}/batches/{job['provider_id']}", what="checking a batch")
@@ -724,16 +931,17 @@ class OpenRouterBatches(BatchAPI):
             if not isinstance(r, dict):
                 continue
             if isinstance(r.get("response"), dict):
-                yield _openai_outcome(r)
+                yield self.outcome(job, _openai_outcome(r))
                 continue
             e = r.get("error") if isinstance(r.get("error"), dict) else {}
             kind = str(e.get("type") or e.get("error_type") or "api_error")
             if kind in ("expired", "batch_expired"):
-                yield Outcome(str(r.get("custom_id") or ""), "expired")
+                yield self.outcome(job, Outcome(str(r.get("custom_id") or ""), "expired"))
                 continue
             code = {"invalid_request_error": 400, "authentication_error": 401, "permission_error": 403, "not_found_error": 404,
                     "rate_limit_error": 429}.get(kind, 500)
-            yield Outcome(str(r.get("custom_id") or ""), "errored", code=code, kind=kind, message=str(e.get("message") or "the request failed"))
+            yield self.outcome(job, Outcome(str(r.get("custom_id") or ""), "errored", code=code, kind=kind,
+                                            message=str(e.get("message") or "the request failed")))
 
     async def cancel(self, job):
         return None  # no cancel at OpenRouter: the batch runs to its end
@@ -877,7 +1085,8 @@ class GeminiBatches(BatchAPI):
 
     async def find(self, job):
         """The batch whose display name is this job's id (``batches.list``: operations that carry the batch as their
-        metadata)."""
+        metadata). The list's order and its ``filter`` grammar aren't documented (December 2026), so it can't stop at the
+        submission's window: past FIND_PAGES pages it can't tell (_out_of_pages)."""
         token = None
         for _ in range(FIND_PAGES):
             q = {"pageSize": 100, **({"pageToken": token} if token else {})}
@@ -893,7 +1102,7 @@ class GeminiBatches(BatchAPI):
             token = d.get("nextPageToken")
             if not token:
                 return None
-        return None
+        raise _out_of_pages(self, "batches")
 
     async def poll(self, job):
         d = await self._json("GET", f"{self._base()}/{job['provider_id']}", what="checking a batch")
@@ -1291,6 +1500,8 @@ async def submit_within(api: BatchAPI, job: dict, requests: list[tuple[str, dict
         return await asyncio.wait_for(api.submit(job, requests), seconds)
     except BaseException as e:
         made = job.get("_made")
+        if isinstance(e, Unconfirmed):
+            raise
         if made and not isinstance(e, BackendError) and api.cancels:
             try:
                 await api.cancel({**job, "provider_id": made})
@@ -1303,30 +1514,54 @@ async def submit_within(api: BatchAPI, job: dict, requests: list[tuple[str, dict
             # and the worker keeps looking. (A shutdown, CancelledError, leaves the row "submitting" for the worker too.)
             why = e.message if isinstance(e, BackendError) else f"no answer within {seconds / 60:g} minutes" if isinstance(e, TimeoutError) else repr(e)
             found = await look_for(api, job)
-            if found is not None:
+            if isinstance(found, Submitted):
                 log.warning("batch job %s on %s: the create call failed (%s), but the provider has the job (%s): adopted",
                             job["id"], job.get("backend"), why, found.provider_id)
                 return await api.made(job, found)
+            maybe = f"; {', '.join(found.ids)} could be it" if isinstance(found, Ambiguous) else ""
             raise Unconfirmed(f"{job.get('backend') or api.backend.name}: the provider didn't confirm the job ({why}), and may "
-                              "still have made it") from e
+                              f"still have made it{maybe}") from e
         raise
 
 
-async def look_for(api: BatchAPI, job: dict, seconds: float = 60) -> Submitted | None:
-    """``api.find`` at best effort: None when the provider has no such job, or can't be asked now."""
+async def find_and_claim(api: BatchAPI, job: dict, take: Callable[[Submitted], Awaitable[bool]]) -> Submitted | Ambiguous | None:
+    """``api.find``, and ``take`` (store the provider job's id on the job) for what it found. A lookup without a tag holds
+    the account's lock from the list call to the claim, so two jobs never both take one provider job; and the claim is
+    atomic in the store as well (unique on backend and provider id). A provider job another job took first is not this
+    one's: None. Raises BackendError when the provider can't be asked."""
+    if not api.guesses:
+        found = await api.find(job)
+        return None if isinstance(found, Submitted) and not await take(found) else found
+    async with api.find_lock():
+        found = await api.find(job)
+        return None if isinstance(found, Submitted) and not await take(found) else found
+
+
+async def look_for(api: BatchAPI, job: dict, seconds: float = 60) -> Submitted | Ambiguous | None:
+    """``find_and_claim`` at best effort, right after a create call with no clear answer: None when the provider has no
+    such job, or can't be asked now (the worker asks again)."""
     if not api.finds:
         return None
     try:
-        return await asyncio.wait_for(api.find(job), seconds)
+        return await asyncio.wait_for(find_and_claim(api, job, lambda sub: api.claim(job, sub)), seconds)
     except Exception as e:  # noqa: BLE001 (the worker asks again)
         log.warning("couldn't look batch job %s up at %s: %s", job.get("id"), api.backend.name, e)
         return None
 
 
-def batch_api_for(backend: Backend, settings: BatchesConfig, store=None, content=None) -> BatchAPI | None:
+def batch_api_for(backend: Backend, settings: BatchesConfig, store=None, content=None, state=None,
+                  backends: dict[str, Backend] | None = None) -> BatchAPI | None:
+    """``backends``: every backend of this process, to know which share ``backend``'s provider account (account_of)."""
     api = getattr(backend, "batch_api", None)
     if api == "gpu":
         from .gpu import GpuBatches
 
         return GpuBatches(backend, settings, store, content) if settings.gpu.enabled else None
-    return APIS[api](backend, settings, store, content) if api in APIS else None
+    if api not in APIS:
+        return None
+    account = None
+    if backends:
+        mine = account_of(backend)
+        account = [backend.name] + [n for n, b in backends.items() if n != backend.name and getattr(b, "batch_api", None) == api
+                                    and account_of(b) == mine]
+    return APIS[api](backend, settings, store, content, state, account)

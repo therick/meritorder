@@ -3116,11 +3116,29 @@ provider refused were left in the bucket (Bedrock, Vertex AI) or the Gemini File
 **How:** the job's row ("submitting", with a stable `bj_` id) is the submit intent. It's written before the provider is
 asked, and the id tags the provider's job wherever the provider allows: OpenAI-style `metadata`, the Gemini API's display
 name, Vertex AI's display name and labels, Bedrock's job name and client request token. A create call that gets no
-clear answer (no reply, a connection dropped after sending, a 502 or 504) marks the job unsure. The gateway asks the
-provider for the tagged job at once and adopts it if found. If not, the job stays "submitting" (`provider.unconfirmed`)
-and its requests stay on it. The worker looks it up every 5 minutes and adopts it when it appears, or fails it at no
-cost an hour after the submission started and deletes its upload. Anthropic and OpenRouter take no tag: a batch is
-matched by its window, request count (and model), and not being followed already, and only a single match is adopted.
+clear answer (no reply, a connection dropped after sending, a 408, 502 or 504, Cloudflare's 520 to 524) marks the job
+unsure. The gateway asks the provider for the tagged job at once and adopts it if found. If not, the job stays
+"submitting" (`provider.unconfirmed`) and its requests stay on it. The worker looks it up every 5 minutes and adopts it
+when it appears, or fails it at no cost an hour after the submission started and deletes its upload. A lookup that reads
+its page limit with more pages left can't tell, and is asked again like a provider that can't be asked (for a day). A
+job whose backend isn't enabled in the worker is kept, and asked about once it's back, for a day at most.
+
+Anthropic and OpenRouter take no tag. Their requests' `custom_id`s carry the job's id (`<job id>-r<line>`; Anthropic
+takes 1 to 64 of `[a-zA-Z0-9_-]`). A batch is a candidate when it was made in the job's window, with as many requests
+(and the model), and no other job follows it. One whose results (once it has ended) carry this job's id is adopted; one
+whose results carry another id isn't a candidate. Of the rest, a single candidate is adopted only when no other open job
+of the gateway on that provider account (submitting, no provider id, a window and size that fit) could own it. Anything
+else is ambiguous, never "not found": the job is kept past the hour, an alert names the candidates, and the job is
+adopted when the candidates' results show whose each is, or when an operator decides (`meritorder batch job <id>
+--adopt <provider id>` or `--fail`, against the database). Settling checks the results' `custom_id`s: a batch whose
+results name another job is given back (the job is "submitting" again, never takes that batch again, and an alert says
+so), and nothing of it is settled. Jobs submitted before this have plain keys (`r<line>`) and settle as before.
+
+Two jobs never follow one provider job. Storing a provider job's id is a claim: a partial unique index on
+`batch_jobs (backend, provider_id)` (migration 31) refuses a second one, and the job that loses is told it isn't its
+own. A lookup without a tag holds a lock per provider account (the shared state's set-if-absent key; in-process without
+one) from its list call to its claim. Backends with the same API, address and key settings count as one account.
+
 xAI's batch id is stored right after the empty batch is made, before any request is added. What a submission uploads
 is noted on the row first. A refused create deletes it at once (at best effort, never hiding the refusal), and the
 retention pass sweeps what older failed submissions left.
@@ -3128,11 +3146,17 @@ retention pass sweeps what older failed submissions left.
 **Not chosen:** sending an unsure job's requests to their next route (they could run twice: the case this fixes);
 cancelling a job found late instead of adopting it (its requests would then fail though they ran and billed); treating
 a provider's own 500 or 503 as unsure (each would hold its requests for an hour; a provider that answered didn't make
-the job); making Anthropic's `custom_id`s unique per job to match on results (results exist only once the batch ends,
-up to 24 hours later); no migration (the row and its `provider` record already hold everything).
+the job); matching Anthropic's batches on their results alone (results exist only once the batch ends, up to 24 hours
+later: the job-unique `custom_id`s are a check on what was adopted and settle ambiguous cases, not the main lookup);
+cancelling ambiguous candidates (one of them is likely the job's own, and its requests would fail though they ran);
+pairing ambiguous candidates with jobs by guess and fixing it at settling (a wrong pair would hold another tenant's
+results until the batch ends).
 
 **Revisit if:** Anthropic or OpenRouter add batch metadata or an idempotency key (tag and match on it instead), a
-provider's list call turns out to lag by more than the hour, or the alert for unconfirmed jobs that weren't found fires.
+provider's list call turns out to lag by more than the hour, the alert for unconfirmed jobs that weren't found fires,
+or ambiguous jobs turn out to need an operator often. The Gemini API's batch list has no documented order or filter,
+so its lookup can't stop at the window; an account with more than 2,000 batch operations can't be told (asked for a
+day, then the job fails with an alert).
 
 ## 109. Structured output is a chat model's declared capability, and a schema no model gives is refused
 

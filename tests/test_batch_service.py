@@ -658,9 +658,10 @@ class OpenAIFake:
             self.lines = [json.loads(x) for x in data.splitlines() if x.strip()]
             return httpx.Response(200, json={"id": "file-in"})
         if request.method == "POST" and path == "/v1/batches":
-            return httpx.Response(200, json={"id": "batch_up", "status": "validating"})
-        if path == "/v1/batches/batch_up":
-            return httpx.Response(200, json={"id": "batch_up", "status": "completed", "output_file_id": "file-out", "error_file_id": "file-err",
+            self.made = getattr(self, "made", 0) + 1  # a provider never gives two batches one id (the store won't take it)
+            return httpx.Response(200, json={"id": f"batch_up{self.made}", "status": "validating"})
+        if path.startswith("/v1/batches/batch_up"):
+            return httpx.Response(200, json={"id": path.rsplit("/", 1)[1], "status": "completed", "output_file_id": "file-out", "error_file_id": "file-err",
                                              "request_counts": {"total": 2, "completed": 1, "failed": 1}})
         ok, bad = self.lines[0]["custom_id"], self.lines[1]["custom_id"]
         if path == "/v1/files/file-out/content":

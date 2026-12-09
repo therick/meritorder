@@ -344,7 +344,7 @@ class Batches:
 
     def api(self, backend_name: str) -> BatchAPI | None:
         b = self.gw.backends.get(backend_name)
-        return batch_api_for(b, self.settings, self.gw.store, self._content) if b is not None else None
+        return batch_api_for(b, self.settings, self.gw.store, self._content, self.gw.state, self.gw.backends) if b is not None else None
 
     def job_api(self, j: dict) -> BatchAPI | None:
         """A job's batch API. A GPU job's held work can be read and deleted even when its deployment isn't a backend here."""

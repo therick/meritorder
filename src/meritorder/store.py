@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Sequence
 
-from .batches.store import BATCH_SCHEMA, BATCH_SCHEMA_13, MemoryBatches, PostgresBatches
+from .batches.store import BATCH_SCHEMA, BATCH_SCHEMA_13, BATCH_SCHEMA_31, MemoryBatches, PostgresBatches
 from .stored.store import STORED_SCHEMA, MemoryStored, PostgresStored
 
 log = logging.getLogger("meritorder.store")
@@ -1699,11 +1699,12 @@ CREATE TABLE IF NOT EXISTS ledger_late_hours (
     PRIMARY KEY (consumer, hour)
 );
 """
+SCHEMA_V31 = BATCH_SCHEMA_31  # batches: one job per provider job (a unique claim), and the scan for jobs that could own one (decision 108)
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
-              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30)]
+              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)

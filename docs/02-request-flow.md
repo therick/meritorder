@@ -587,18 +587,48 @@ id was stored: the provider is running it and will bill it.
 is asked, and its id tags the provider's job: OpenAI's, Azure's, Moonshot's and Mistral's `metadata.meritorder_job`, the
 Gemini API's batch display name, Vertex AI's display name (and `meritorder_job` and `meritorder_batch` labels), Bedrock's
 job name and client request token. A create call that gets no clear answer (no reply in time, a connection dropped after
-the request went out, a 502 or 504 from a gateway in between) may still have made the job. The gateway asks the provider
+the request went out, a 408, 502 or 504 from a gateway in between, or Cloudflare's 520 to 524 in front of OpenAI and
+Anthropic) may still have made the job. The gateway asks the provider
 for the job with that tag at once: found, it's followed as if the call had answered. Not found, the job stays
 "submitting" and its requests are not sent to their next routes (they could run twice). A clear answer (a refusal, a
 500 or 503 from the provider, a connection never made) counts as refused, as before. The worker looks up every job left
 "submitting" without an id (unconfirmed, or 30 minutes after its gateway stopped) every 5 minutes: found, the job is
 adopted, polled and settled like any other, so its results and ledger rows come through. Not found an hour after the
 submission started, it fails at no cost, its upload is deleted, and an alert says so. A provider that can't be asked
-(say, no permission to list jobs) is asked for a day before the job fails. Nothing is ever submitted twice for one job.
-Anthropic's and OpenRouter's batches take no tag, so the lookup matches on what is known: a batch made in the
-submission's window, with as many requests (and for OpenRouter the same model), that no other job follows. Exactly one
-such batch is adopted; with two or more, none is. xAI's batch is made empty and its requests added after, so its id is
-stored before the first request is added: an xAI batch the gateway never heard of holds no requests and bills nothing.
+(say, no permission to list jobs), or whose list is longer than the lookup reads (20 pages) so it can't tell, is asked
+for a day before the job fails. A job whose backend isn't enabled in the worker (switched off for a moment) is kept and
+looked up once it's back, for a day at most, with one alert. Nothing is ever submitted twice for one job.
+
+Anthropic's and OpenRouter's batches take no tag. Their requests' `custom_id`s carry the job's id instead
+(`bj_…-r0`, `bj_…-r1`, …), and the lookup matches on what is known: a batch made in the submission's window, with as
+many requests (and for OpenRouter the same model), that no other job follows. A batch that has ended is read: its
+results' `custom_id`s say whose it is. Of those that haven't, a single match is adopted only when no other open job of
+the gateway on the same provider account could own it (one being submitted, or unconfirmed, with a window and size
+that fit). Otherwise the lookup is ambiguous: the job is not failed, at the hour or later; an alert names the batches
+that could be it; and the job is adopted once their results show whose each is. An operator can decide sooner, on a
+host with the database's address (`MERITORDER_DATABASE_URL`):
+
+```
+meritorder batch job bj_… --adopt msgbatch_…   # follow this batch as the job's (its results are still checked)
+meritorder batch job bj_… --fail               # give up: the job's requests fail at the worker's next pass
+```
+
+When a batch settles, its results' `custom_id`s are checked: a batch whose results name another job was adopted by
+mistake. Nothing of it is settled; the job gives it back (it's "submitting" again, and never takes that batch again)
+and looks for its own, and an alert says so. Jobs submitted before custom_ids carried the job's id have plain keys
+(`r0`, `r1`) and settle as before.
+
+Two jobs never follow one provider job: the provider job's id is stored as a claim that a unique index (on the backend
+and the provider id, schema migration 31) lets one job make, and lookups without a tag take turns per provider account
+(a lock in the shared state) from listing to claiming. Backends with the same API, address and key settings are one
+account. A database where two jobs already follow one provider job stops migration 31 with Postgres' "could not create
+unique index", naming the backend and provider id: decide which job it belongs to (its results' `custom_id`s, or the
+batch's creation time against the jobs'), then clear the other one's `provider_id` (`UPDATE batch_jobs SET
+provider_id = NULL, status = 'submitting' WHERE id = '<the other job>'`) and run `meritorder migrate` again; the
+worker looks that job up as any unconfirmed one.
+
+xAI's batch is made empty and its requests added after, so its id is stored before the first request is added: an xAI
+batch the gateway never heard of holds no requests and bills nothing.
 
 **Uploads.** What a submission uploads is noted on the job's row before the create call: the input file's id (OpenAI,
 Azure, Moonshot, Mistral, the Gemini API's Files API) or the job's folder in the bucket (Bedrock, Vertex AI). When the
