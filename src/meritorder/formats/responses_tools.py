@@ -415,7 +415,8 @@ def hosted_kind(tool_type: str) -> str:
 # 1g, the default, 4g, 16g or 64g), not by the call. Its price in ``price.hosted_tool_per_1k`` is per 1,000 containers:
 # ``code_interpreter`` for 1 GB, ``code_interpreter_4g`` and so on for the others. A container the request names by id
 # (made earlier, its size not in the request) is sent only where the largest is priced, counts as the largest for the
-# per-request limit, and is charged at the size the provider gives for it (containers.py).
+# per-request limit, and is charged at the size the provider gives for it (containers.py). So is every container a reply
+# ran in: auto mode may reuse one an earlier call in the conversation used, of any size (reply_container_price).
 CONTAINER_TOOL = "code_interpreter"
 LARGEST_CONTAINER = "64g"
 
@@ -552,7 +553,7 @@ def hosted_worst_case(registry: dict | None, priced: dict | None, cap: int, reus
 def hosted_calls(output: list | None) -> dict[str, int]:
     """The hosted-tool calls in a Responses reply's output items, by tool: OpenAI bills each on top of tokens. A code
     interpreter is billed by the container, so its calls in one container count once, under ``code_interpreter``
-    whatever the container's size (the request says that: container_price)."""
+    whatever the container's size (each is priced at its own: reply_container_price)."""
     counts: dict[str, int] = {}
     containers: set[str] = set()
     for item in output or []:

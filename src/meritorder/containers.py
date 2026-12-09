@@ -27,18 +27,29 @@ LOOKUP_SECONDS = 3.0  # the most one lookup may take; it runs beside the model c
 IDLE_MINUTES = 20  # OpenAI's expiry when the container object doesn't say: 20 minutes after it was last used
 MAX_KNOWN = 10_000  # containers remembered at once, per process
 SIZES = ("1g", "4g", "16g", "64g")
-CONTAINER_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # OpenAI's are cntr_ and hex; never ".", "..", "/" or "%"
+CONTAINER_ID = re.compile(
+    r"[A-Za-z0-9_-]{1,128}"
+)  # OpenAI's are cntr_ and hex; never ".", "..", "/" or "%"
 
 
 def valid_id(container_id) -> bool:
     """Whether a container id may be put in a lookup's URL (CONTAINER_ID)."""
-    return isinstance(container_id, str) and CONTAINER_ID.fullmatch(container_id) is not None
+    return (
+        isinstance(container_id, str)
+        and CONTAINER_ID.fullmatch(container_id) is not None
+    )
 
 
 def reply_containers(items: list | None) -> list[str]:
     """The containers a reply's ``code_interpreter_call`` items ran in (``container_id``), each once, in order."""
-    out = [i["container_id"] for i in items or [] if isinstance(i, dict) and i.get("type") == "code_interpreter_call"
-           and isinstance(i.get("container_id"), str) and i["container_id"]]
+    out = [
+        i["container_id"]
+        for i in items or []
+        if isinstance(i, dict)
+        and i.get("type") == "code_interpreter_call"
+        and isinstance(i.get("container_id"), str)
+        and i["container_id"]
+    ]
     return list(dict.fromkeys(out))
 
 

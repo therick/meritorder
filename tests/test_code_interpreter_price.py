@@ -297,7 +297,9 @@ async def test_a_size_that_cant_be_found_out_is_charged_as_the_dearest_and_marke
     assert len(looked) == 2
 
 
-async def test_a_container_the_reply_made_is_charged_the_size_asked_for_when_its_lookup_fails(monkeypatch):
+async def test_a_container_the_reply_made_is_charged_the_size_asked_for_when_its_lookup_fails(
+    monkeypatch,
+):
     """The reply ran in cntr_1, which nothing in the request named: auto mode made it, at the size the tool asked for.
     It's looked up all the same (after the reply); when that fails, the size asked for stands, not an estimate."""
     seen: list[dict] = []
@@ -309,7 +311,9 @@ async def test_a_container_the_reply_made_is_charged_the_size_asked_for_when_its
         json=ask([interpreter({"type": "auto", "memory_limit": "4g"})]),
     )
     assert r.status_code == 200, r.text
-    assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(TOKENS_ONLY + 0.12)
+    assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(
+        TOKENS_ONLY + 0.12
+    )
     await gw.drain()
     row = gw.store.ledger[-1]
     assert len(looked) == 1 and "usage" not in row["tags"]
