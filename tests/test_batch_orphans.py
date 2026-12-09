@@ -443,7 +443,7 @@ async def test_anthropic_lookup_adopts_only_one_unfollowed_match():
     from meritorder.batches.providers import batch_api_for
 
     api = batch_api_for(b, SETTINGS, store)
-    assert await api.find(job()) is None  # two could be it
+    assert (await api.find(job())).ids == ["msgbatch_1", "msgbatch_2"]  # two could be it: Ambiguous, never "none"
     await store.add_batch_jobs(
         [
             {
@@ -643,7 +643,7 @@ async def test_no_job_at_the_provider_after_the_grace_period_fails_the_job_at_no
         datetime.now(UTC) - poller_mod.ADOPT_GRACE - timedelta(minutes=1)
     )
     await poll(gw)
-    assert row["status"] == "failed" and "has no job tagged" in row["error"]
+    assert row["status"] == "failed" and "has no job made for" in row["error"]
     done = await gw.store.get_batch(bid)
     assert (
         done["status"] == "ended"

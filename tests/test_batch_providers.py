@@ -128,9 +128,10 @@ async def test_anthropic_message_batches():
             .on("DELETE", r"/msgbatch_9$", httpx.Response(200, json={"type": "message_batch_deleted"})))
     _, api = wire({"format": "anthropic", "base_url": "https://api.anthropic.com", "anthropic_version": "2026-10-21"}, fake)
     assert isinstance(api, AnthropicBatches) and not api.one_model and api.max_requests == 100_000
-    sub = await api.submit(JOB, [("r0", {"model": "claude-x", "max_tokens": 5, "messages": [], "stream": True})])
+    sub = await api.submit(dict(JOB), [("r0", {"model": "claude-x", "max_tokens": 5, "messages": [], "stream": True})])
     sent = json.loads(fake.requests[0].content)
-    assert sub.provider_id == "msgbatch_9" and sent == {"requests": [{"custom_id": "r0", "params": {"model": "claude-x", "max_tokens": 5,
+    # The custom_id carries the job's id (decision 108); the results below are read as a job's from before that (plain keys).
+    assert sub.provider_id == "msgbatch_9" and sent == {"requests": [{"custom_id": "bj_1-r0", "params": {"model": "claude-x", "max_tokens": 5,
                                                                                                     "messages": []}}]}
     assert fake.requests[0].headers["anthropic-version"] == "2026-10-21"
     job = {**JOB, "provider_id": "msgbatch_9"}
@@ -150,7 +151,7 @@ async def test_provider_errors_say_what_failed_and_whether_to_retry():
     fake = Fake().on("POST", r"/v1/messages/batches$", httpx.Response(429, headers={"retry-after": "7"}, json={"error": {"message": "slow down"}}))
     _, api = wire({"format": "anthropic", "base_url": "https://api.anthropic.com"}, fake)
     with pytest.raises(BackendError) as e:
-        await api.submit(JOB, [("r0", {"model": "m", "max_tokens": 1, "messages": []})])
+        await api.submit(dict(JOB), [("r0", {"model": "m", "max_tokens": 1, "messages": []})])
     assert e.value.status == 429 and e.value.retryable and e.value.retry_after == 7 and "creating a message batch: slow down" in e.value.message
 
     def broken(request):
@@ -349,7 +350,7 @@ async def test_openrouter_batches_inline_with_results_on_the_batch():
     sub = await api.submit({**JOB, "model": "qwen/qwen3"}, [("r0", {"model": "qwen/qwen3", "messages": [], "stream": True})])
     sent = json.loads(fake.requests[0].content)
     assert list(sent) == ["endpoint", "model", "completion_window", "requests"]  # requests last: OpenRouter reads the body as a stream
-    assert sent["requests"] == [{"custom_id": "r0", "body": {"model": "qwen/qwen3", "messages": []}}] and sub.provider_id == "orb_1"
+    assert sent["requests"] == [{"custom_id": "bj_1-r0", "body": {"model": "qwen/qwen3", "messages": []}}] and sub.provider_id == "orb_1"
     job = {**JOB, "provider_id": "orb_1"}
     polled = await api.poll(job)
     assert polled.ended and polled.counts["succeeded"] == 1 and polled.counts["errored"] == 2

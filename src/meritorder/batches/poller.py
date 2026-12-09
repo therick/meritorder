@@ -47,7 +47,8 @@ from ..pricing import Costs, Usage, attribute
 from ..tokens import text_tokens
 from .content import Content, ContentCache
 from .gpu import GpuBatches, GpuRunner
-from .providers import BatchAPI, LostLease, Outcome, batch_api_for
+from .providers import Ambiguous, BatchAPI, LostLease, Outcome, Submitted, batch_api_for, find_and_claim
+from .store import ProviderIdTaken
 from .service import OUTCOME_STATUS, month_key, spend_keys
 
 log = logging.getLogger("meritorder.batches")
@@ -193,7 +194,7 @@ class BatchPoller:
 
     def api(self, backend: str) -> BatchAPI | None:
         b = self.ctx.backends.get(backend)
-        return batch_api_for(b, self.settings, self.ctx.store, self.content) if b is not None else None
+        return batch_api_for(b, self.settings, self.ctx.store, self.content, getattr(self.ctx, "state", None), self.ctx.backends) if b is not None else None
 
     def _later(self, n: int, retry_after: float | None = None, b: dict | None = None, job: dict | None = None) -> datetime:
         wait = min(self.settings.max_poll_seconds, self.settings.poll_seconds * 2 ** min(n, 20))
@@ -260,23 +261,28 @@ class BatchPoller:
                 await store.update_batch_job(job["id"], self.owner, release=True, status="running",
                                              next_poll_at=datetime.now(UTC) + timedelta(seconds=self.settings.poll_seconds))
                 return
-            if await self.reconcile(b, job):
+            verdict = await self.reconcile(b, job)
+            if verdict is None:
                 return
-            # Not at the provider (or it can't be asked), past the grace period: the job failed. What it uploaded is
-            # deleted, and it's stored as failed once its requests are settled (settle).
+            # Past the grace period: not at the provider, or (verdict) why it wasn't asked. The job failed. What it
+            # uploaded is deleted when the provider was asked and has no such job; it's stored as failed once its
+            # requests are settled (settle).
             api = self.api(job["backend"])
-            if api is not None:
+            asked = verdict in ("none", "unfindable")  # the provider was asked and has none, or this API has no lookup
+            if api is not None and asked:
                 await api.discard(job)
             why = unconfirmed or "the gateway stopped before the provider confirmed the job"
-            if api is not None and api.finds:
-                why += f"; {job['backend']} has no job tagged {job['id']}"
+            why += f"; {job['backend']} has no job made for {job['id']}" if verdict == "none" else "" if asked else f"; {verdict}"
             job = {**job, "status": "failed", "ended_at": datetime.now(UTC), "error": why[:500]}
             await self.settle(b, job, None)
-            if unconfirmed:
-                await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) wasn't confirmed by {job['backend']}, and no job made for it "
-                                    f"was found there within {ADOPT_GRACE.total_seconds() / 3600:g} h: its {job['request_count']} requests "
-                                    "failed at no cost. If one turns up at the provider, it isn't followed.", state=self.ctx.state,
-                                    title="Batch job not confirmed", page="reports", team=b.get("team"))
+            if unconfirmed or not asked:
+                outcome = ("no job made for it was found there within "
+                           f"{ADOPT_GRACE.total_seconds() / 3600:g} h: its {job['request_count']} requests failed at no cost. If one "
+                           "turns up at the provider, it isn't followed." if asked else
+                           f"{verdict}: its {job['request_count']} requests failed. The provider may still have the job; if it "
+                           "does, it runs and bills with nobody following it, and that is not in the ledger.")
+                await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) wasn't confirmed by {job['backend']}, and {outcome}",
+                                    state=self.ctx.state, title="Batch job not confirmed", page="reports", team=b.get("team"))
             await self.finish(b["id"])
             return
         if job["api"] == "gpu" and job["status"] == "running":
@@ -367,31 +373,63 @@ class BatchPoller:
                 await self.unread(b, job, e)
             await self.finish(b["id"])
 
-    async def reconcile(self, b: dict, job: dict) -> bool:
+    async def reconcile(self, b: dict, job: dict) -> str | None:
         """A job left "submitting" with no provider id: its create call got no clear answer, or its submitter stopped. The
         provider may have made it, and would run and bill it with nobody following. So the provider is asked for the job
-        tagged with this one's id (providers.BatchAPI.find): found, it's adopted (its id stored, polled and settled as
-        any job); not found, it's asked again until ADOPT_GRACE after the submission started. Nothing is submitted again.
-        Returns False when the job is to fail: not found by then, or a provider that can't be asked (decision 108)."""
+        made for this one (providers.find_and_claim): found, it's adopted (its id stored, polled and settled as any job);
+        not found, it's asked again until ADOPT_GRACE after the submission started. Nothing is submitted again.
+
+        Returns None while the job stays, else why it fails: "none" (asked, and no job made for it by then),
+        "unfindable" (the API has no lookup), or why the provider wasn't asked. It stays, past the grace period too:
+        while the provider can't be asked (until GIVE_UP); while its backend isn't enabled in this worker (until
+        GIVE_UP); and while provider jobs that could be its can't be told apart (Ambiguous: until their results say, or
+        an operator decides, `meritorder batch job`) (decision 108)."""
         store = self.ctx.store
         api = self.api(job["backend"])
-        if api is None or not api.finds:
-            return False
         now = datetime.now(UTC)
         age = now - job["created_at"]
+        p = job.get("provider") or {}
+        if p.get("give_up"):
+            return f"an operator gave up on it ({p['give_up']})"
+        if api is None:
+            # Switched off or removed for now: nobody can ask the provider, so the job isn't failed for want of an answer.
+            if age >= GIVE_UP:
+                return f"{job['backend']} wasn't enabled in the worker for {GIVE_UP.total_seconds() / 3600:g} h, so the provider was never asked"
+            if await alerts._once(self.ctx.state, f"alert:batch-backend:{job['id']}", int(GIVE_UP.total_seconds())):
+                await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) wasn't confirmed by {job['backend']}, which isn't enabled "
+                                    "now: the worker can't ask whether the provider has it. It waits until the backend is back, for "
+                                    f"{GIVE_UP.total_seconds() / 3600:g} h at most.", state=self.ctx.state,
+                                    title="Batch job can't be checked", page="reports", team=b.get("team"))
+            await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + 1, next_poll_at=now + FIND_EVERY)
+            return None
+        if not api.finds:
+            return "unfindable"
         await self.owned(job)
         err: BackendError | None = None
+
+        async def take(sub: Submitted) -> bool:
+            return await api.claim(job, sub, self.owner, release=True, status="running", failures=0, next_poll_at=now,
+                                   provider={"adopted": now.isoformat()})
+
         try:
-            found = await api.find(job)
+            found = await find_and_claim(api, job, take)
         except BackendError as e:
             found, err = None, e
-        if found is not None:
+        if isinstance(found, Submitted):
             log.warning("batch job %s on %s: the provider has it (%s), though its submission wasn't confirmed: adopted",
                         job["id"], job["backend"], found.provider_id)
-            await store.update_batch_job(job["id"], self.owner, release=True, status="running", provider_id=found.provider_id,
-                                         provider={**(job.get("provider") or {}), **found.provider, "adopted": now.isoformat()},
-                                         failures=0, next_poll_at=now)
-            return True
+            return None
+        if isinstance(found, Ambiguous):
+            # Never "no job": provider jobs that could be this one's are running. It waits for their results to say whose
+            # each is (find reads an ended one's custom_ids), or for an operator.
+            if age >= ADOPT_GRACE and await alerts._once(self.ctx.state, f"alert:batch-ambiguous:{job['id']}", 6 * 3600):
+                await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) wasn't confirmed by {job['backend']}, and more than one job "
+                                    f"there could be it ({', '.join(found.ids)}). It's kept, and adopted when their results show whose "
+                                    f"each is. To decide now: meritorder batch job {job['id']} --adopt <id>, or --fail.",
+                                    state=self.ctx.state, title="Batch job not confirmed", page="reports", team=b.get("team"))
+            await store.update_batch_job(job["id"], self.owner, release=True, provider={**p, "candidates": found.ids},
+                                         next_poll_at=now + FIND_EVERY)
+            return None
         if age < ADOPT_GRACE or (err is not None and age < GIVE_UP):
             if err is not None:
                 log.warning("batch job %s: couldn't ask %s whether it has the job (tried again): %s", job["id"], job["backend"], err.message)
@@ -401,8 +439,10 @@ class BatchPoller:
                                         state=self.ctx.state, title="Batch job not confirmed", page="reports", team=b.get("team"))
             await store.update_batch_job(job["id"], self.owner, release=True, failures=job["failures"] + (1 if err else 0),
                                          next_poll_at=now + FIND_EVERY)
-            return True
-        return False
+            return None
+        if err is not None:
+            return f"{job['backend']} couldn't be asked whether it has the job for {GIVE_UP.total_seconds() / 3600:g} h ({err.message})"
+        return "none"
 
     async def unread(self, b: dict, job: dict, e: BackendError) -> None:
         """An ended job whose results couldn't be read. It's tried again; but a provider that no longer has them (the file
@@ -477,6 +517,11 @@ class BatchPoller:
         cut = cut_at_deadline(b, job)
         if api is not None and lines:
             async for o in api.results(job):
+                if o.foreign:
+                    # The provider job's results carry another job's id: it was adopted by mistake. Nothing of it is
+                    # settled here (a provider job's custom_ids all carry one job's id, so this is its first result).
+                    await self.disown(b, job, o.foreign, len(seen))
+                    return
                 line = lines.get(o.key)
                 if line is None or o.key in seen:
                     continue
@@ -501,6 +546,27 @@ class BatchPoller:
             await store.update_batch_job(job["id"], self.owner, release=True, status="settled")
         else:  # failed: stored only now, as "settled" is, so an interrupted settle leaves the job to be tried again
             await store.update_batch_job(job["id"], self.owner, release=True, status="failed", ended_at=job.get("ended_at"), error=job.get("error"))
+
+    async def disown(self, b: dict, job: dict, foreign: str, settled: int = 0) -> None:
+        """A provider job whose results name another job (their custom_ids carry that job's id): this job took it by
+        mistake. It's given back: the job is "submitting" again, without the provider id (so the job it belongs to can
+        adopt it), never takes that one again (``rejected``), and goes on looking for its own; someone is told."""
+        store = self.ctx.store
+        pid = job.get("provider_id")
+        p = {k: v for k, v in (job.get("provider") or {}).items() if k not in ("adopted", "results_url", "candidates")}
+        p["rejected"] = [*(p.get("rejected") or []), pid]
+        p["unconfirmed"] = (p.get("unconfirmed") or f"{job['backend']}: adopted without a tag")[:200] + f"; {pid} was another job's"
+        log.error("batch job %s on %s followed %s, whose results are another job's (custom_id %s)%s: given back, not settled",
+                  job["id"], job["backend"], pid, foreign, f" after {settled} of its results were settled" if settled else "")
+        await store.update_batch_job(job["id"], self.owner, release=True, status="submitting", provider_id=None, provider=p,
+                                     provider_status=None, counts={}, polls=0, unchanged=0, ended_at=None, error=None,
+                                     next_poll_at=datetime.now(UTC))
+        if b.get("status") == "finalizing":
+            await store.update_batch(b["id"], status="cancelling" if b.get("cancel_requested_at") else "in_progress", finalizing_at=None)
+        await alerts.notify(f"Batch job {job['id']} (batch {b['id']}) had adopted {pid} at {job['backend']}, but its results belong to "
+                            f"another job (custom_id {foreign}). Nothing of it was settled for this job: it was given back, and the "
+                            "job looks for its own again." + (f" {settled} results were settled before this showed: check them." if settled else ""),
+                            state=self.ctx.state, title="Batch job adopted by mistake", page="reports", team=b.get("team"))
 
     async def finish(self, batch_id: str) -> dict | None:
         """End the batch once every job has settled (or failed): final counts, outcome, and the rest of its reservation back."""
@@ -563,6 +629,30 @@ class BatchPoller:
                 await store.update_batch(b["id"], purged_at=datetime.now(UTC))
                 n += 1
         return n
+
+
+async def decide(store, job_id: str, adopt: str | None = None) -> dict:
+    """An operator's decision on an unconfirmed job the worker can't settle by itself (`meritorder batch job`): ``adopt``
+    the provider job with this id (its results are still checked against the job's id when it settles), or, with none,
+    give up on it (it fails at the worker's next pass; the provider jobs that could be it are not followed). Raises
+    ValueError when the job isn't waiting for one."""
+    job = await store.get_batch_job(job_id)
+    if job is None:
+        raise ValueError(f"no batch job {job_id}")
+    if job["status"] != "submitting" or job.get("provider_id"):
+        raise ValueError(f"batch job {job_id} is {job['status']}" + (f", following {job['provider_id']}" if job.get("provider_id") else "")
+                         + ": there's nothing to decide")
+    now = datetime.now(UTC)
+    p = job.get("provider") or {}
+    if adopt:
+        try:
+            row = await store.update_batch_job(job_id, status="running", provider_id=adopt, failures=0, next_poll_at=now,
+                                               provider={**p, "adopted": now.isoformat(), "adopted_by": "operator"})
+        except ProviderIdTaken:
+            raise ValueError(f"{adopt} is already followed by another job") from None
+    else:
+        row = await store.update_batch_job(job_id, next_poll_at=now, provider={**p, "give_up": f"meritorder batch job --fail, {now:%Y-%m-%d %H:%M} UTC"})
+    return row or job
 
 
 class WorkerContext:

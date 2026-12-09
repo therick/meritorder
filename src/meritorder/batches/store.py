@@ -141,6 +141,21 @@ CREATE TABLE IF NOT EXISTS batch_blobs (
     PRIMARY KEY (name, seq)
 );
 """
+# Schema migration 31 (decision 108): one job per provider job. A lookup that adopts a provider job claims its id, and the
+# unique index makes that claim atomic: of two jobs that both take a provider job for theirs, one stores its id and the
+# other is told it's taken (ProviderIdTaken). Also the scan a lookup without a tag makes for the jobs that could own a
+# provider job (submitting, no provider id yet). A database that already has two jobs following one provider job (the
+# race this closes) stops at this migration with Postgres' "could not create unique index", naming the pair: see
+# docs/02-request-flow.md#batches-work-that-can-wait for how to settle it.
+BATCH_SCHEMA_31 = """
+CREATE UNIQUE INDEX IF NOT EXISTS batch_jobs_provider ON batch_jobs (backend, provider_id) WHERE provider_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS batch_jobs_intents ON batch_jobs (backend, created_at) WHERE status = 'submitting' AND provider_id IS NULL;
+"""
+
+
+class ProviderIdTaken(Exception):
+    """Another job already follows this provider job: the job that tried to store its id doesn't own it."""
+
 
 BATCH_FIELDS = ["id", "created_at", "user_id", "team", "key_id", "tags", "client_format", "endpoint", "status", "outcome", "expires_at",
                 "cancel_requested_at", "cancelled_by", "finalizing_at", "ended_at", "purged_at", "input_file_id", "output_file_id",
@@ -237,11 +252,21 @@ class MemoryBatches:
         j = next((j for j in self._jobs.values() if j["backend"] == backend and j.get("provider_id") == provider_id), None)
         return copy.deepcopy(j) if j else None
 
+    async def open_batch_intents(self, backends: list[str], start: datetime, end: datetime) -> list[dict]:
+        """Jobs that could still own a provider job made without a tag to find it by: "submitting" with no provider id,
+        on one of ``backends`` (one provider account), their submission started between ``start`` and ``end``."""
+        return copy.deepcopy([j for j in self._jobs.values() if j["status"] == "submitting" and not j.get("provider_id")
+                              and j["backend"] in backends and start <= j["created_at"] <= end])
+
     async def update_batch_job(self, job_id: str, owner: str | None = None, release: bool = False, **fields) -> dict | None:
-        """``owner``: change it only while this worker holds its lease. ``release``: give the lease back."""
+        """``owner``: change it only while this worker holds its lease. ``release``: give the lease back. Raises
+        ProviderIdTaken when another job of the backend has the ``provider_id`` given (Postgres: its unique index)."""
         j = self._jobs.get(job_id)
         if j is None or (owner is not None and j.get("lease_owner") not in (owner, None)):
             return None
+        pid = fields.get("provider_id")
+        if pid and any(o["id"] != job_id and o["backend"] == j["backend"] and o.get("provider_id") == pid for o in self._jobs.values()):
+            raise ProviderIdTaken(pid)
         j.update({k: v for k, v in fields.items() if k in JOB_FIELDS})
         if release:
             j["lease_owner"] = j["lease_until"] = None
@@ -472,7 +497,15 @@ class PostgresBatches:
             row = await c.fetchrow("SELECT * FROM batch_jobs WHERE backend=$1 AND provider_id=$2 LIMIT 1", backend, provider_id)
         return dict(row) if row else None
 
+    async def open_batch_intents(self, backends: list[str], start: datetime, end: datetime) -> list[dict]:
+        async with self.pool.acquire() as c:
+            rows = await c.fetch("SELECT * FROM batch_jobs WHERE status='submitting' AND provider_id IS NULL AND backend = ANY($1::text[]) "
+                                 "AND created_at BETWEEN $2 AND $3", list(backends), start, end)
+        return [dict(r) for r in rows]
+
     async def update_batch_job(self, job_id: str, owner: str | None = None, release: bool = False, **fields) -> dict | None:
+        import asyncpg
+
         fields = {k: v for k, v in fields.items() if k in JOB_FIELDS and k != "id"}
         sets = [f"{k}=${i}" for i, k in enumerate(fields, 3)]
         if release:
@@ -481,7 +514,10 @@ class PostgresBatches:
             return await self.get_batch_job(job_id)
         sql = f"UPDATE batch_jobs SET {', '.join(sets)} WHERE id=$1 AND ($2::text IS NULL OR lease_owner IS NULL OR lease_owner=$2) RETURNING *"
         async with self.pool.acquire() as c:
-            row = await c.fetchrow(sql, job_id, owner, *fields.values())
+            try:
+                row = await c.fetchrow(sql, job_id, owner, *fields.values())
+            except asyncpg.exceptions.UniqueViolationError:
+                raise ProviderIdTaken(fields.get("provider_id")) from None
         return dict(row) if row else None
 
     async def renew_batch_job(self, job_id: str, owner: str, lease_seconds: float = 900) -> bool:

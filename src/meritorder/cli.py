@@ -776,6 +776,25 @@ def _batch_summary(b: dict) -> str:
     return f"{b['id']}  {status}  {' '.join(f'{k} {v}' for k, v in counts.items())}  [{where}]  {money}"
 
 
+def cmd_batch_job(args) -> None:
+    """An operator's decision on an unconfirmed batch job (decision 108): adopt a provider job, or give up on it."""
+    from .batches.poller import decide
+
+    async def run():
+        store = _store()
+        await store.init()
+        try:
+            job = await decide(store, args.job_id, args.adopt)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+        finally:
+            await store.close()
+        print(f"{job['id']}: following {args.adopt}; the worker polls it next" if args.adopt else
+              f"{job['id']}: given up; the worker fails its requests at its next pass")
+
+    asyncio.run(run())
+
+
 def cmd_batch(args) -> None:
     gateway, key = _gateway(args), _key(args)
     headers = {"authorization": f"Bearer {key}"}
@@ -1510,6 +1529,12 @@ def main(argv: list[str] | None = None) -> None:
         x.add_argument("--gateway")
         x.add_argument("--key")
     bt.set_defaults(func=cmd_batch)
+    bj = bsub.add_parser("job", help="operators: decide for an unconfirmed provider job the worker can't match by itself (runs against the database)")
+    bj.add_argument("job_id", help="the gateway's job id (bj_...), as the alert names it")
+    bjx = bj.add_mutually_exclusive_group(required=True)
+    bjx.add_argument("--adopt", metavar="PROVIDER_ID", help="follow this provider job as the job's (its results are still checked against the job)")
+    bjx.add_argument("--fail", action="store_true", help="give up on the job: its requests fail at the worker's next pass")
+    bj.set_defaults(func=cmd_batch_job)
 
     lg = sub.add_parser("login", help="sign in (your organization's SSO, or your email address and password) and get an API key")
     lg.add_argument("--gateway")
