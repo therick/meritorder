@@ -91,7 +91,7 @@ async def test_a_named_model_that_cant_is_refused_naming_the_ones_that_can(clien
     gateway.cfg.model("small").structured_output = "none"
     r = await client.post("/v1/chat/completions", headers=auth(), json=chat(model="small", response_format=SCHEMA))
     assert r.status_code == 400
-    assert "small doesn't take a JSON schema for the reply" in r.text and "models that do: big" in r.text
+    assert "small doesn't take a JSON schema for the reply" in r.text and "models that may (their lists don't say): big" in r.text
     r = await client.post("/v1/chat/completions", headers=auth(), json=chat(model="small"))
     assert r.status_code == 200  # nothing asked of it that it lacks
     gateway.cfg.model("small").structured_output = None

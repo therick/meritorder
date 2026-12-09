@@ -3144,17 +3144,26 @@ built on the gateway (Blackstart's structured steps) rely on the schema holding.
 **How:** each chat model has `structured_output`: `schema` (a JSON schema, and JSON mode), `json` (JSON mode only) or
 `none`, from OpenRouter's `supported_parameters` and LiteLLM's `supports_response_schema` when prices refresh, or the
 config. Unset is unknown and never rules a model out. Under `auto` and tiers the models known not to give what's asked
-are ruled out; with none left at the level, the models at the level that do, else the best that does. A model named
-that's known not to give it, or a request no model the team may use is known to serve, gets a 400 naming the option
-and the models that do. Translation carries the schema to every API (Claude's `output_config.format`, Chat
-Completions' `response_format`, the Responses API's `text.format`, Gemini's `responseJsonSchema`), sent `strict` to
-OpenAI-style APIs when strict mode takes the schema. Requests to OpenRouter that ask for it carry
-`provider.require_parameters: true`, since its list says some provider of a model takes the schema, not each one.
+are ruled out while a model at the level that may give it can run (a route that's enabled, allowed for the team and
+up); with none left that can, the models at the level that may and can run, else the best that may and can run, else
+(all of them down) the ones that may, for a 503. A model named that's known not to give it, or a request no model the
+team may use may serve, gets a 400 naming the option, the models known to give it and those that may (no list says).
+A price list that can't be fetched never lowers a model's value. Translation carries the schema to every API (Claude's
+`output_config.format`, Chat Completions' `response_format`, the Responses API's `text.format`, Gemini's
+`responseJsonSchema`): `strict` to OpenAI-style APIs only for a schema OpenAI's guide says strict mode takes; to Claude
+closed (`additionalProperties: false` added) where that's all it lacks, else as an instruction with the schema, since
+Claude would answer 400. Requests to OpenRouter that ask for it (either format, or `price_source: openrouter`) carry
+`provider.require_parameters: true`, since its list says some provider of a model takes the schema, not each one; the
+gateway then adds no optional parameter of its own (a reasoning effort) that could rule out every provider.
 
 **Not chosen:** sending a named model the request anyway, as with tools and images (decision 87): a reply without the
 schema looks complete, and a caller that set a schema can't tell; a per-route value (every Claude platform takes it,
-and OpenRouter's providers are handled by `require_parameters`); turning JSON mode into a schema for Claude (an object
-schema with no properties only lets Claude write `{}`), so Claude's JSON mode stays an instruction, as before.
+and OpenRouter's providers are handled by `require_parameters`; a self-hosted route with no list doesn't count, and
+the model's own `structured_output` is the way to say it does); turning JSON mode into a schema for Claude (an object
+schema with no properties only lets Claude write `{}`), so Claude's JSON mode stays an instruction, as before; leaving
+out `require_parameters` and relying on OpenRouter's own preference for providers that take `response_format` (when
+the provider it picks doesn't, the schema is dropped silently); keeping a session on its model when one structured
+request arrives (it moves to a model that gives it and stays, as with images and outgrown windows).
 
 **Revisit if:** a provider serves a model with structured output on one platform and not another, or OpenRouter stops
 honoring `require_parameters`.

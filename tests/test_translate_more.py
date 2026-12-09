@@ -45,7 +45,7 @@ def test_openai_request_parts_images_and_options():
         "stop": "END", "stream": True, "user": 42,
         "reasoning_effort": "minimal",
         "parallel_tool_calls": False,
-        "response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "object"}}},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "object", "properties": {"a": {"type": "string"}}}}},
         "messages": [
             {"role": "developer", "content": [{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral"}}]},
             {"role": "user", "content": [
@@ -77,7 +77,7 @@ def test_openai_request_parts_images_and_options():
                                                 "content": [{"type": "text", "text": "result"}]}
     assert out["tools"] == [{"name": "f", "input_schema": {"type": "object", "properties": {}}, "description": "does f", "strict": True}]
     assert out["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
-    assert out["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object"}}}
+    assert out["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False}}}  # closed for Claude
     assert out["metadata"] == {"user_id": "42"} and "temperature" not in out
 
 

@@ -465,6 +465,125 @@ def _openai_parts_to_blocks(content: Any) -> list[dict]:
 
 JSON_OBJECT_INSTRUCTION = ("Answer with one valid JSON object and nothing else: no text before or after it, and no "
                            "code fences.")
+JSON_SCHEMA_INSTRUCTION = ("Answer with one valid JSON value that matches this JSON schema, and nothing else: no text before "
+                           "or after it, and no code fences. The schema:")
+
+# Claude's structured outputs ("JSON Schema limitations" in its structured-outputs guide): the keywords it takes, the
+# string formats, and its limits on optional and union-typed parameters. Annotations that say nothing about the reply
+# are dropped; anything else it doesn't list (oneOf, not, if/then/else, minimum, maximum, multipleOf, minLength,
+# maxLength, maxItems, patternProperties, prefixItems, ...) is a 400 there.
+CLAUDE_KEYWORDS = {"type", "description", "title", "enum", "const", "anyOf", "allOf", "$ref", "$defs", "definitions", "default",
+                   "properties", "required", "additionalProperties", "items", "minItems", "format", "pattern"}
+CLAUDE_DROPPED = {"$schema", "$id", "$comment"}
+CLAUDE_FORMATS = {"date-time", "time", "date", "duration", "email", "hostname", "uri", "ipv4", "ipv6", "uuid"}
+CLAUDE_ANNOTATIONS = {"title", "description", "$defs", "definitions", "default"}
+CLAUDE_MAX_OPTIONAL, CLAUDE_MAX_UNIONS = 24, 16
+CLAUDE_BAD_PATTERN = re.compile(r"\\[1-9bB]|\(\?[=!<]")  # backreferences, word boundaries, lookaround
+
+
+def claude_schema(schema: Any) -> dict | None:
+    """A Chat client's JSON schema as Claude's structured outputs take it, or None when it can't be without changing
+    what it allows. An object with no ``additionalProperties`` is closed (Claude requires it; the replies it allows are
+    still valid under the schema as sent); ``$schema``, ``$id`` and ``$comment`` are dropped. A keyword, format or
+    pattern Claude doesn't take, an open object, a recursive or external ``$ref``, or more optional or union-typed
+    parameters than Claude's limits: None."""
+    if not isinstance(schema, dict):
+        return None
+    counts = {"optional": 0, "unions": 0}
+    defs: dict[str, Any] = {}
+    for key in ("$defs", "definitions"):
+        if isinstance(schema.get(key), dict):
+            defs.update({f"#/{key}/{k}": v for k, v in schema[key].items()})
+
+    def refs_in(node: Any) -> list[str]:
+        if isinstance(node, dict):
+            return ([node["$ref"]] if isinstance(node.get("$ref"), str) else []) + [r for v in node.values() for r in refs_in(v)]
+        return [r for v in node for r in refs_in(v)] if isinstance(node, list) else []
+
+    def recursive(ref: str, seen: tuple[str, ...]) -> bool:
+        """Whether following ``ref`` comes back to a definition already being followed (Claude takes no recursion)."""
+        if ref in seen:
+            return True
+        return any(recursive(r, (*seen, ref)) for r in refs_in(defs.get(ref)) if r in defs)
+
+    def fit(node: Any) -> Any:
+        if not isinstance(node, dict):
+            return None
+        node = {k: v for k, v in node.items() if k not in CLAUDE_DROPPED}
+        if set(node) - CLAUDE_KEYWORDS:
+            return None
+        out = dict(node)
+        kinds = node.get("type")
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        if kinds is not None and not isinstance(kinds, list):
+            return None
+        if "anyOf" in node and set(node) - CLAUDE_ANNOTATIONS - {"anyOf"}:
+            return None  # anyOf beside type, properties and the like
+        if (isinstance(kinds, list) and len(kinds) > 1) or "anyOf" in node:
+            counts["unions"] += 1
+        if "enum" in node and not (isinstance(node["enum"], list) and all(v is None or isinstance(v, (str, int, float, bool)) for v in node["enum"])):
+            return None
+        if "const" in node and not (node["const"] is None or isinstance(node["const"], (str, int, float, bool))):
+            return None
+        if "format" in node and node["format"] not in CLAUDE_FORMATS:
+            return None
+        if "pattern" in node and not (isinstance(node["pattern"], str) and not CLAUDE_BAD_PATTERN.search(node["pattern"])):
+            return None
+        if "minItems" in node and node["minItems"] not in (0, 1):
+            return None
+        if "$ref" in node and (not isinstance(node["$ref"], str) or node["$ref"] not in defs or recursive(node["$ref"], ())):
+            return None  # external, the root ("#": recursive), unknown, or recursive through $defs
+        props = node.get("properties")
+        if (kinds and "object" in kinds) or props is not None:
+            if node.get("additionalProperties", False) is not False:
+                return None  # an open object (or one whose extra keys follow a schema): Claude takes only closed ones
+            if "additionalProperties" not in node and not props:
+                return None  # any object at all: closed, it could only be {}
+            out["additionalProperties"] = False
+            props = {} if props is None else props
+            if not isinstance(props, dict) or not isinstance(node.get("required", []), list):
+                return None
+            counts["optional"] += len(set(props) - set(node.get("required") or []))
+            if props:
+                out["properties"] = {}
+            for k, v in props.items():
+                if (sub := fit(v)) is None:
+                    return None
+                out["properties"][k] = sub
+        elif "additionalProperties" in node:
+            return None
+        for key in ("$defs", "definitions"):
+            if key in node:
+                if not isinstance(node[key], dict):
+                    return None
+                out[key] = {}
+                for k, v in node[key].items():
+                    if (sub := fit(v)) is None:
+                        return None
+                    out[key][k] = sub
+        if "items" in node:
+            if (sub := fit(node["items"])) is None:
+                return None
+            out["items"] = sub
+        for key in ("anyOf", "allOf"):
+            if key in node:
+                if not isinstance(node[key], list) or not node[key]:
+                    return None
+                subs = [fit(v) for v in node[key]]
+                if any(s is None for s in subs):
+                    return None
+                out[key] = subs
+        if "allOf" in node:
+            types = {str(s.get("type")) for s in node["allOf"] if "type" in s}
+            nested = any({"$ref", "anyOf", "allOf"} & set(s) for s in node["allOf"])
+            if len(types) > 1 or (len(node["allOf"]) > 1 and nested):
+                return None  # conflicting types, or two or more where one holds a $ref, anyOf or allOf
+        return out
+
+    out = fit(schema)
+    if out is None or counts["optional"] > CLAUDE_MAX_OPTIONAL or counts["unions"] > CLAUDE_MAX_UNIONS:
+        return None
+    return out
 
 
 def _without_tool_blocks(messages: list[dict]) -> list[dict]:
@@ -542,7 +661,14 @@ def openai_to_anthropic_request(body: dict, default_max_tokens: int, model: str 
         raise TranslationError(f"'n': {asked} asks for {asked} replies, and Claude writes one per request: send {asked} "
                                "requests, or leave 'n' out")
     schema = output_schema(body)
-    if schema is None and structured_asked(body) == "json":
+    if schema is not None:
+        # Claude takes a narrower schema than JSON Schema (claude_schema): one it can be given as is, or by closing its
+        # objects, is sent as output_config.format; another would be a 400, so it's asked for in words instead.
+        fit = claude_schema(schema)
+        if fit is None:
+            system.append({"type": "text", "text": f"{JSON_SCHEMA_INSTRUCTION}\n{_dumps(schema)}"})
+        schema = fit
+    elif structured_asked(body) == "json":
         # Claude has no JSON mode without a schema: asked for in words, at the end of the system prompt. A json_schema
         # that gives no schema is JSON mode too.
         system.append({"type": "text", "text": JSON_OBJECT_INSTRUCTION})
@@ -867,29 +993,73 @@ def anthropic_to_openai_request(body: dict, max_tokens_field: str = "max_tokens"
 
     schema = output_schema(body)  # output_config.format, or the deprecated output_format
     if schema is not None:
-        # Claude holds its reply to the schema; OpenAI does only with strict, which takes only a schema that lists every
-        # property as required and closes every object. Such a schema is sent strict; another is still sent, and followed.
+        # Claude holds its reply to the schema; OpenAI does only with strict, which takes only the schemas its guide lists
+        # (strict_schema). Such a schema is sent strict; another is still sent, without strict, and followed.
         out["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "schema": schema, "strict": strict_schema(schema)}}
     return out
 
 
+# OpenAI's strict mode ("Supported schemas" in its structured-outputs guide): the types and the keywords it lists. A
+# keyword it doesn't list (allOf, not, if/then/else, dependentRequired, dependentSchemas, prefixItems, patternProperties,
+# default, $schema, ...) may be refused, so a schema with one isn't sent strict.
+STRICT_TYPES = {"string", "number", "boolean", "integer", "object", "array", "null"}
+STRICT_KEYWORDS = {
+    "type", "description", "title", "enum", "const", "anyOf", "$ref", "$defs", "definitions",
+    "pattern", "format",  # string
+    "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum",  # number
+    "items", "minItems", "maxItems",  # array
+    "properties", "required", "additionalProperties",  # object
+}
+STRICT_FORMATS = {"date-time", "time", "date", "duration", "email", "hostname", "ipv4", "ipv6", "uuid"}
+STRICT_MAX_DEPTH, STRICT_MAX_PROPERTIES, STRICT_MAX_ENUM = 10, 5000, 1000
+
+
 def strict_schema(schema: Any) -> bool:
-    """Whether OpenAI's strict mode takes this JSON schema: every object closed (``additionalProperties: false``) with
-    every property required, all the way down. Anthropic asks the first of a schema too, not the second."""
-    if isinstance(schema, list):
-        return all(strict_schema(s) for s in schema)
-    if not isinstance(schema, dict):
-        return True
-    props = schema.get("properties")
-    if schema.get("type") == "object" or isinstance(props, dict):
-        if schema.get("additionalProperties") is not False:
+    """Whether OpenAI's strict mode is documented to take this JSON schema: an object at the root, only the keywords
+    and types its guide lists, every object closed (``additionalProperties: false``) with every property required, and
+    within its limits on nesting, properties and enum values. Anything else is False: the schema is then sent without
+    ``strict`` and followed as far as the model does, rather than refused with a 400."""
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return False
+    counts = {"properties": 0, "enum": 0}
+
+    def ok(node: Any, depth: int) -> bool:
+        if not isinstance(node, dict) or set(node) - STRICT_KEYWORDS:
             return False
-        if isinstance(props, dict) and set(schema.get("required") or []) != set(props):
+        kinds = node.get("type")
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        if kinds is not None and (not isinstance(kinds, list) or not kinds or not set(kinds) <= STRICT_TYPES):
             return False
-    for key in ("properties", "$defs", "definitions"):
-        if isinstance(schema.get(key), dict) and not all(strict_schema(v) for v in schema[key].values()):
+        if "$ref" in node and not (isinstance(node["$ref"], str) and node["$ref"].startswith("#")):
             return False
-    return all(strict_schema(schema[k]) for k in ("items", "anyOf", "allOf") if k in schema)
+        if "format" in node and node["format"] not in STRICT_FORMATS:
+            return False
+        if "enum" in node:
+            if not isinstance(node["enum"], list):
+                return False
+            counts["enum"] += len(node["enum"])
+        props = node.get("properties")
+        if "object" in (kinds or []) or props is not None:
+            depth += 1
+            if depth > STRICT_MAX_DEPTH or node.get("additionalProperties") is not False:
+                return False
+            props = {} if props is None else props
+            if not isinstance(props, dict) or set(node.get("required") or []) != set(props):
+                return False
+            counts["properties"] += len(props)
+            if not all(ok(v, depth) for v in props.values()):
+                return False
+        elif "additionalProperties" in node or "required" in node:
+            return False
+        for key in ("$defs", "definitions"):
+            if key in node and not (isinstance(node[key], dict) and all(ok(v, depth) for v in node[key].values())):
+                return False
+        if "items" in node and not ok(node["items"], depth):
+            return False
+        any_of = node.get("anyOf")
+        return "anyOf" not in node or (isinstance(any_of, list) and bool(any_of) and all(ok(v, depth) for v in any_of))
+
+    return ok(schema, 0) and counts["properties"] <= STRICT_MAX_PROPERTIES and counts["enum"] <= STRICT_MAX_ENUM
 
 
 def modern_output_format(up: dict) -> dict:

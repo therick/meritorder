@@ -59,11 +59,33 @@ def ok(body: Any, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, media_type="application/scim+json")
 
 
+GROUP_URN = "urn:ietf:params:scim:schemas:core:2.0:group:"
+
+
+def _attribute_names(raw: str) -> set[str]:
+    """A SCIM attribute list as plain lowercase names: ``members``, ``Members ``, the full form
+    ``urn:ietf:params:scim:schemas:core:2.0:Group:members`` (RFC 7644 §3.10) and a sub-attribute's ``members.value`` all
+    read as ``members``."""
+    names = set()
+    for a in raw.split(","):
+        a = a.strip().lower()
+        if a.startswith(GROUP_URN):
+            a = a[len(GROUP_URN):]
+        if a:
+            names.add(a.split(".", 1)[0])
+    return names
+
+
 def wants_members(request: Request) -> bool:
-    """False when the request names ``members`` in ``excludedAttributes`` (RFC 7644 §3.9). Entra sends it on every group
-    it reads before an update (``GET /Groups/{id}?excludedAttributes=members``): a large group's member list each time."""
-    excluded = request.query_params.get("excludedAttributes") or ""
-    return "members" not in {a.strip().lower() for a in excluded.split(",")}
+    """Whether a group read returns its members (RFC 7644 §3.9): not when ``excludedAttributes`` names ``members`` (or a
+    sub-attribute of it), and, when ``attributes`` is given, only if it names them. Entra sends
+    ``excludedAttributes=members`` on every group it reads before an update (``GET /Groups/{id}``): a large group's
+    member list each time. Only ``members`` is left out this way; the group's other attributes always come back."""
+    q = request.query_params
+    if "members" in _attribute_names(q.get("excludedAttributes") or ""):
+        return False
+    asked = q.get("attributes")
+    return not asked or "members" in _attribute_names(asked)
 
 
 def truthy(v: Any) -> bool:
