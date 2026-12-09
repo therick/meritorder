@@ -222,6 +222,11 @@ class UsageTracker:
         # The reply was ended by the provider (a stop or finish reason, message_stop, [DONE]). A stream that stops
         # without it was cut off: what came isn't the whole reply.
         self.ended = False
+        # Calls the provider ran and bills on top of tokens, as they streamed: a Responses backend's hosted-tool items
+        # (code_interpreter_call, web_search_call...) and Claude's web searches. The usage that counts them comes at the
+        # end, so a stream cut off before it is charged these (proxy.broken_off_usage).
+        self.hosted_items: list[dict] = []
+        self.server_searches = 0
 
     @property
     def streamed(self) -> str:
@@ -248,6 +253,8 @@ class UsageTracker:
             elif t == "content_block_start":
                 block = d.get("content_block") or {}
                 self.written += [block[k] for k in ("text", "name") if isinstance(block.get(k), str)]
+                if block.get("type") == "server_tool_use" and block.get("name") == "web_search":
+                    self.server_searches += 1
             return
         if d.get("usage"):
             self.usage = latest_openai_usage(self.usage, d["usage"])
@@ -257,6 +264,7 @@ class UsageTracker:
             delta = (ch.get("delta") or {}) if isinstance(ch, dict) else {}
             self.ended = self.ended or bool(isinstance(ch, dict) and ch.get("finish_reason"))
             self.written += [delta[k] for k in ("content", "reasoning_content", "reasoning", "refusal") if isinstance(delta.get(k), str)]
+            self.hosted_items += [i for i in delta.get("hosted_items") or [] if isinstance(i, dict)]
             for tc in delta.get("tool_calls") or []:
                 fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
                 self.written += [fn[k] for k in ("name", "arguments") if isinstance(fn.get(k), str)]

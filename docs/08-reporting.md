@@ -102,15 +102,20 @@ fills in what the provider didn't say (`Gateway.broken_off_usage`, `Gateway.esti
   provider's cache held isn't known, so the estimate leans high.
 - **The output**, when the provider sent no count for it: the text, reasoning and tool calls that streamed, counted.
   What the model wrote after the gateway stopped reading isn't seen, so this part leans low.
+- **Hosted calls**, when the stream ended before the provider counted them: the OpenAI hosted-tool calls that
+  streamed (`code_interpreter_call`, `web_search_call`...) and Claude's web searches, each at its price, a code
+  interpreter's container at its size.
 
 A count the provider did send is kept as it is, and the estimate never adds to it: it fills a missing count, it isn't
 added on top. The row is tagged `usage: estimated`, and costs, savings, the spend counters and budgets all use the
 estimate like any other row (Breakdown → Tag → `usage` shows how much spend is estimated). Estimates never calibrate
 the token estimator, which learns only from successful replies.
 
-A row is also tagged `usage: estimated` when its reply used an OpenAI code-interpreter container the request named by
-id and the gateway couldn't find out the container's size: it's charged at the dearest size the route prices
-([06](06-auth-and-spend.md)).
+A row is also tagged `usage: estimated` when its reply ran in an OpenAI code-interpreter container that may have been
+made earlier (the request named it by id, or an earlier call in the conversation ran in it) and the gateway couldn't
+find out the container's size: it's charged at the dearest size the route prices ([06](06-auth-and-spend.md)). A row
+whose reply used a container waits for the container's size before it's written, so it can appear a few seconds after
+the reply; a non-streamed reply's cost header says what was known when it was sent.
 
 ## GPU time in spend
 

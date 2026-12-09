@@ -226,8 +226,11 @@ async def test_a_named_container_is_charged_at_the_size_the_provider_gives(
     assert row["actual_cost"] == pytest.approx(TOKENS_ONLY + 0.12)  # 4 GB, not 64
     assert "usage" not in row["tags"]
     if not stream:
-        assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(
-            row["actual_cost"], abs=1e-6
+        # The reply isn't held for the lookup: its header says what was known when it went (the size, or the dearest
+        # while still looking); the row waits for the size.
+        assert round(float(r.headers["x-meritorder-cost-usd"]), 6) in (
+            round(row["actual_cost"], 6),
+            round(TOKENS_ONLY + 1.92, 6),
         )
 
 
@@ -294,7 +297,11 @@ async def test_a_size_that_cant_be_found_out_is_charged_as_the_dearest_and_marke
     assert len(looked) == 2
 
 
-async def test_a_request_that_makes_its_container_looks_nothing_up(monkeypatch):
+async def test_a_container_the_reply_made_is_charged_the_size_asked_for_when_its_lookup_fails(
+    monkeypatch,
+):
+    """The reply ran in cntr_1, which nothing in the request named: auto mode made it, at the size the tool asked for.
+    It's looked up all the same (after the reply); when that fails, the size asked for stands, not an estimate."""
     seen: list[dict] = []
     gw = hosted_gateway(monkeypatch, seen, hosted_tool_per_1k=SIZES)
     looked = with_containers(gw, lambda r: httpx.Response(500))
@@ -304,5 +311,10 @@ async def test_a_request_that_makes_its_container_looks_nothing_up(monkeypatch):
         json=ask([interpreter({"type": "auto", "memory_limit": "4g"})]),
     )
     assert r.status_code == 200, r.text
+    assert float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(
+        TOKENS_ONLY + 0.12
+    )
     await gw.drain()
-    assert looked == [] and "usage" not in gw.store.ledger[-1]["tags"]
+    row = gw.store.ledger[-1]
+    assert len(looked) == 1 and "usage" not in row["tags"]
+    assert row["actual_cost"] == pytest.approx(TOKENS_ONLY + 0.12)

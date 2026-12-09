@@ -2,17 +2,23 @@
 
 OpenAI bills a container per 20-minute session at a price set by its memory. A request that makes a new container says
 the size in the tool (``container.memory_limit``); one that names an existing container (``"container": "cntr_..."``)
-doesn't, and neither does the reply. The provider's container object does: ``GET /v1/containers/{id}`` returns
-``memory_limit`` (1g, 4g, 16g or 64g) and when it expires (``expires_after`` minutes after ``last_active_at``). The
-gateway asks once per container, with the route's own key, beside the model call (never in its way), and keeps the
-answer until the container expires. Where it can't find out, the reply is charged at the dearest size the route prices
-and its row is tagged ``usage: estimated``.
+doesn't. Nor does the reply, which names the container each ``code_interpreter_call`` ran in (``container_id``): in
+auto mode OpenAI may have reused an active container that a ``code_interpreter_call`` earlier in the model's context
+used, of any size. The provider's container object says: ``GET /v1/containers/{id}`` returns ``memory_limit`` (1g, 4g,
+16g or 64g) and when it expires (``expires_after`` minutes after ``last_active_at``). The gateway asks once per
+container, with the route's own key: for a container the request names, beside the model call; for one the reply ran
+in, after the reply. Neither holds up the reply; the answer is kept until the container expires. Where it can't find
+out, the container is charged at the dearest size the route prices and the row is tagged ``usage: estimated``, except a
+container the reply made new (nothing in the request named it or ran in it), which is charged at the size asked for.
+Only an id shaped as OpenAI's are (``cntr_`` then letters, numbers, ``_`` or ``-``) is asked about: anything else could
+change the URL's path, and is of unknown size.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 
 log = logging.getLogger(__name__)
@@ -21,6 +27,30 @@ LOOKUP_SECONDS = 3.0  # the most one lookup may take; it runs beside the model c
 IDLE_MINUTES = 20  # OpenAI's expiry when the container object doesn't say: 20 minutes after it was last used
 MAX_KNOWN = 10_000  # containers remembered at once, per process
 SIZES = ("1g", "4g", "16g", "64g")
+CONTAINER_ID = re.compile(
+    r"[A-Za-z0-9_-]{1,128}"
+)  # OpenAI's are cntr_ and hex; never ".", "..", "/" or "%"
+
+
+def valid_id(container_id) -> bool:
+    """Whether a container id may be put in a lookup's URL (CONTAINER_ID)."""
+    return (
+        isinstance(container_id, str)
+        and CONTAINER_ID.fullmatch(container_id) is not None
+    )
+
+
+def reply_containers(items: list | None) -> list[str]:
+    """The containers a reply's ``code_interpreter_call`` items ran in (``container_id``), each once, in order."""
+    out = [
+        i["container_id"]
+        for i in items or []
+        if isinstance(i, dict)
+        and i.get("type") == "code_interpreter_call"
+        and isinstance(i.get("container_id"), str)
+        and i["container_id"]
+    ]
+    return list(dict.fromkeys(out))
 
 
 def named_containers(registry: dict | None) -> list[str]:
@@ -80,6 +110,8 @@ class ContainerSizes:
     async def lookup(self, backend, container_id: str) -> str | None:
         """The container's size: remembered, or asked of the provider (``backend.retrieve_container``). None: it
         couldn't be found out (an error, a timeout, a container the provider doesn't have, a size it didn't say)."""
+        if not valid_id(container_id):
+            return None  # not an id OpenAI gives out: never put in a URL signed with the route's key
         size = self.known(backend.name, container_id)
         if size is not None:
             return size

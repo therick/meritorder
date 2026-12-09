@@ -1359,18 +1359,42 @@ a call at what one image costs at the size and quality you allow.
 2026). The reply says which containers were used (`container_id` on each `code_interpreter_call`) but not for how
 long, so each container a reply used is charged one whole 20-minute session. A container lives until it has been idle
 for 20 minutes, so that covers the time each reply adds to it; a container that later turns use again is charged again
-on each of them, which can count more than OpenAI bills, not less. The size comes from the request:
-`container.memory_limit`, or 1 GB when left out. A container named by its id (`"container": "cntr_..."`) was made
-earlier, and the request doesn't say its size: the gateway asks the provider (`GET /v1/containers/{id}`, with the
-route's own key and base URL, at most 3 seconds), beside the model call, so the request doesn't wait for it, and
-charges the `memory_limit` it gives. The answer is kept in the gateway process until the container expires (20
-minutes after its `last_active_at`, or its own `expires_after`), so a session that uses one container asks once. If
-the provider can't be asked, doesn't have the container or doesn't give a size, the container is charged at the
-dearest size the route prices and the row is tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)); a
-failed lookup isn't kept, so the next request asks again. Such a request goes only to a route that prices 64 GB, the
-largest size. The per-request limit doesn't wait for the lookup: it counts each code interpreter in the request as one
-container (OpenAI reuses the container a reply's earlier call used), at its size, or 64 GB for one named by id, and
-the rest of the 50 calls at the dearest per-call price ([decision 110](09-decisions.md)).
+on each of them, which can count more than OpenAI bills, not less.
+
+Each container is charged at its own size, and the gateway asks the provider for it (`GET /v1/containers/{id}`, with
+the route's own key and base URL, at most 3 seconds), since neither the request nor the reply always says it. A
+container named by its id (`"container": "cntr_..."`) was made earlier: it's asked about beside the model call. A
+container the reply ran in (`container_id` on its `code_interpreter_call` items) is asked about after the reply. In
+auto mode OpenAI "creates a new container, or reuses an active container that was used by a previous
+`code_interpreter_call` item in the model's context" (its code interpreter guide, read December 9, 2026), so a turn
+asking for 1 GB can run in a 64 GB container an earlier turn made. The answer is kept in the gateway process until the
+container expires (20 minutes after its `last_active_at`, or its own `expires_after`), so a session that uses one
+container asks once. Only an id shaped as OpenAI's are (letters, numbers, `_` and `-`, at most 128; OpenAI's look
+like `cntr_682d...`) is asked about; any other is of unknown size and never goes in a URL.
+
+Neither lookup holds up the reply. A non-streamed reply's `x-meritorder-cost-usd` says what's known when it's sent; its
+ledger row (and its response-cache entry) is written once the lookup is done, as a stream's is. So the header can
+differ from the row, by the container: it errs high, never low. The same goes for the rows of attempts that don't end
+in the answer (a refusal, a reply cut off and sent elsewhere): they wait for the lookup on their own, and the next
+route is tried at once.
+
+If the provider can't be asked, doesn't have the container or doesn't give a size: a container that may have been
+made before (the request names it, or an earlier `code_interpreter_call` in the conversation ran in it) is charged at
+the dearest size the route prices, and the row is tagged `usage: estimated` ([08](08-reporting.md#estimated-rows)); a
+container no item in the request mentions was made for this reply, at the size the request asked for
+(`container.memory_limit`, or 1 GB when left out), and is charged that. A failed lookup isn't kept, so the next
+request asks again. A request naming a container goes only to a route that prices 64 GB, the largest size.
+
+A stream that ends without its usage (the client went away, 499, or the connection broke, 502) is still charged the
+hosted calls that streamed before it ended: each container at its size, each search at its price, and the row is
+tagged `usage: estimated`. So is a non-streamed reply read from a stream that broke, and Claude's web searches when its
+stream breaks before the final count.
+
+The per-request limit doesn't wait for a lookup: it counts each code interpreter in the request as one container at
+the size it asks for, or 64 GB for one named by id. An auto mode interpreter in a conversation whose earlier
+`code_interpreter_call` items ran in containers counts as the dearest of those, at the size the gateway knows for
+each, or 64 GB for one it doesn't, when that's more. The rest of the 50 calls count at the dearest per-call price
+([decision 110](09-decisions.md)).
 
 **A price list's mistake isn't followed.** OpenRouter lists `-1` for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,

@@ -23,7 +23,7 @@ import uuid
 from typing import Any
 
 from ..pricing import Usage
-from .responses_tools import (CLIENT_MAX_CALLS, HOSTED_ITEMS_KEY, ITEM_PREFIX, TOOLS_KEY, InputStream, ToolSet, chat_name, dumps, entry_for,
+from .responses_tools import (CLIENT_MAX_CALLS, CONTEXT_CONTAINERS, HOSTED_ITEMS_KEY, ITEM_PREFIX, TOOLS_KEY, InputStream, ToolSet, chat_name, dumps, entry_for,
                               history_call, input_file_part,
                               output_item, tool_output)
 from .shapes import json_kind
@@ -125,6 +125,7 @@ def responses_to_chat(body: dict) -> dict:
     pending_calls: list[dict] = []
     pending_images: list[dict] = []  # tool results' images, sent after the run of results (responses_tools.tool_output)
     toolset = ToolSet()
+    in_context: list[str] = []  # the containers earlier code_interpreter_call items ran in
     for spec in body.get("tools") or []:
         toolset.add(spec)
 
@@ -192,6 +193,10 @@ def responses_to_chat(body: dict) -> dict:
             fmt = str(item.get("output_format") or "png").replace("svg", "svg+xml")
             messages.append({"role": "assistant", "content": "",
                              "images": [{"type": "image_url", "image_url": {"url": f"data:image/{fmt};base64,{item['result']}"}}]})
+        elif t == "code_interpreter_call" and isinstance(item.get("container_id"), str) and item["container_id"]:
+            # Dropped too, but its container may be reused: in auto mode OpenAI runs a call in an active container that
+            # a code_interpreter_call in the model's context used (a provider-chained turn holds them), of any size.
+            in_context.append(item["container_id"])
         # reasoning, web_search_call, etc.: no Chat Completions equivalent; dropped
     flush_calls()
 
@@ -222,6 +227,8 @@ def responses_to_chat(body: dict) -> dict:
             raise ResponsesError(f"'max_tool_calls' must be a whole number, not {json_kind(cap) if not isinstance(cap, int) else cap}")
         if cap:
             registry[CLIENT_MAX_CALLS] = cap  # the client's own bound on built-in tool calls: a Responses backend gets it
+        if in_context:
+            registry[CONTEXT_CONTAINERS] = list(dict.fromkeys(in_context))  # priced for reuse (responses_tools.context_price)
         out[TOOLS_KEY] = registry
     fmt = text_format or {}
     if fmt.get("type") == "json_schema":

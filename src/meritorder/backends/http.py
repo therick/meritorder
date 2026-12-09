@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 
 from ..config import BackendConfig
+from ..containers import valid_id
 from ..formats import gemini_upstream as gemini
 from ..formats.assemble import anthropic_message, openai_completion, plain_content
 from ..formats.responses_upstream import PROVIDER_CHAIN, chat_to_responses_request, responses_to_chat_completion, to_chat_stream
@@ -308,7 +309,7 @@ class HTTPBackend(Backend):
             if not tracker.ended:  # half a reply isn't the reply: another source can take the request
                 raise BackendError(502, f"{self.name}: the stream ended before the reply was finished", retryable=True)
         except BackendError as e:
-            if tracker.streamed or tracker.usage.total_tokens:
+            if tracker.streamed or tracker.usage.total_tokens or tracker.hosted_items or tracker.server_searches:
                 e.partial = tracker  # the provider bills what it read and wrote: the caller records it
             raise
         body = anthropic_message(events) if self.format == "anthropic" else openai_completion(events)
@@ -458,7 +459,10 @@ class OpenAIBackend(HTTPBackend):
 
     async def retrieve_container(self, container_id: str) -> dict:
         """OpenAI's container object (``GET /containers/{id}``): its ``memory_limit`` prices a code interpreter that
-        names it (containers.py). Raises on any failure."""
+        names it (containers.py). Raises on any failure, and on an id OpenAI doesn't give out ("..", "."), which would
+        send the route's key to another path."""
+        if not valid_id(container_id):
+            raise BackendError(400, f"{self.name}: {container_id!r} isn't a container id")
         url = f"{self.cfg.base_url.rstrip('/')}/containers/{quote(container_id, safe='')}"
         hdrs = await self.auth.apply("GET", url, dict(self.cfg.extra_headers), b"")
         resp = await self.client.get(url, headers=hdrs, timeout=10.0)

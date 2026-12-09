@@ -3189,10 +3189,36 @@ gives its `memory_limit` and `expires_after`. The gateway asks with the route's 
 model call, and keeps the size in the process until the container expires. When the lookup fails, the container is
 charged at the dearest size the route prices and the row is tagged `usage: estimated`. Such a request is sent only
 where 64 GB is priced. The per-request limit doesn't wait for the lookup: it counts one container per interpreter in
-the request (OpenAI reuses the container an earlier call in the reply used), a named one as 64 GB, and the rest of the
-50 calls at the dearest per-call price. A
+the request, a named one as 64 GB, and the rest of the 50 calls at the dearest per-call price. A
 route speaking Chat Completions goes without it, as it does web search. The console shows the container prices on
 their own line.
+
+After the fourth audit, each container is charged at the size it ran at, not the size the request declared. OpenAI's
+code interpreter guide (read December 9, 2026) says auto mode "creates a new container, or reuses an active container
+that was used by a previous `code_interpreter_call` item in the model's context", and that a `memory_limit` "applies
+for the entire life of that container". So a turn declaring 1 GB can run in a 64 GB container an earlier turn made.
+The gateway relies on exactly that: reuse is of a container a `code_interpreter_call` in the context used, and a new
+container has the size the request asked for. So:
+
+- Every container a reply's `code_interpreter_call` items name is looked up after the reply (cached, the same 3
+  seconds), and charged at its size. When the lookup fails, a container that may have been made before (the request
+  names it, or an earlier `code_interpreter_call` in the request's input ran in it) is charged as the dearest size,
+  tagged `usage: estimated`; one nothing in the request mentions was made for this reply, at the size asked for, and
+  is charged that, not tagged. The gateway drops earlier `code_interpreter_call` items before it sends a turn, so only
+  a provider-chained turn (decision 51's stored mode, `responses_store`) can put one in the model's context; it counts
+  them whether chained or not, which errs high.
+- The per-request limit counts an auto mode interpreter in such a conversation as the dearest container its earlier
+  calls ran in (each at its known size, else the dearest), when that's more than the size asked for.
+- Only an id matching `^[A-Za-z0-9_-]{1,128}$` is looked up (OpenAI's are `cntr_` and hex). `"."` and `".."` were
+  escaped by nothing and resolved by the HTTP client to `/v1/containers` and `/v1`, signed with the route's key.
+- A stream that ends without its usage (499, 502), or a long non-streamed reply whose stream breaks, is charged the
+  hosted calls that streamed before it ended (and Claude's web searches), tagged `usage: estimated`. Before, they were
+  counted only from the provider's final event, so a client could close the stream once the call's output came and
+  not pay for a 64 GB session.
+- No reply waits for a lookup. A non-streamed reply's cost header is what's known when it's sent (a size still being
+  looked up counts as the dearest, or as the size asked for for a container the reply made); its ledger row and
+  response-cache entry are written once the lookup is done. The rows of refused or cut-off attempts wait the same way,
+  in the background, so a fallback isn't delayed and the row isn't charged 64 GB only because it was written first.
 
 **Not chosen:** charging by the minute (the reply doesn't say how long a container ran; a whole session is the most
 one reply can add to a container that expires after 20 idle minutes, so the estimate errs high, never low); charging
