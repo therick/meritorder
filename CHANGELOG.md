@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- A review of #66–#71, with each finding proved by a failing test (#73–#75):
+  - **Upgrade notes.**
+    - Migration 31 adds a unique index on a batch job's provider id. It stops if two jobs already follow one provider
+      batch; docs/02 says how to clear the wrong one.
+    - Anthropic and OpenRouter batch requests carry the job's id in their `custom_id`. Results that name another job
+      are not settled, and the batch is given back with an alert.
+    - A batch job whose provider batch can't be told apart from another's is held with an alert, never failed at no
+      cost. `meritorder batch job <id> --adopt <provider id> | --fail` decides it.
+    - With structured output asked on OpenRouter, the gateway adds no reasoning effort of its own
+      (`require_parameters` would rule out providers that don't take it).
+  - **Batches.**
+    - Two jobs can't adopt one provider batch.
+    - A lookup that runs out of pages can't tell, rather than saying there's no job.
+    - A switched-off backend's jobs wait for it.
+    - 408 and 520–524 on a create call are unclear, not refusals.
+  - **Code interpreter.**
+    - Each container a reply ran in is charged at its own size.
+    - A stream cut off after hosted calls charges them.
+    - Only ids shaped like OpenAI's are looked up.
+    - Replies aren't held for the size lookup.
+  - **Routing.**
+    - A capability filter (structured output, images, tools) decides over models that can run.
+    - A failed price list never lowers what a model can do.
+    - `strict` only for schemas OpenAI's strict mode takes.
+    - Schemas sent to Claude are closed, or asked for in words when Claude can't take them.
+    - The refusal says which models are known to give the option and which may.
+  - **SCIM.** `excludedAttributes` takes the URN form, and `attributes=` is honoured.
 - The gaps left after the third audit, and live checks on a real GPU and a real Entra tenant (#66–#71):
   - **Upgrade notes.**
     - A batch job whose create call got no clear answer (a timeout, a 502/504) is no longer sent to the next route.

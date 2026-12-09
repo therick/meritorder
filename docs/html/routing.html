@@ -2179,18 +2179,43 @@ the request is sent anyway. A model the client names always gets the request.</p
 </tbody>
 </table></div>
 <p>When <code>auto</code> or a tier chooses, the models known not to give what the request asks for are ruled out ("ruled out x (no
-JSON schema)"). When none at the level gives it (a session kept on one, say), the models at the level that do are
-taken, else the best the team may use that does ("x gives no JSON schema: using y"). When no model the team may use is
-known to give it, the request is refused with a 400 that names the option. A model the client names that's known not to
-give it is refused the same way, naming the models that do. The request is never sent without the schema.</p>
+JSON schema)"), as long as a model at the level that may give it can run: it has a route whose backend is enabled, that
+the team (and the caller's data policy) may use, and that isn't down or behind an open breaker. A model with nowhere to
+run doesn't count, so most of the shipped models, which have no enabled backend on a given install, never keep a live
+one out. When none at the level that may give it can run (a session kept on one, or the ones that may are down), the
+models at the level that may and can run are taken, else the best the team may use that may and can run ("x gives no
+JSON schema: using y"). When the only ones that may give it are down, the request goes to them and the answer is a 503
+(try again later), not a refusal. When no model the team may use may give it, the request is refused with a 400 that
+names the option. A model the client names that's known not to give it is refused the same way. The refusal names the
+models known to give it ("models known to: ...") apart from those no list knows ("models that may (their lists don't
+say): ..."). The request is never sent to a model known not to give it. The same rule (decide over the models that can
+run) applies to the image and other input checks and to the tool-calling check above.</p>
+<p>Two things are as designed, and worth knowing:</p>
+<ul>
+<li>A request with a schema in the middle of an <code>auto</code> session on a model known not to give it moves the session to a
+  model that does, as when it outgrows the model's window or an image arrives, and the session stays there. A harness
+  that sends one structured side request on an <code>auto</code> session can move the whole session to a dearer model.</li>
+<li>What a model gives is decided per model, not per route: the most any of its routes' lists says (decision 109). A
+  route with no list (a self-hosted vLLM route) doesn't count, so a model whose OpenRouter list says <code>json</code> is ruled
+  out for a schema even where its vLLM route would take one: set <code>structured_output: schema</code> on the model for that.</li>
+</ul>
 <p>The value comes from OpenRouter's list (<code>supported_parameters</code>: <code>structured_outputs</code> is <code>schema</code>, <code>response_format</code>
 alone is <code>json</code>, neither is <code>none</code>) and LiteLLM's (<code>supports_response_schema</code>, counted only when true) when prices are
-refreshed, the most any route's list says; <code>structured_output:</code> on a model sets it by hand. All the shipped chat models
+refreshed, the most any route's list says; <code>structured_output:</code> on a model sets it by hand. When one of the lists can't
+be fetched, a refresh never lowers what a model gives (nor its tool calling or the inputs it reads): what was stored is
+kept unless the list that answered says more. Only a refresh in which both lists answer can lower it. All the shipped chat models
 are <code>schema</code> (Claude, GPT, Gemini and Grok on their own APIs too; vLLM takes <code>response_format</code> for a self-hosted
 route). <code>/v1/models</code>, <code>/v1/routes</code>, <code>/v1/capabilities</code>, the Models page and <code>meritorder check</code> show it.</p>
 <p>OpenRouter's list says some provider of a model gives structured output, not that each one does. A request that asks
 for it is sent to OpenRouter with <code>provider.require_parameters: true</code>, so only a provider that takes every parameter
-answers it; a client's own <code>provider.require_parameters</code> stands. How the schema reaches each API is in
+answers it, rather than one that ignores the schema; a client's own <code>provider.require_parameters</code> stands. That holds for
+a backend at openrouter.ai in either format (its Messages API takes <code>provider</code> too) and for one behind another host
+with <code>price_source: openrouter</code>. Because every parameter sent then narrows the providers, the gateway adds none of its
+own to such a request that it can leave out: no reasoning effort it chose under <code>auto</code>, and no effort carried over from
+an Anthropic client's <code>output_config.effort</code>. The client's own parameters stay: they're its choice. <code>max_tokens</code> is
+still sent: OpenRouter doesn't count it under <code>require_parameters</code>. Not setting <code>require_parameters</code> was the other way:
+OpenRouter already prefers providers that take <code>response_format</code>, but when the one it picks doesn't, the schema is
+dropped without a word, which is what this section promises never happens. How the schema reaches each API is in
 <a href="request-flow.html">02</a> (the translation table) and <a href="architecture.html#geminis-native-api">01</a>.</p>
 <h2 id="context-windows">Context windows</h2>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
