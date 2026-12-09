@@ -788,6 +788,11 @@ What Entra does with these mappings:
   keeps that record (same object ID); nothing new is made.
 - **Groups** are matched by `displayName` the first time and by the gateway's id after that, so renaming a group in
   Entra renames it here and changes no one's team or role (the mappings use `externalId`).
+- **Reading a group** (`GET /scim/v2/Groups` and `/Groups/{id}`) leaves out its member list when `excludedAttributes`
+  names `members` (Entra sends `excludedAttributes=members` before every update), in any case and spacing, in the
+  full form `urn:ietf:params:scim:schemas:core:2.0:Group:members`, or as a sub-attribute such as `members.value`. When
+  `attributes` is given, the member list comes back only if it names `members` (or one of those forms). Only the member
+  list is left out this way; a group's other attributes always come back.
 - **Leaving a group** removes the membership here, and their team and role are recomputed. If that group was how
   they were assigned to the app, they're out of scope as well, and Entra deactivates them: their record is disabled.
 - **Disabling** someone in Entra (Account enabled: No) sends `active: false` on the next cycle, even though Entra's

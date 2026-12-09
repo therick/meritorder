@@ -242,12 +242,18 @@ def structured_honors(model, want: str | None) -> bool:
     return not want or have not in STRUCTURED or STRUCTURED.index(have) >= STRUCTURED.index(want)
 
 
-def structured_refusal(want: str, names: list[str], able: list[str]) -> str:
-    """The 400 for a request whose structured output none of ``names`` gives, naming the option and the models that do."""
+def structured_refusal(want: str, names: list[str], known: list[str], maybe: list[str] | None = None) -> str:
+    """The 400 for a request whose structured output none of ``names`` gives, naming the option, the models known to give
+    it (``known``) and those that may (``maybe``: no list says either way, so they aren't ruled out)."""
+    def some(xs: list[str]) -> str:
+        return ", ".join(xs[:6]) + (" and others" if len(xs) > 6 else "")
+
     who = names[0] if len(names) == 1 else ", ".join(names[:4]) + (" and others" if len(names) > 4 else "")
     verb = "doesn't" if len(names) == 1 else "don't"
     what = STRUCTURED_WORDS[want]
-    if able:
-        others = ", ".join(able[:6]) + (" and others" if len(able) > 6 else "")
-        return f"{who} {verb} take {what}; models that do: {others}"
+    told = [f"models known to: {some(known)}"] if known else []
+    if maybe:
+        told.append(f"models that may (their lists don't say): {some(maybe)}")
+    if told:
+        return f"{who} {verb} take {what}; " + "; ".join(told)
     return f"{who} {verb} take {what}, and no model this team may use is known to"

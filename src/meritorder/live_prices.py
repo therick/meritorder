@@ -12,6 +12,7 @@ import logging
 from datetime import UTC, datetime
 
 from . import alerts
+from .capabilities import STRUCTURED
 from .catalog import pin_tiers, price_source, refresh_prices, suspect
 from .config import Config
 from .configstore import current_token
@@ -109,6 +110,17 @@ def keep_unfetched(cfg: Config, old: dict, data: dict) -> set[str]:
     for section in ("context", "max_output", "inputs", "tools", "structured_output"):
         for k, v in (old.get(section) or {}).items():
             data.setdefault(section, {}).setdefault(k, v)
+    # A model's capabilities are the most any of its routes' lists says, so the list that answered alone may say less
+    # than both did: with one list down, what a model can do is never lowered (it's merged with what was stored), only
+    # raised. A list that answers again can lower it.
+    for k, v in (old.get("structured_output") or {}).items():
+        now = data["structured_output"][k]
+        if v in STRUCTURED and (now not in STRUCTURED or STRUCTURED.index(v) > STRUCTURED.index(now)):
+            data["structured_output"][k] = v
+    for k, v in (old.get("tools") or {}).items():
+        data["tools"][k] = bool(data["tools"][k]) or v is True
+    for k, v in (old.get("inputs") or {}).items():
+        data["inputs"][k] = sorted(set(data["inputs"][k]) | set(v))
     data["reasoning"] = sorted(set(data.get("reasoning") or []) | set(old.get("reasoning") or [])) if "openrouter" in failed else data.get("reasoning", [])
     return kept
 

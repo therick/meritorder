@@ -151,9 +151,11 @@ def one_reply(backend: Backend) -> bool:
 
 
 def is_openrouter(cfg) -> bool:
-    """A backend at OpenRouter, which picks one of several providers for a model on each request."""
+    """A backend at OpenRouter, which picks one of several providers for a model on each request: at its host, in either
+    format (its Messages API takes ``provider`` too), or behind another host but priced from OpenRouter's list
+    (``price_source: openrouter``), which is also where its capabilities come from."""
     host = (urlparse(cfg.base_url or "").hostname or "").lower()
-    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai") or getattr(cfg, "price_source", "auto") == "openrouter"
 
 
 def choices(body: dict, strict: bool = True) -> int:
@@ -2038,11 +2040,15 @@ class Gateway:
         up["model"] = model
         if backend.format == "anthropic":
             up = modern_output_format(up)  # the deprecated output_format, where every Claude platform takes it
-        elif structured_asked(up) and is_openrouter(backend.cfg):
+        if structured_asked(up) and is_openrouter(backend.cfg):
             # OpenRouter's list says some provider of the model gives structured output, not that each does: only those
             # that take every parameter sent may answer, or one could ignore the schema. A client's own choice stands.
             prefs = up.get("provider") if isinstance(up.get("provider"), dict) else {}
             up["provider"] = {"require_parameters": True, **prefs}
+        # With require_parameters, every parameter sent narrows the providers, so the gateway adds none of its own that
+        # it can leave out (a reasoning effort it chose or carried over): only the client's own may rule a provider out.
+        # max_tokens isn't one: OpenRouter doesn't count it there.
+        required = isinstance(up.get("provider"), dict) and up["provider"].get("require_parameters") is True
         dropped = fit_upstream(up, body, backend.format, backend.cfg.api, backend.cfg.base_url,  # a Responses turn's tools
                                cand.route.cost_price().hosted_tool_per_1k)
         if client_fmt == "anthropic" and backend.format != "anthropic":
@@ -2066,8 +2072,8 @@ class Gateway:
             proxy_cache = shape_openai(up, backend.cfg, sid, later_turn) and not has_cache_control(body)
         if cand.upgraded and backend.kind == "self_hosted":
             up["priority"] = 10  # vLLM priority scheduling: paid traffic goes first
-        effort = self.choose_effort(body, client_fmt, cand, decision, session) if decision and session else None
-        if not effort and client_fmt == "anthropic" and backend.format != "anthropic":
+        effort = self.choose_effort(body, client_fmt, cand, decision, session) if decision and session and not required else None
+        if not effort and not required and client_fmt == "anthropic" and backend.format != "anthropic":
             # The client's own effort (Claude Code sends one) has no field in Chat Completions: carry it over, at the
             # nearest level this model accepts. Unknown levels aren't sent: some models reject the field.
             effort = fit_effort((body.get("output_config") or {}).get("effort"), cand.model.effort_levels)
