@@ -499,8 +499,8 @@ that a converter can't read is a 400 too ("the request couldn't be read"), with 
 </tr>
 <tr>
 <td>Structured output</td>
-<td><code>output_config.format</code> (or the deprecated top-level <code>output_format</code>) becomes <code>response_format: {type: json_schema}</code>, with <code>strict: true</code> when OpenAI's strict mode takes the schema (every object closed with <code>additionalProperties: false</code> and every property required; Claude needs only the first, so a schema with an optional property goes without <code>strict</code>, and the provider follows it without being held to it). On a backend with <code>api: gemini</code> it becomes <code>responseJsonSchema</code>; with <code>api: responses</code>, <code>text.format</code>. An Anthropic client sending <code>output_format</code> to a Claude backend has it sent as <code>output_config.format</code>, which every Claude platform takes without a beta header</td>
-<td><code>json_schema</code> becomes <code>output_config.format</code>. <code>response_format: {"type": "json_object"}</code>, or a <code>json_schema</code> that gives no schema, becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend (<code>text.format</code> on <code>api: responses</code>, <code>responseJsonSchema</code> on <code>api: gemini</code>). Which models give structured output, and what happens when one can't: <a href="routing.html#requests-for-structured-output">03</a></td>
+<td><code>output_config.format</code> (or the deprecated top-level <code>output_format</code>) becomes <code>response_format: {type: json_schema}</code>, with <code>strict: true</code> only when the schema is one OpenAI's strict mode is documented to take ("Supported schemas" in its guide: an object at the root, only the keywords and string formats it lists, every object closed with <code>additionalProperties: false</code> and every property required, within its limits on nesting, properties and enum values). Any other schema (an optional property, <code>allOf</code>, <code>oneOf</code>, <code>not</code>, <code>minLength</code>, <code>$schema</code>, a root that isn't an object) goes without <code>strict</code>, and the provider follows it without being held to it, rather than answering 400. On a backend with <code>api: gemini</code> it becomes <code>responseJsonSchema</code>; with <code>api: responses</code>, <code>text.format</code>. An Anthropic client sending <code>output_format</code> to a Claude backend has it sent as <code>output_config.format</code>, which every Claude platform takes without a beta header</td>
+<td><code>json_schema</code> becomes <code>output_config.format</code> when Claude takes the schema: an object with no <code>additionalProperties</code> is closed (Claude requires <code>false</code>; the replies it then allows are still valid under the schema sent), and <code>$schema</code>, <code>$id</code> and <code>$comment</code> are dropped. A schema Claude refuses (its guide's "JSON Schema limitations": <code>oneOf</code>, <code>not</code>, numerical and string-length limits, <code>maxItems</code>, an open object or map, any object with no properties listed, recursion, an external <code>$ref</code>, a format or regex feature it lacks, more than 24 optional or 16 union-typed parameters) would be a 400, so it's asked for in words instead: a line at the end of the system prompt with the schema, an instruction rather than a guarantee. <code>response_format: {"type": "json_object"}</code>, or a <code>json_schema</code> that gives no schema, becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend (<code>text.format</code> on <code>api: responses</code>, <code>responseJsonSchema</code> on <code>api: gemini</code>). Which models give structured output, and what happens when one can't: <a href="routing.html#requests-for-structured-output">03</a></td>
 </tr>
 <tr>
 <td><code>n</code> above 1</td>
@@ -1004,18 +1004,42 @@ id was stored: the provider is running it and will bill it.</p>
 is asked, and its id tags the provider's job: OpenAI's, Azure's, Moonshot's and Mistral's <code>metadata.meritorder_job</code>, the
 Gemini API's batch display name, Vertex AI's display name (and <code>meritorder_job</code> and <code>meritorder_batch</code> labels), Bedrock's
 job name and client request token. A create call that gets no clear answer (no reply in time, a connection dropped after
-the request went out, a 502 or 504 from a gateway in between) may still have made the job. The gateway asks the provider
+the request went out, a 408, 502 or 504 from a gateway in between, or Cloudflare's 520 to 524 in front of OpenAI and
+Anthropic) may still have made the job. The gateway asks the provider
 for the job with that tag at once: found, it's followed as if the call had answered. Not found, the job stays
 "submitting" and its requests are not sent to their next routes (they could run twice). A clear answer (a refusal, a
 500 or 503 from the provider, a connection never made) counts as refused, as before. The worker looks up every job left
 "submitting" without an id (unconfirmed, or 30 minutes after its gateway stopped) every 5 minutes: found, the job is
 adopted, polled and settled like any other, so its results and ledger rows come through. Not found an hour after the
 submission started, it fails at no cost, its upload is deleted, and an alert says so. A provider that can't be asked
-(say, no permission to list jobs) is asked for a day before the job fails. Nothing is ever submitted twice for one job.
-Anthropic's and OpenRouter's batches take no tag, so the lookup matches on what is known: a batch made in the
-submission's window, with as many requests (and for OpenRouter the same model), that no other job follows. Exactly one
-such batch is adopted; with two or more, none is. xAI's batch is made empty and its requests added after, so its id is
-stored before the first request is added: an xAI batch the gateway never heard of holds no requests and bills nothing.</p>
+(say, no permission to list jobs), or whose list is longer than the lookup reads (20 pages) so it can't tell, is asked
+for a day before the job fails. A job whose backend isn't enabled in the worker (switched off for a moment) is kept and
+looked up once it's back, for a day at most, with one alert. Nothing is ever submitted twice for one job.</p>
+<p>Anthropic's and OpenRouter's batches take no tag. Their requests' <code>custom_id</code>s carry the job's id instead
+(<code>bj_…-r0</code>, <code>bj_…-r1</code>, …), and the lookup matches on what is known: a batch made in the submission's window, with as
+many requests (and for OpenRouter the same model), that no other job follows. A batch that has ended is read: its
+results' <code>custom_id</code>s say whose it is. Of those that haven't, a single match is adopted only when no other open job of
+the gateway on the same provider account could own it (one being submitted, or unconfirmed, with a window and size
+that fit). Otherwise the lookup is ambiguous: the job is not failed, at the hour or later; an alert names the batches
+that could be it; and the job is adopted once their results show whose each is. An operator can decide sooner, on a
+host with the database's address (<code>MERITORDER_DATABASE_URL</code>):</p>
+<pre><code>meritorder batch job bj_… --adopt msgbatch_…   # follow this batch as the job's (its results are still checked)
+meritorder batch job bj_… --fail               # give up: the job's requests fail at the worker's next pass
+</code></pre>
+<p>When a batch settles, its results' <code>custom_id</code>s are checked: a batch whose results name another job was adopted by
+mistake. Nothing of it is settled; the job gives it back (it's "submitting" again, and never takes that batch again)
+and looks for its own, and an alert says so. Jobs submitted before custom_ids carried the job's id have plain keys
+(<code>r0</code>, <code>r1</code>) and settle as before.</p>
+<p>Two jobs never follow one provider job: the provider job's id is stored as a claim that a unique index (on the backend
+and the provider id, schema migration 31) lets one job make, and lookups without a tag take turns per provider account
+(a lock in the shared state) from listing to claiming. Backends with the same API, address and key settings are one
+account. A database where two jobs already follow one provider job stops migration 31 with Postgres' "could not create
+unique index", naming the backend and provider id: decide which job it belongs to (its results' <code>custom_id</code>s, or the
+batch's creation time against the jobs'), then clear the other one's <code>provider_id</code> (<code>UPDATE batch_jobs SET
+provider_id = NULL, status = 'submitting' WHERE id = '&lt;the other job&gt;'</code>) and run <code>meritorder migrate</code> again; the
+worker looks that job up as any unconfirmed one.</p>
+<p>xAI's batch is made empty and its requests added after, so its id is stored before the first request is added: an xAI
+batch the gateway never heard of holds no requests and bills nothing.</p>
 <p><strong>Uploads.</strong> What a submission uploads is noted on the job's row before the create call: the input file's id (OpenAI,
 Azure, Moonshot, Mistral, the Gemini API's Files API) or the job's folder in the bucket (Bedrock, Vertex AI). When the
 provider refuses the create call, the upload is deleted at once; a delete that fails is logged and doesn't hide the

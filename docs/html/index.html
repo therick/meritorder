@@ -379,7 +379,7 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 </thead>
 <tbody>
 <tr>
-<td>3,589 tests (2,801 run anywhere; the other 788, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
+<td>3,687 tests (2,890 run anywhere; the other 797, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
 <td>The smoke test on Bedrock (blocked: the account's applied Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
 </tr>
 <tr>
@@ -2505,8 +2505,8 @@ that a converter can't read is a 400 too ("the request couldn't be read"), with 
 </tr>
 <tr>
 <td>Structured output</td>
-<td><code>output_config.format</code> (or the deprecated top-level <code>output_format</code>) becomes <code>response_format: {type: json_schema}</code>, with <code>strict: true</code> when OpenAI's strict mode takes the schema (every object closed with <code>additionalProperties: false</code> and every property required; Claude needs only the first, so a schema with an optional property goes without <code>strict</code>, and the provider follows it without being held to it). On a backend with <code>api: gemini</code> it becomes <code>responseJsonSchema</code>; with <code>api: responses</code>, <code>text.format</code>. An Anthropic client sending <code>output_format</code> to a Claude backend has it sent as <code>output_config.format</code>, which every Claude platform takes without a beta header</td>
-<td><code>json_schema</code> becomes <code>output_config.format</code>. <code>response_format: {"type": "json_object"}</code>, or a <code>json_schema</code> that gives no schema, becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend (<code>text.format</code> on <code>api: responses</code>, <code>responseJsonSchema</code> on <code>api: gemini</code>). Which models give structured output, and what happens when one can't: <a href="#routing-requests-for-structured-output">03</a></td>
+<td><code>output_config.format</code> (or the deprecated top-level <code>output_format</code>) becomes <code>response_format: {type: json_schema}</code>, with <code>strict: true</code> only when the schema is one OpenAI's strict mode is documented to take ("Supported schemas" in its guide: an object at the root, only the keywords and string formats it lists, every object closed with <code>additionalProperties: false</code> and every property required, within its limits on nesting, properties and enum values). Any other schema (an optional property, <code>allOf</code>, <code>oneOf</code>, <code>not</code>, <code>minLength</code>, <code>$schema</code>, a root that isn't an object) goes without <code>strict</code>, and the provider follows it without being held to it, rather than answering 400. On a backend with <code>api: gemini</code> it becomes <code>responseJsonSchema</code>; with <code>api: responses</code>, <code>text.format</code>. An Anthropic client sending <code>output_format</code> to a Claude backend has it sent as <code>output_config.format</code>, which every Claude platform takes without a beta header</td>
+<td><code>json_schema</code> becomes <code>output_config.format</code> when Claude takes the schema: an object with no <code>additionalProperties</code> is closed (Claude requires <code>false</code>; the replies it then allows are still valid under the schema sent), and <code>$schema</code>, <code>$id</code> and <code>$comment</code> are dropped. A schema Claude refuses (its guide's "JSON Schema limitations": <code>oneOf</code>, <code>not</code>, numerical and string-length limits, <code>maxItems</code>, an open object or map, any object with no properties listed, recursion, an external <code>$ref</code>, a format or regex feature it lacks, more than 24 optional or 16 union-typed parameters) would be a 400, so it's asked for in words instead: a line at the end of the system prompt with the schema, an instruction rather than a guarantee. <code>response_format: {"type": "json_object"}</code>, or a <code>json_schema</code> that gives no schema, becomes a line at the end of the system prompt asking for one JSON object and nothing else: Claude has no schema-less JSON mode, so it's an instruction, not a guarantee. A Responses request's <code>text.format</code> (<code>json_object</code> or <code>json_schema</code>) is carried the same way, to every backend (<code>text.format</code> on <code>api: responses</code>, <code>responseJsonSchema</code> on <code>api: gemini</code>). Which models give structured output, and what happens when one can't: <a href="#routing-requests-for-structured-output">03</a></td>
 </tr>
 <tr>
 <td><code>n</code> above 1</td>
@@ -3010,18 +3010,42 @@ id was stored: the provider is running it and will bill it.</p>
 is asked, and its id tags the provider's job: OpenAI's, Azure's, Moonshot's and Mistral's <code>metadata.meritorder_job</code>, the
 Gemini API's batch display name, Vertex AI's display name (and <code>meritorder_job</code> and <code>meritorder_batch</code> labels), Bedrock's
 job name and client request token. A create call that gets no clear answer (no reply in time, a connection dropped after
-the request went out, a 502 or 504 from a gateway in between) may still have made the job. The gateway asks the provider
+the request went out, a 408, 502 or 504 from a gateway in between, or Cloudflare's 520 to 524 in front of OpenAI and
+Anthropic) may still have made the job. The gateway asks the provider
 for the job with that tag at once: found, it's followed as if the call had answered. Not found, the job stays
 "submitting" and its requests are not sent to their next routes (they could run twice). A clear answer (a refusal, a
 500 or 503 from the provider, a connection never made) counts as refused, as before. The worker looks up every job left
 "submitting" without an id (unconfirmed, or 30 minutes after its gateway stopped) every 5 minutes: found, the job is
 adopted, polled and settled like any other, so its results and ledger rows come through. Not found an hour after the
 submission started, it fails at no cost, its upload is deleted, and an alert says so. A provider that can't be asked
-(say, no permission to list jobs) is asked for a day before the job fails. Nothing is ever submitted twice for one job.
-Anthropic's and OpenRouter's batches take no tag, so the lookup matches on what is known: a batch made in the
-submission's window, with as many requests (and for OpenRouter the same model), that no other job follows. Exactly one
-such batch is adopted; with two or more, none is. xAI's batch is made empty and its requests added after, so its id is
-stored before the first request is added: an xAI batch the gateway never heard of holds no requests and bills nothing.</p>
+(say, no permission to list jobs), or whose list is longer than the lookup reads (20 pages) so it can't tell, is asked
+for a day before the job fails. A job whose backend isn't enabled in the worker (switched off for a moment) is kept and
+looked up once it's back, for a day at most, with one alert. Nothing is ever submitted twice for one job.</p>
+<p>Anthropic's and OpenRouter's batches take no tag. Their requests' <code>custom_id</code>s carry the job's id instead
+(<code>bj_…-r0</code>, <code>bj_…-r1</code>, …), and the lookup matches on what is known: a batch made in the submission's window, with as
+many requests (and for OpenRouter the same model), that no other job follows. A batch that has ended is read: its
+results' <code>custom_id</code>s say whose it is. Of those that haven't, a single match is adopted only when no other open job of
+the gateway on the same provider account could own it (one being submitted, or unconfirmed, with a window and size
+that fit). Otherwise the lookup is ambiguous: the job is not failed, at the hour or later; an alert names the batches
+that could be it; and the job is adopted once their results show whose each is. An operator can decide sooner, on a
+host with the database's address (<code>MERITORDER_DATABASE_URL</code>):</p>
+<pre><code>meritorder batch job bj_… --adopt msgbatch_…   # follow this batch as the job's (its results are still checked)
+meritorder batch job bj_… --fail               # give up: the job's requests fail at the worker's next pass
+</code></pre>
+<p>When a batch settles, its results' <code>custom_id</code>s are checked: a batch whose results name another job was adopted by
+mistake. Nothing of it is settled; the job gives it back (it's "submitting" again, and never takes that batch again)
+and looks for its own, and an alert says so. Jobs submitted before custom_ids carried the job's id have plain keys
+(<code>r0</code>, <code>r1</code>) and settle as before.</p>
+<p>Two jobs never follow one provider job: the provider job's id is stored as a claim that a unique index (on the backend
+and the provider id, schema migration 31) lets one job make, and lookups without a tag take turns per provider account
+(a lock in the shared state) from listing to claiming. Backends with the same API, address and key settings are one
+account. A database where two jobs already follow one provider job stops migration 31 with Postgres' "could not create
+unique index", naming the backend and provider id: decide which job it belongs to (its results' <code>custom_id</code>s, or the
+batch's creation time against the jobs'), then clear the other one's <code>provider_id</code> (<code>UPDATE batch_jobs SET
+provider_id = NULL, status = 'submitting' WHERE id = '&lt;the other job&gt;'</code>) and run <code>meritorder migrate</code> again; the
+worker looks that job up as any unconfirmed one.</p>
+<p>xAI's batch is made empty and its requests added after, so its id is stored before the first request is added: an xAI
+batch the gateway never heard of holds no requests and bills nothing.</p>
 <p><strong>Uploads.</strong> What a submission uploads is noted on the job's row before the create call: the input file's id (OpenAI,
 Azure, Moonshot, Mistral, the Gemini API's Files API) or the job's folder in the bucket (Bedrock, Vertex AI). When the
 provider refuses the create call, the upload is deleted at once; a delete that fails is logged and doesn't hide the
@@ -5169,18 +5193,43 @@ the request is sent anyway. A model the client names always gets the request.</p
 </tbody>
 </table></div>
 <p>When <code>auto</code> or a tier chooses, the models known not to give what the request asks for are ruled out ("ruled out x (no
-JSON schema)"). When none at the level gives it (a session kept on one, say), the models at the level that do are
-taken, else the best the team may use that does ("x gives no JSON schema: using y"). When no model the team may use is
-known to give it, the request is refused with a 400 that names the option. A model the client names that's known not to
-give it is refused the same way, naming the models that do. The request is never sent without the schema.</p>
+JSON schema)"), as long as a model at the level that may give it can run: it has a route whose backend is enabled, that
+the team (and the caller's data policy) may use, and that isn't down or behind an open breaker. A model with nowhere to
+run doesn't count, so most of the shipped models, which have no enabled backend on a given install, never keep a live
+one out. When none at the level that may give it can run (a session kept on one, or the ones that may are down), the
+models at the level that may and can run are taken, else the best the team may use that may and can run ("x gives no
+JSON schema: using y"). When the only ones that may give it are down, the request goes to them and the answer is a 503
+(try again later), not a refusal. When no model the team may use may give it, the request is refused with a 400 that
+names the option. A model the client names that's known not to give it is refused the same way. The refusal names the
+models known to give it ("models known to: ...") apart from those no list knows ("models that may (their lists don't
+say): ..."). The request is never sent to a model known not to give it. The same rule (decide over the models that can
+run) applies to the image and other input checks and to the tool-calling check above.</p>
+<p>Two things are as designed, and worth knowing:</p>
+<ul>
+<li>A request with a schema in the middle of an <code>auto</code> session on a model known not to give it moves the session to a
+  model that does, as when it outgrows the model's window or an image arrives, and the session stays there. A harness
+  that sends one structured side request on an <code>auto</code> session can move the whole session to a dearer model.</li>
+<li>What a model gives is decided per model, not per route: the most any of its routes' lists says (decision 109). A
+  route with no list (a self-hosted vLLM route) doesn't count, so a model whose OpenRouter list says <code>json</code> is ruled
+  out for a schema even where its vLLM route would take one: set <code>structured_output: schema</code> on the model for that.</li>
+</ul>
 <p>The value comes from OpenRouter's list (<code>supported_parameters</code>: <code>structured_outputs</code> is <code>schema</code>, <code>response_format</code>
 alone is <code>json</code>, neither is <code>none</code>) and LiteLLM's (<code>supports_response_schema</code>, counted only when true) when prices are
-refreshed, the most any route's list says; <code>structured_output:</code> on a model sets it by hand. All the shipped chat models
+refreshed, the most any route's list says; <code>structured_output:</code> on a model sets it by hand. When one of the lists can't
+be fetched, a refresh never lowers what a model gives (nor its tool calling or the inputs it reads): what was stored is
+kept unless the list that answered says more. Only a refresh in which both lists answer can lower it. All the shipped chat models
 are <code>schema</code> (Claude, GPT, Gemini and Grok on their own APIs too; vLLM takes <code>response_format</code> for a self-hosted
 route). <code>/v1/models</code>, <code>/v1/routes</code>, <code>/v1/capabilities</code>, the Models page and <code>meritorder check</code> show it.</p>
 <p>OpenRouter's list says some provider of a model gives structured output, not that each one does. A request that asks
 for it is sent to OpenRouter with <code>provider.require_parameters: true</code>, so only a provider that takes every parameter
-answers it; a client's own <code>provider.require_parameters</code> stands. How the schema reaches each API is in
+answers it, rather than one that ignores the schema; a client's own <code>provider.require_parameters</code> stands. That holds for
+a backend at openrouter.ai in either format (its Messages API takes <code>provider</code> too) and for one behind another host
+with <code>price_source: openrouter</code>. Because every parameter sent then narrows the providers, the gateway adds none of its
+own to such a request that it can leave out: no reasoning effort it chose under <code>auto</code>, and no effort carried over from
+an Anthropic client's <code>output_config.effort</code>. The client's own parameters stay: they're its choice. <code>max_tokens</code> is
+still sent: OpenRouter doesn't count it under <code>require_parameters</code>. Not setting <code>require_parameters</code> was the other way:
+OpenRouter already prefers providers that take <code>response_format</code>, but when the one it picks doesn't, the schema is
+dropped without a word, which is what this section promises never happens. How the schema reaches each API is in
 <a href="#request-flow">02</a> (the translation table) and <a href="#architecture-geminis-native-api">01</a>.</p>
 <h3 id="routing-context-windows">Context windows</h3>
 <p>Each model's context window comes from the live price data (<code>context_window</code>, overridable per model).</p>
@@ -6333,7 +6382,10 @@ publishes a note for the session (<code>kv:&lt;id&gt;</code> in Redis: replica, 
 which the gateway reads with the session in the same round trip. A note older than the session's last turn
 is ignored (that turn rebuilt the cache). Lost events (a gap in the sequence numbers), a replica that goes
 away, or a reader that stops drop what was known for that replica, and its sessions fall back to the
-estimate. Only blocks on the GPU count, and only the first KV-cache group of hybrid models.</p>
+estimate. Only blocks on the GPU count, and of a hybrid model's KV-cache groups only its full-attention one: vLLM
+numbers the groups in the order it meets the layers, so group 0 can be a Mamba or sliding-window group (Qwen3.5's is
+Mamba, which keeps about one block per request), and it tags each store with its group's kind. Without that tag (an
+older vLLM), group 0.</p>
 <p>The events carry token ids, which are the prompts' content, with each session's id, and vLLM's ZeroMQ
 socket has no authentication. Who can read them depends on where vLLM runs:</p>
 <div class="table-wrap"><table>
@@ -6995,6 +7047,25 @@ made-up instructions would replace it. So Codex keeps its bundled catalog and it
 own prompt, and the context window <code>setup codex</code> wrote as <code>model_context_window</code>), and says so once a turn:
 <code>Model metadata for auto not found. Defaulting to fallback metadata</code>. That line is expected. Before, the OpenAI list
 went back and Codex logged <code>failed to decode models response</code> twice at every start.</p>
+<p>Why the gateway can't send an <code>auto</code> entry that keeps Codex's prompt (checked against Codex 0.174.0, <code>codex-rs</code>):
+Codex refuses the whole catalog if any entry has neither <code>base_instructions</code> nor
+<code>model_messages.instructions_template</code> (<code>protocol/src/openai_models.rs</code>, <code>deserialize_model_infos_with_legacy_base</code>).
+An entry the provider sends is used whole, not merged with a bundled model's settings
+(<code>models-manager/src/manager.rs</code>, <code>construct_model_info</code>), and its instructions become the system prompt as they are,
+an empty one included (<code>prompts/src/model_instructions.rs</code>). A catalog entry has no field that names a bundled model
+to inherit from, and Codex's config has no <code>model_family</code> setting. Codex finds a bundled entry only by slug prefix
+(<code>gpt-5.5-anything</code> gets <code>gpt-5.5</code>'s), so <code>auto</code> matches none. The fallback for an unknown slug uses Codex's own
+<code>prompt.md</code> (<code>models-manager/src/model_info.rs</code>, <code>model_info_from_slug</code>), and the warning is printed for every model
+with that fallback (<code>core/src/session/turn_context.rs</code>).</p>
+<p>To silence it anyway, give Codex a catalog of your own: copy one entry from Codex's bundled catalog for your Codex
+version (<code>codex-rs/models-manager/models.json</code>, for example <code>gpt-5.5</code>), change its <code>"slug"</code> to <code>"auto"</code>, set its
+<code>"max_context_window"</code> to at least the <code>model_context_window</code> in your config (Codex caps the window at it), save it
+as <code>{"models": [&lt;that entry&gt;]}</code>, and add to <code>~/.codex/config.toml</code>:</p>
+<pre><code class="language-toml">model_catalog_json = &quot;/home/you/.codex/auto-catalog.json&quot;   # an absolute path; read at start
+</code></pre>
+<p>This changes what Codex does on <code>auto</code>: it uses that model's prompt and tool settings (with <code>apply_patch</code> as a tool,
+for instance) instead of its fallback ones. The file replaces Codex's whole catalog, so its model picker lists only
+<code>auto</code>, and it has to be copied again after a Codex upgrade.</p>
 <p><strong>Codex's tools on any model.</strong> Whatever backend a turn lands on, Codex's tools work: its custom (freeform) tools such
 as <code>apply_patch</code> become function tools with one string argument and come back as <code>custom_tool_call</code> items, its
 namespaced tools (sub-agents, MCP servers) come back with their namespace, and <code>tool_search</code> and <code>local_shell</code> calls
@@ -8630,10 +8701,14 @@ within seconds instead of at the controller's next sample. Details:
 (budgets, caps, safeguards) and recorded (the ledger).</p>
 <p><strong>What's been checked.</strong> Token verification runs in CI with a real signing key: expired, forged,
 wrong audience or issuer, algorithm confusion, and tokens shaped like Google's. Budgets, limits and
-safeguards are tested in CI against both in-memory storage and real Redis and Postgres. Sign-in,
-group mapping and SCIM have <strong>not</strong> been run against a real Entra tenant, and Google sign-in and
-Google Groups have not been run against a real Workspace domain. Those calls are written from the
-providers' docs and tested against mocks.</p>
+safeguards are tested in CI against both in-memory storage and real Redis and Postgres. On 8 December
+2026 the console's Entra sign-in and SCIM provisioning were run against a real Entra tenant (a non-gallery
+enterprise application, as set up below): sign-in made the record under the object ID with the group's team
+and role; provisioning found that record instead of making a second; a group arrived with its <code>externalId</code>,
+renaming it changed nothing, and leaving it lowered team and role; disabling the person in Entra disabled the
+record, ended their session and refused their next sign-in. <code>meritorder login</code> (device code) and Entra tokens
+used directly as bearer tokens weren't part of that run. Google sign-in and Google Groups have not been run
+against a real Workspace domain; those calls are written from Google's docs and tested against mocks.</p>
 <h3 id="auth-and-spend-getting-a-key-into-pi-and-claude-code">Getting a key into pi and Claude Code</h3>
 <p>Harnesses can't do interactive SSO, so people log in once with the CLI and get a short-lived
 <strong>virtual key</strong> tied to their identity. The harness sends it like any API key.</p>
@@ -8755,6 +8830,23 @@ and role, which drive budgets, policy, and reports. Unknown, revoked, or expired
 map group IDs to teams and roles in <code>auth.oidc</code> in the config; SCIM provisioning (below) disables
 people when they leave. Google needs a little more: see <a href="#auth-and-spend-signing-in-with-google">Signing in with Google</a>,
 and <a href="#auth-and-spend-google-groups">Google Groups</a> to map Google groups the same way.</p>
+<p><strong>Setting up Entra.</strong> One application does sign-in and SCIM:</p>
+<ol>
+<li>Entra → Enterprise applications → New application → <strong>Create your own application</strong> → "Integrate any other
+   application you don't find in the gallery (Non-gallery)". This makes both the app registration (sign-in) and
+   the enterprise application (Provisioning, and who is assigned).</li>
+<li><code>MERITORDER_OIDC_ISSUER=https://login.microsoftonline.com/&lt;tenant-id&gt;/v2.0</code> and <code>MERITORDER_OIDC_CLIENT_ID</code> = the
+   app registration's Application (client) ID.</li>
+<li>App registration → Token configuration → <strong>Add groups claim</strong> → Security groups. Without it the ID token has no
+   <code>groups</code> claim and <code>team_from_groups</code> / <code>role_from_groups</code> don't apply at sign-in (SCIM still applies them).</li>
+<li>App registration → API permissions: if your tenant doesn't let users consent to apps (Enterprise applications →
+   Consent and permissions), <strong>Grant admin consent</strong> for Microsoft Graph's <code>openid</code>, <code>profile</code>, <code>email</code> and
+   <code>offline_access</code>; otherwise people get Entra's "Need admin approval" page instead of signing in.</li>
+<li>For the console's button, the redirect URI and secret in <a href="#auth-and-spend-sso-in-the-browser">SSO in the browser</a>; for
+   <code>meritorder login</code>, Authentication → "Allow public client flows" on.</li>
+</ol>
+<p>A person's record is keyed by their object ID (the token's <code>oid</code>) and shows their user principal name as the email
+address (the <code>preferred_username</code> claim): Entra sends no <code>email</code> claim for an account without a mailbox.</p>
 <p>The issuer must be an <code>https://</code> URL, and so must the address it serves its signing keys from: the
 configuration doesn't load with a plain <code>http://</code> issuer unless it's <code>localhost</code> (a test identity
 provider). The signing keys are fetched when a token names a key the gateway doesn't know, at most
@@ -9595,14 +9687,35 @@ works both ways: if Entra later sends the person as active again, they are enabl
 disabled them on the People page. To keep someone out, disable or remove them in Entra too.</p>
 <p>Setup, in Entra → Enterprise applications → your app → Provisioning:</p>
 <ol>
-<li>Provisioning mode Automatic; Tenant URL <code>https://&lt;gateway&gt;/scim/v2</code>, Secret token = <code>MERITORDER_SCIM_TOKEN</code>.</li>
+<li>Provisioning mode Automatic; Tenant URL <code>https://&lt;gateway&gt;/scim/v2</code>, Secret token = <code>MERITORDER_SCIM_TOKEN</code>;
+   Test Connection. The gateway must be reachable from the internet: Entra's provisioning service calls it.</li>
 <li><strong>Map the object ID to <code>externalId</code>. This step is required.</strong> Attribute mapping → Provision Microsoft Entra ID
    Users → the row whose target is <code>externalId</code> → set its source attribute to <code>objectId</code> (Entra's default is
    <code>mailNickname</code>). Sign-in knows a person by their object ID (the token's <code>oid</code>), and SCIM knows them by
    <code>externalId</code>; they must be the same value, or one person gets two records.</li>
 <li>Leave the group mapping as Entra ships it: <code>objectId</code> → <code>externalId</code>, <code>displayName</code>, <code>members</code>.</li>
-<li>Assign the groups to provision, and start provisioning.</li>
+<li>Assign the groups to provision (Users and groups; assigning a group needs Entra ID P1 or P2, otherwise assign
+   people one by one), and start provisioning. Provision on demand, on the same page, sends one person or one
+   group (with up to five of its members) at once, to check the setup without waiting for a cycle.</li>
 </ol>
+<p>What Entra does with these mappings:</p>
+<ul>
+<li><strong>Matching.</strong> Entra looks a person up by <code>userName</code> (their user principal name) before creating them, and the
+  gateway answers with the record that has that email address. Someone who signed in before they were provisioned
+  keeps that record (same object ID); nothing new is made.</li>
+<li><strong>Groups</strong> are matched by <code>displayName</code> the first time and by the gateway's id after that, so renaming a group in
+  Entra renames it here and changes no one's team or role (the mappings use <code>externalId</code>).</li>
+<li><strong>Reading a group</strong> (<code>GET /scim/v2/Groups</code> and <code>/Groups/{id}</code>) leaves out its member list when <code>excludedAttributes</code>
+  names <code>members</code> (Entra sends <code>excludedAttributes=members</code> before every update), in any case and spacing, in the
+  full form <code>urn:ietf:params:scim:schemas:core:2.0:Group:members</code>, or as a sub-attribute such as <code>members.value</code>. When
+  <code>attributes</code> is given, the member list comes back only if it names <code>members</code> (or one of those forms). Only the member
+  list is left out this way; a group's other attributes always come back.</li>
+<li><strong>Leaving a group</strong> removes the membership here, and their team and role are recomputed. If that group was how
+  they were assigned to the app, they're out of scope as well, and Entra deactivates them: their record is disabled.</li>
+<li><strong>Disabling</strong> someone in Entra (Account enabled: No) sends <code>active: false</code> on the next cycle, even though Entra's
+  <code>active</code> mapping only names <code>IsSoftDeleted</code>; enabling them sends <code>active: true</code>, and their record is enabled
+  again. Sign-in is refused while it's disabled.</li>
+</ul>
 <p><strong>How SCIM groups map.</strong> <code>team_from_groups</code> and <code>role_from_groups</code> are keyed by the group's Entra object ID, as
 for sign-in. A SCIM group counts by its <code>externalId</code> only. Its display name never counts: a group's owner
 chooses the name, and any member of the directory may be able to create a group. A group sent without an
@@ -10256,7 +10369,7 @@ Not in the bound: Claude's own web searches, which have no cap unless the client
 </tr>
 <tr>
 <td>OpenAI's hosted tools</td>
-<td>On a backend with <code>api: responses</code>: each call in the reply (<code>web_search</code>, <code>file_search</code>, <code>code_interpreter</code>, <code>image_generation</code>, <code>computer_use</code>...) at the route's <code>price.hosted_tool_per_1k</code> for that tool, dollars per 1,000 calls, on top of tokens. Code interpreter calls in one container count once. A hosted tool the route has no price for isn't sent: the turn goes without it and the reply names it in <code>x-meritorder-dropped-tools</code>. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped <code>openai</code> routes carry OpenAI's published prices for web search ($10 per 1,000 calls) and file search ($2.50), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Code interpreter is charged by the container's size and time, and image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own <code>max_tool_calls</code> is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (<code>web_search_call</code>...) as OpenAI wrote them</td>
+<td>On a backend with <code>api: responses</code>: each call in the reply (<code>web_search</code>, <code>file_search</code>, <code>code_interpreter</code>, <code>image_generation</code>, <code>computer_use</code>...) at the route's <code>price.hosted_tool_per_1k</code> for that tool, dollars per 1,000 calls, on top of tokens. A code interpreter is billed by the container, not the call: each container the reply used counts once, at the price for the size the request asked for (<code>code_interpreter</code> for 1 GB, OpenAI's default; <code>code_interpreter_4g</code>, <code>_16g</code>, <code>_64g</code>), dollars per 1,000 containers. A hosted tool or container size the route has no price for isn't sent: the turn goes without it and the reply names it in <code>x-meritorder-dropped-tools</code>. A remote MCP server's tools and OpenAI's tool search cost nothing per call and always pass. The shipped <code>openai</code> routes carry OpenAI's published prices for web search ($10 per 1,000 calls), file search ($2.50) and code interpreter containers (1 GB $0.03, 4 GB $0.12, 16 GB $0.48, 64 GB $1.92 per 20-minute session), as its pricing page had them on December 8, 2026: check them against the page, and write the others yourself (below). Image generation and computer use have no per-call price published, so none is shipped and they aren't sent. A request's own <code>max_tool_calls</code> is sent on, never above the gateway's cap of 50 where calls are charged. The reply keeps the hosted calls' items (<code>web_search_call</code>...) as OpenAI wrote them</td>
 </tr>
 <tr>
 <td>Price-raising options</td>
@@ -10280,7 +10393,7 @@ the live list's token prices:</p>
       - backend: openai
         model: gpt-x
         price:
-          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30}   # your provider's prices
+          hosted_tool_per_1k: {web_search: 10, file_search: 2.5, code_interpreter: 30, code_interpreter_4g: 120}   # your provider's prices
   claude-opus:
     routes:
       - backend: anthropic
@@ -10292,6 +10405,42 @@ the live list's token prices:</p>
 type, with OpenAI's dated and preview variants as one (<code>web_search_preview</code> is <code>web_search</code>; <code>computer_use_preview</code>
 is <code>computer_use</code>). Image generation is billed by OpenAI by the image's tokens, which the reply doesn't report: price
 a call at what one image costs at the size and quality you allow.</p>
+<p><strong>Code interpreter is an estimate.</strong> OpenAI bills a container "per 20-minute session", and also says sessions are
+"billed by the minute, with a 5-minute minimum" (https://developers.openai.com/api/docs/pricing, read December 8,
+2026). The reply says which containers were used (<code>container_id</code> on each <code>code_interpreter_call</code>) but not for how
+long, so each container a reply used is charged one whole 20-minute session. A container lives until it has been idle
+for 20 minutes, so that covers the time each reply adds to it; a container that later turns use again is charged again
+on each of them, which can count more than OpenAI bills, not less.</p>
+<p>Each container is charged at its own size, and the gateway asks the provider for it (<code>GET /v1/containers/{id}</code>, with
+the route's own key and base URL, at most 3 seconds), since neither the request nor the reply always says it. A
+container named by its id (<code>"container": "cntr_..."</code>) was made earlier: it's asked about beside the model call. A
+container the reply ran in (<code>container_id</code> on its <code>code_interpreter_call</code> items) is asked about after the reply. In
+auto mode OpenAI "creates a new container, or reuses an active container that was used by a previous
+<code>code_interpreter_call</code> item in the model's context" (its code interpreter guide, read December 9, 2026), so a turn
+asking for 1 GB can run in a 64 GB container an earlier turn made. The answer is kept in the gateway process until the
+container expires (20 minutes after its <code>last_active_at</code>, or its own <code>expires_after</code>), so a session that uses one
+container asks once. Only an id shaped as OpenAI's are (letters, numbers, <code>_</code> and <code>-</code>, at most 128; OpenAI's look
+like <code>cntr_682d...</code>) is asked about; any other is of unknown size and never goes in a URL.</p>
+<p>Neither lookup holds up the reply. A non-streamed reply's <code>x-meritorder-cost-usd</code> says what's known when it's sent; its
+ledger row (and its response-cache entry) is written once the lookup is done, as a stream's is. So the header can
+differ from the row, by the container: it errs high, never low. The same goes for the rows of attempts that don't end
+in the answer (a refusal, a reply cut off and sent elsewhere): they wait for the lookup on their own, and the next
+route is tried at once.</p>
+<p>If the provider can't be asked, doesn't have the container or doesn't give a size: a container that may have been
+made before (the request names it, or an earlier <code>code_interpreter_call</code> in the conversation ran in it) is charged at
+the dearest size the route prices, and the row is tagged <code>usage: estimated</code> (<a href="#reporting-estimated-rows">08</a>); a
+container no item in the request mentions was made for this reply, at the size the request asked for
+(<code>container.memory_limit</code>, or 1 GB when left out), and is charged that. A failed lookup isn't kept, so the next
+request asks again. A request naming a container goes only to a route that prices 64 GB, the largest size.</p>
+<p>A stream that ends without its usage (the client went away, 499, or the connection broke, 502) is still charged the
+hosted calls that streamed before it ended: each container at its size, each search at its price, and the row is
+tagged <code>usage: estimated</code>. So is a non-streamed reply read from a stream that broke, and Claude's web searches when its
+stream breaks before the final count.</p>
+<p>The per-request limit doesn't wait for a lookup: it counts each code interpreter in the request as one container at
+the size it asks for, or 64 GB for one named by id. An auto mode interpreter in a conversation whose earlier
+<code>code_interpreter_call</code> items ran in containers counts as the dearest of those, at the size the gateway knows for
+each, or 64 GB for one it doesn't, when that's more. The rest of the 50 calls count at the dearest per-call price
+(<a href="#decisions">decision 110</a>).</p>
 <p><strong>A price list's mistake isn't followed.</strong> OpenRouter lists <code>-1</code> for a price it doesn't know (its own router, models
 priced per request): such a route is unpriced, not free. And a refreshed price below a tenth of the route's last price,
 or above ten times it, is held back: routing keeps the last price, the worker raises an alert naming both, and the
@@ -12117,11 +12266,19 @@ fills in what the provider didn't say (<code>Gateway.broken_off_usage</code>, <c
   provider's cache held isn't known, so the estimate leans high.</li>
 <li><strong>The output</strong>, when the provider sent no count for it: the text, reasoning and tool calls that streamed, counted.
   What the model wrote after the gateway stopped reading isn't seen, so this part leans low.</li>
+<li><strong>Hosted calls</strong>, when the stream ended before the provider counted them: the OpenAI hosted-tool calls that
+  streamed (<code>code_interpreter_call</code>, <code>web_search_call</code>...) and Claude's web searches, each at its price, a code
+  interpreter's container at its size.</li>
 </ul>
 <p>A count the provider did send is kept as it is, and the estimate never adds to it: it fills a missing count, it isn't
 added on top. The row is tagged <code>usage: estimated</code>, and costs, savings, the spend counters and budgets all use the
 estimate like any other row (Breakdown → Tag → <code>usage</code> shows how much spend is estimated). Estimates never calibrate
 the token estimator, which learns only from successful replies.</p>
+<p>A row is also tagged <code>usage: estimated</code> when its reply ran in an OpenAI code-interpreter container that may have been
+made earlier (the request named it by id, or an earlier call in the conversation ran in it) and the gateway couldn't
+find out the container's size: it's charged at the dearest size the route prices (<a href="#auth-and-spend">06</a>). A row
+whose reply used a container waits for the container's size before it's written, so it can appear a few seconds after
+the reply; a non-streamed reply's cost header says what was known when it was sent.</p>
 <h3 id="reporting-gpu-time-in-spend">GPU time in spend</h3>
 <p>A self-hosted GPU bills for every hour its replicas run, busy or not. The ledger can't hold that: it has one row per
 request. So spend is counted in two parts (<a href="#decisions">decision 64</a>, <code>spend.py</code>):</p>
@@ -16680,7 +16837,7 @@ disables the others, revokes their keys and ends their sessions; a group change 
 others. Nothing is ever enabled, raised or moved to a team by the match. The same match is made once more at
 sign-in: a first sign-in under an id (no record yet) is refused when a disabled record has the address the token
 gives, so someone deactivated before they ever signed in doesn't get a fresh record later.</p>
-<p><strong>Not chosen:</strong> refusing a non-GUID <code>externalId</code> (SCIM was never run against a real tenant, and a refusal would stop
+<p><strong>Not chosen:</strong> refusing a non-GUID <code>externalId</code> (SCIM hadn't been run against a real tenant then, and a refusal would stop
 provisioning for a tenant whose ids differ for a reason we haven't seen; the alert says the same thing without that
 risk); keying SCIM by email instead (an address changes on marriage or rebranding, and Entra's sign-in tokens don't
 mark it verified); letting the match raise a role too (the address on a sign-in record comes from a token claim, and
@@ -16689,6 +16846,10 @@ records when Entra sends the person as active again (the same: a disabled accoun
 would come back with them).</p>
 <p><strong>Revisit if:</strong> a sync from a real Entra tenant shows another id in <code>externalId</code> by default, or tenants need the
 matched record re-enabled automatically: then a stored link made at sign-in, from a verified claim, is the way.</p>
+<p><strong>Checked (8 Dec 2026, a real Entra tenant):</strong> the non-gallery app's default user mapping sends <code>mailNickname</code> as
+<code>externalId</code>, as assumed; with <code>objectId</code> mapped instead, provisioning matched the record sign-in had made (by
+<code>userName</code>, the user principal name, which sign-in stores as the email address) and sent the object ID, so the two
+met on one record. Group mappings followed <code>externalId</code>, and a rename changed nothing.</p>
 <h3 id="decisions-104-what-a-provider-bills-on-top-of-tokens-needs-a-price-on-the-route-or-isnt-sent">104. What a provider bills on top of tokens needs a price on the route, or isn't sent</h3>
 <p><strong>Why:</strong> three things reached a provider and were billed above what the ledger, the budgets and the per-request limit
 counted. OpenAI's hosted tools (web search, code interpreter, image generation, file search) went to a Responses
@@ -16763,7 +16924,8 @@ nothing for a <code>web_search_call</code>. And a client's own <code>max_tool_ca
 OpenAI's pricing page lists per call, with the page and the date it was read beside them (December 8, 2026). The
 routes are reasoning models, where the preview search tool costs the same $10. Code interpreter is charged by the
 container's size and time, not the call, and image generation and computer use have no per-call price on the page: no
-price is shipped for them, so they still aren't sent. A hosted call's output item goes back to a Responses client as
+price is shipped for them, so they still aren't sent (code interpreter is priced by the container since decision 110,
+below). A hosted call's output item goes back to a Responses client as
 the provider wrote it: it rides beside the message through the Chat Completions layer (<code>hosted_items</code>) and is put back
 ahead of the answer, and in a stream as the item's <code>added</code> and <code>done</code> events when the provider finishes it. The
 request's <code>max_tool_calls</code> (a real Responses parameter: the most built-in tool calls in one response) is sent on,
@@ -16784,21 +16946,42 @@ provider refused were left in the bucket (Bedrock, Vertex AI) or the Gemini File
 <p><strong>How:</strong> the job's row ("submitting", with a stable <code>bj_</code> id) is the submit intent. It's written before the provider is
 asked, and the id tags the provider's job wherever the provider allows: OpenAI-style <code>metadata</code>, the Gemini API's display
 name, Vertex AI's display name and labels, Bedrock's job name and client request token. A create call that gets no
-clear answer (no reply, a connection dropped after sending, a 502 or 504) marks the job unsure. The gateway asks the
-provider for the tagged job at once and adopts it if found. If not, the job stays "submitting" (<code>provider.unconfirmed</code>)
-and its requests stay on it. The worker looks it up every 5 minutes and adopts it when it appears, or fails it at no
-cost an hour after the submission started and deletes its upload. Anthropic and OpenRouter take no tag: a batch is
-matched by its window, request count (and model), and not being followed already, and only a single match is adopted.
-xAI's batch id is stored right after the empty batch is made, before any request is added. What a submission uploads
+clear answer (no reply, a connection dropped after sending, a 408, 502 or 504, Cloudflare's 520 to 524) marks the job
+unsure. The gateway asks the provider for the tagged job at once and adopts it if found. If not, the job stays
+"submitting" (<code>provider.unconfirmed</code>) and its requests stay on it. The worker looks it up every 5 minutes and adopts it
+when it appears, or fails it at no cost an hour after the submission started and deletes its upload. A lookup that reads
+its page limit with more pages left can't tell, and is asked again like a provider that can't be asked (for a day). A
+job whose backend isn't enabled in the worker is kept, and asked about once it's back, for a day at most.</p>
+<p>Anthropic and OpenRouter take no tag. Their requests' <code>custom_id</code>s carry the job's id (<code>&lt;job id&gt;-r&lt;line&gt;</code>; Anthropic
+takes 1 to 64 of <code>[a-zA-Z0-9_-]</code>). A batch is a candidate when it was made in the job's window, with as many requests
+(and the model), and no other job follows it. One whose results (once it has ended) carry this job's id is adopted; one
+whose results carry another id isn't a candidate. Of the rest, a single candidate is adopted only when no other open job
+of the gateway on that provider account (submitting, no provider id, a window and size that fit) could own it. Anything
+else is ambiguous, never "not found": the job is kept past the hour, an alert names the candidates, and the job is
+adopted when the candidates' results show whose each is, or when an operator decides (<code>meritorder batch job &lt;id&gt;
+--adopt &lt;provider id&gt;</code> or <code>--fail</code>, against the database). Settling checks the results' <code>custom_id</code>s: a batch whose
+results name another job is given back (the job is "submitting" again, never takes that batch again, and an alert says
+so), and nothing of it is settled. Jobs submitted before this have plain keys (<code>r&lt;line&gt;</code>) and settle as before.</p>
+<p>Two jobs never follow one provider job. Storing a provider job's id is a claim: a partial unique index on
+<code>batch_jobs (backend, provider_id)</code> (migration 31) refuses a second one, and the job that loses is told it isn't its
+own. A lookup without a tag holds a lock per provider account (the shared state's set-if-absent key; in-process without
+one) from its list call to its claim. Backends with the same API, address and key settings count as one account.</p>
+<p>xAI's batch id is stored right after the empty batch is made, before any request is added. What a submission uploads
 is noted on the row first. A refused create deletes it at once (at best effort, never hiding the refusal), and the
 retention pass sweeps what older failed submissions left.</p>
 <p><strong>Not chosen:</strong> sending an unsure job's requests to their next route (they could run twice: the case this fixes);
 cancelling a job found late instead of adopting it (its requests would then fail though they ran and billed); treating
 a provider's own 500 or 503 as unsure (each would hold its requests for an hour; a provider that answered didn't make
-the job); making Anthropic's <code>custom_id</code>s unique per job to match on results (results exist only once the batch ends,
-up to 24 hours later); no migration (the row and its <code>provider</code> record already hold everything).</p>
+the job); matching Anthropic's batches on their results alone (results exist only once the batch ends, up to 24 hours
+later: the job-unique <code>custom_id</code>s are a check on what was adopted and settle ambiguous cases, not the main lookup);
+cancelling ambiguous candidates (one of them is likely the job's own, and its requests would fail though they ran);
+pairing ambiguous candidates with jobs by guess and fixing it at settling (a wrong pair would hold another tenant's
+results until the batch ends).</p>
 <p><strong>Revisit if:</strong> Anthropic or OpenRouter add batch metadata or an idempotency key (tag and match on it instead), a
-provider's list call turns out to lag by more than the hour, or the alert for unconfirmed jobs that weren't found fires.</p>
+provider's list call turns out to lag by more than the hour, the alert for unconfirmed jobs that weren't found fires,
+or ambiguous jobs turn out to need an operator often. The Gemini API's batch list has no documented order or filter,
+so its lookup can't stop at the window; an account with more than 2,000 batch operations can't be told (asked for a
+day, then the job fails with an alert).</p>
 <h3 id="decisions-109-structured-output-is-a-chat-models-declared-capability-and-a-schema-no-model-gives-is-refused">109. Structured output is a chat model's declared capability, and a schema no model gives is refused</h3>
 <p><strong>Why:</strong> a request with a JSON schema for its reply (<code>response_format</code>, <code>text.format</code>, <code>output_config.format</code>) could be
 sent by <code>auto</code> or a tier to any model, and nothing recorded which models hold a reply to a schema. A model that ignores
@@ -16807,18 +16990,88 @@ built on the gateway (Blackstart's structured steps) rely on the schema holding.
 <p><strong>How:</strong> each chat model has <code>structured_output</code>: <code>schema</code> (a JSON schema, and JSON mode), <code>json</code> (JSON mode only) or
 <code>none</code>, from OpenRouter's <code>supported_parameters</code> and LiteLLM's <code>supports_response_schema</code> when prices refresh, or the
 config. Unset is unknown and never rules a model out. Under <code>auto</code> and tiers the models known not to give what's asked
-are ruled out; with none left at the level, the models at the level that do, else the best that does. A model named
-that's known not to give it, or a request no model the team may use is known to serve, gets a 400 naming the option
-and the models that do. Translation carries the schema to every API (Claude's <code>output_config.format</code>, Chat
-Completions' <code>response_format</code>, the Responses API's <code>text.format</code>, Gemini's <code>responseJsonSchema</code>), sent <code>strict</code> to
-OpenAI-style APIs when strict mode takes the schema. Requests to OpenRouter that ask for it carry
-<code>provider.require_parameters: true</code>, since its list says some provider of a model takes the schema, not each one.</p>
+are ruled out while a model at the level that may give it can run (a route that's enabled, allowed for the team and
+up); with none left that can, the models at the level that may and can run, else the best that may and can run, else
+(all of them down) the ones that may, for a 503. A model named that's known not to give it, or a request no model the
+team may use may serve, gets a 400 naming the option, the models known to give it and those that may (no list says).
+A price list that can't be fetched never lowers a model's value. Translation carries the schema to every API (Claude's
+<code>output_config.format</code>, Chat Completions' <code>response_format</code>, the Responses API's <code>text.format</code>, Gemini's
+<code>responseJsonSchema</code>): <code>strict</code> to OpenAI-style APIs only for a schema OpenAI's guide says strict mode takes; to Claude
+closed (<code>additionalProperties: false</code> added) where that's all it lacks, else as an instruction with the schema, since
+Claude would answer 400. Requests to OpenRouter that ask for it (either format, or <code>price_source: openrouter</code>) carry
+<code>provider.require_parameters: true</code>, since its list says some provider of a model takes the schema, not each one; the
+gateway then adds no optional parameter of its own (a reasoning effort) that could rule out every provider.</p>
 <p><strong>Not chosen:</strong> sending a named model the request anyway, as with tools and images (decision 87): a reply without the
 schema looks complete, and a caller that set a schema can't tell; a per-route value (every Claude platform takes it,
-and OpenRouter's providers are handled by <code>require_parameters</code>); turning JSON mode into a schema for Claude (an object
-schema with no properties only lets Claude write <code>{}</code>), so Claude's JSON mode stays an instruction, as before.</p>
+and OpenRouter's providers are handled by <code>require_parameters</code>; a self-hosted route with no list doesn't count, and
+the model's own <code>structured_output</code> is the way to say it does); turning JSON mode into a schema for Claude (an object
+schema with no properties only lets Claude write <code>{}</code>), so Claude's JSON mode stays an instruction, as before; leaving
+out <code>require_parameters</code> and relying on OpenRouter's own preference for providers that take <code>response_format</code> (when
+the provider it picks doesn't, the schema is dropped silently); keeping a session on its model when one structured
+request arrives (it moves to a model that gives it and stays, as with images and outgrown windows).</p>
 <p><strong>Revisit if:</strong> a provider serves a model with structured output on one platform and not another, or OpenRouter stops
-honoring <code>require_parameters</code>.</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+honoring <code>require_parameters</code>.</p>
+<h3 id="decisions-110-code-interpreter-is-priced-by-the-container-one-20-minute-session-each-at-the-size-the-request-asked-for">110. Code interpreter is priced by the container, one 20-minute session each, at the size the request asked for</h3>
+<p><strong>Why:</strong> decisions 104 and 107 send a hosted tool only to a route that prices it, and code interpreter had no price:
+OpenAI bills it by the container, not the call, and by the container's memory. So it was left out on every route.
+Decision 107 turned down one price at the 1 GB rate because the reply doesn't say a container's size; the request does
+(<code>container.memory_limit</code> in the tool), and for a container named by its id, the provider does.</p>
+<p><strong>How:</strong> OpenAI's pricing page (https://developers.openai.com/api/docs/pricing, read December 8, 2026) lists
+"Containers | Hosted Shell and Code Interpreter | 1 GB $0.03, 4 GB $0.12, 16 GB $0.48, 64 GB $1.92 per 20-minute
+session per container", and says "Eligible container sessions will be billed by the minute, with a 5-minute minimum
+per session". The code interpreter guide gives the sizes (<code>1g</code>, the default, <code>4g</code>, <code>16g</code>, <code>64g</code>) and says a container
+expires after 20 minutes unused. The shipped <code>openai</code> routes carry <code>code_interpreter: 30</code> (1 GB) and
+<code>code_interpreter_4g: 120</code>, <code>code_interpreter_16g: 480</code>, <code>code_interpreter_64g: 1920</code>, dollars per 1,000 containers.
+A tool's size names its price; a size with no price isn't sent, as for any unpriced hosted tool. The reply's
+<code>code_interpreter_call</code> items are counted by <code>container_id</code> (decision 104 already did), and each container is charged
+one whole session at the size the request asked for, the dearest when it has more than one interpreter. A container
+named by id is looked up: OpenAI's container object (<code>GET /v1/containers/{id}</code>, API reference read December 8, 2026)
+gives its <code>memory_limit</code> and <code>expires_after</code>. The gateway asks with the route's own key, at most 3 seconds, beside the
+model call, and keeps the size in the process until the container expires. When the lookup fails, the container is
+charged at the dearest size the route prices and the row is tagged <code>usage: estimated</code>. Such a request is sent only
+where 64 GB is priced. The per-request limit doesn't wait for the lookup: it counts one container per interpreter in
+the request, a named one as 64 GB, and the rest of the 50 calls at the dearest per-call price. A
+route speaking Chat Completions goes without it, as it does web search. The console shows the container prices on
+their own line.</p>
+<p>After the fourth audit, each container is charged at the size it ran at, not the size the request declared. OpenAI's
+code interpreter guide (read December 9, 2026) says auto mode "creates a new container, or reuses an active container
+that was used by a previous <code>code_interpreter_call</code> item in the model's context", and that a <code>memory_limit</code> "applies
+for the entire life of that container". So a turn declaring 1 GB can run in a 64 GB container an earlier turn made.
+The gateway relies on exactly that: reuse is of a container a <code>code_interpreter_call</code> in the context used, and a new
+container has the size the request asked for. So:</p>
+<ul>
+<li>Every container a reply's <code>code_interpreter_call</code> items name is looked up after the reply (cached, the same 3
+  seconds), and charged at its size. When the lookup fails, a container that may have been made before (the request
+  names it, or an earlier <code>code_interpreter_call</code> in the request's input ran in it) is charged as the dearest size,
+  tagged <code>usage: estimated</code>; one nothing in the request mentions was made for this reply, at the size asked for, and
+  is charged that, not tagged. The gateway drops earlier <code>code_interpreter_call</code> items before it sends a turn, so only
+  a provider-chained turn (decision 51's stored mode, <code>responses_store</code>) can put one in the model's context; it counts
+  them whether chained or not, which errs high.</li>
+<li>The per-request limit counts an auto mode interpreter in such a conversation as the dearest container its earlier
+  calls ran in (each at its known size, else the dearest), when that's more than the size asked for.</li>
+<li>Only an id matching <code>^[A-Za-z0-9_-]{1,128}$</code> is looked up (OpenAI's are <code>cntr_</code> and hex). <code>"."</code> and <code>".."</code> were
+  escaped by nothing and resolved by the HTTP client to <code>/v1/containers</code> and <code>/v1</code>, signed with the route's key.</li>
+<li>A stream that ends without its usage (499, 502), or a long non-streamed reply whose stream breaks, is charged the
+  hosted calls that streamed before it ended (and Claude's web searches), tagged <code>usage: estimated</code>. Before, they were
+  counted only from the provider's final event, so a client could close the stream once the call's output came and
+  not pay for a 64 GB session.</li>
+<li>No reply waits for a lookup. A non-streamed reply's cost header is what's known when it's sent (a size still being
+  looked up counts as the dearest, or as the size asked for for a container the reply made); its ledger row and
+  response-cache entry are written once the lookup is done. The rows of refused or cut-off attempts wait the same way,
+  in the background, so a fallback isn't delayed and the row isn't charged 64 GB only because it was written first.</li>
+</ul>
+<p><strong>Not chosen:</strong> charging by the minute (the reply doesn't say how long a container ran; a whole session is the most
+one reply can add to a container that expires after 20 idle minutes, so the estimate errs high, never low); charging
+only the first reply that used a container (a later turn can keep it alive for another session, and the gateway would
+have to remember containers across turns); taking a container named by id as 1 GB (it could be any size, and
+under-counting is the failure decision 104 is there to stop), or always as 64 GB (up to 64 times the bill, when the
+provider will say); looking the size up before the request is sent (a round trip on the way to every such turn, for a
+number only the ledger needs; the limit already has a worst case); keeping sizes in Redis (a container lives 20
+idle minutes, and another process asks once for itself); refusing a request with such a container (decision 104's
+reasoning: leave out what can't be priced, don't fail the turn; here it can be priced).</p>
+<p><strong>Revisit if:</strong> OpenAI's reply or usage starts saying a container's size or session time (charge that); the page
+settles whether the 20-minute session or the minute is the unit (charge by the minute if the reply says how long);
+OpenAI changes the prices or sizes (change the routes; a new size has no price and isn't sent until it gets one).</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),
@@ -19743,7 +19996,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h3 id="feature-sheet-honest-limits">Honest limits</h3>
-<p>Merit Order is 0.0.1. About 3,600 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,700 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real

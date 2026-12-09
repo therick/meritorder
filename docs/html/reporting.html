@@ -269,11 +269,19 @@ fills in what the provider didn't say (<code>Gateway.broken_off_usage</code>, <c
   provider's cache held isn't known, so the estimate leans high.</li>
 <li><strong>The output</strong>, when the provider sent no count for it: the text, reasoning and tool calls that streamed, counted.
   What the model wrote after the gateway stopped reading isn't seen, so this part leans low.</li>
+<li><strong>Hosted calls</strong>, when the stream ended before the provider counted them: the OpenAI hosted-tool calls that
+  streamed (<code>code_interpreter_call</code>, <code>web_search_call</code>...) and Claude's web searches, each at its price, a code
+  interpreter's container at its size.</li>
 </ul>
 <p>A count the provider did send is kept as it is, and the estimate never adds to it: it fills a missing count, it isn't
 added on top. The row is tagged <code>usage: estimated</code>, and costs, savings, the spend counters and budgets all use the
 estimate like any other row (Breakdown → Tag → <code>usage</code> shows how much spend is estimated). Estimates never calibrate
 the token estimator, which learns only from successful replies.</p>
+<p>A row is also tagged <code>usage: estimated</code> when its reply ran in an OpenAI code-interpreter container that may have been
+made earlier (the request named it by id, or an earlier call in the conversation ran in it) and the gateway couldn't
+find out the container's size: it's charged at the dearest size the route prices (<a href="auth-and-spend.html">06</a>). A row
+whose reply used a container waits for the container's size before it's written, so it can appear a few seconds after
+the reply; a non-streamed reply's cost header says what was known when it was sent.</p>
 <h2 id="gpu-time-in-spend">GPU time in spend</h2>
 <p>A self-hosted GPU bills for every hour its replicas run, busy or not. The ledger can't hold that: it has one row per
 request. So spend is counted in two parts (<a href="decisions.html">decision 64</a>, <code>spend.py</code>):</p>
