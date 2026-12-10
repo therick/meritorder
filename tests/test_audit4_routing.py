@@ -254,3 +254,18 @@ async def test_scim_attributes_returns_members_only_when_named(client, gateway, 
         assert len(one["members"]) == 2, asked
     listed = (await client.get("/scim/v2/Groups", headers=SCIM, params={"attributes": "displayName"})).json()["Resources"][0]
     assert "members" not in listed
+
+
+# ------------------------------------------------------------------ mocks never meet a level when a real model exists
+async def test_a_mock_rated_above_every_real_model_never_takes_a_tier(client, gateway):
+    # small is on a real backend now; big (level 5) stays a mock. A level-5 request goes to the best real model, not the mock.
+    gateway.backends["mock-openai"].kind = "openai"
+    r = await client.post("/v1/chat/completions", headers={**auth(), "x-route-floor": "general:5"}, json=chat())
+    assert r.status_code == 200, r.text
+    assert r.headers["x-meritorder-model"] == "small"
+    assert "no model meets the floor" in (await last_row(gateway))["route_reason"]
+
+
+async def test_with_only_mocks_they_still_route(client, gateway):
+    r = await client.post("/v1/chat/completions", headers={**auth(), "x-route-floor": "general:5"}, json=chat())
+    assert r.status_code == 200 and r.headers["x-meritorder-model"] == "big"

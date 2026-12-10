@@ -946,8 +946,12 @@ class Router:
                         if not any(m.kind == "chat" and m.q(floor.task) >= floor.level and team.allows_model(m.name)
                                    for m in self.cfg.models):
                             floor, explored, canary = given, None, None  # nothing the team may use at that level
-                models = [m for m in self.cfg.models
-                          if m.kind == "chat" and m.q(floor.task) >= floor.level and team.allows_model(m.name)]
+                # Mocks are for trying things out: with a real model the team may use, a mock never meets a level (a
+                # mock rated above every real model would otherwise take a tier the real models fall short of).
+                pool = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name)]
+                if any(not self._mock_only(m) for m in pool):
+                    pool = [m for m in pool if not self._mock_only(m)]
+                models = [m for m in pool if m.q(floor.task) >= floor.level]
                 reason = f"classified {floor} ({floor.reason})"
                 if outgrown and kept is not None:
                     reason = (f"session outgrew {kept.name}'s context window ({self.window_note(kept, n(kept), reply_room(kept, body))}); "
@@ -974,9 +978,8 @@ class Router:
                     models = [m for m in models if m.name != explored["avoid"]] or models
                 if not models:
                     # Nothing meets the floor: fall back to the best allowed models.
-                    allowed = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name)]
-                    best = max((m.q(floor.task) for m in allowed), default=0)
-                    models = [m for m in allowed if m.q(floor.task) == best]
+                    best = max((m.q(floor.task) for m in pool), default=0)
+                    models = [m for m in pool if m.q(floor.task) == best]
                     reason += f"; no model meets the floor, using best available (level {best})"
         else:
             model = self.resolve(requested)
