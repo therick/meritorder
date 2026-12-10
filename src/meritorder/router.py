@@ -946,12 +946,14 @@ class Router:
                         if not any(m.kind == "chat" and m.q(floor.task) >= floor.level and team.allows_model(m.name)
                                    for m in self.cfg.models):
                             floor, explored, canary = given, None, None  # nothing the team may use at that level
-                # Mocks are for trying things out: with a real model the team may use, a mock never meets a level (a
-                # mock rated above every real model would otherwise take a tier the real models fall short of).
                 pool = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name)]
-                if any(not self._mock_only(m) for m in pool):
-                    pool = [m for m in pool if not self._mock_only(m)]
                 models = [m for m in pool if m.q(floor.task) >= floor.level]
+                # Mocks are for trying things out: a level only mocks meet, while a real model the team may use can run,
+                # is a level no model meets (a mock rated above every real model would otherwise take that tier).
+                policy_now = datapolicy.from_headers(headers)
+                real = [m for m in pool if not self._mock_only(m) and self._runs(m, team, now, policy_now)]
+                if real and all(self._mock_only(m) for m in models):
+                    pool, models = real, []
                 reason = f"classified {floor} ({floor.reason})"
                 if outgrown and kept is not None:
                     reason = (f"session outgrew {kept.name}'s context window ({self.window_note(kept, n(kept), reply_room(kept, body))}); "
