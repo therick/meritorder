@@ -946,8 +946,14 @@ class Router:
                         if not any(m.kind == "chat" and m.q(floor.task) >= floor.level and team.allows_model(m.name)
                                    for m in self.cfg.models):
                             floor, explored, canary = given, None, None  # nothing the team may use at that level
-                models = [m for m in self.cfg.models
-                          if m.kind == "chat" and m.q(floor.task) >= floor.level and team.allows_model(m.name)]
+                pool = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name)]
+                models = [m for m in pool if m.q(floor.task) >= floor.level]
+                # Mocks are for trying things out: a level only mocks meet, while a real model the team may use can run,
+                # is a level no model meets (a mock rated above every real model would otherwise take that tier).
+                policy_now = datapolicy.from_headers(headers)
+                real = [m for m in pool if not self._mock_only(m) and self._runs(m, team, now, policy_now)]
+                if real and all(self._mock_only(m) for m in models):
+                    pool, models = real, []
                 reason = f"classified {floor} ({floor.reason})"
                 if outgrown and kept is not None:
                     reason = (f"session outgrew {kept.name}'s context window ({self.window_note(kept, n(kept), reply_room(kept, body))}); "
@@ -974,9 +980,8 @@ class Router:
                     models = [m for m in models if m.name != explored["avoid"]] or models
                 if not models:
                     # Nothing meets the floor: fall back to the best allowed models.
-                    allowed = [m for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name)]
-                    best = max((m.q(floor.task) for m in allowed), default=0)
-                    models = [m for m in allowed if m.q(floor.task) == best]
+                    best = max((m.q(floor.task) for m in pool), default=0)
+                    models = [m for m in pool if m.q(floor.task) == best]
                     reason += f"; no model meets the floor, using best available (level {best})"
         else:
             model = self.resolve(requested)
