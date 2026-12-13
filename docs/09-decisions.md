@@ -3257,3 +3257,47 @@ reasoning: leave out what can't be priced, don't fail the turn; here it can be p
 **Revisit if:** OpenAI's reply or usage starts saying a container's size or session time (charge that); the page
 settles whether the 20-minute session or the minute is the unit (charge by the minute if the reply says how long);
 OpenAI changes the prices or sizes (change the routes; a new size has no price and isn't sent until it gets one).
+
+## 9x. HIPAA: routing by the operator's word, a team policy no header loosens, and no copy kept
+
+**Why:** A team building transcription of medical and dental visits needs every call that carries protected health
+information (PHI) to go only to services a Business Associate Agreement (BAA) covers. Decision 72's data policy was
+per request and had no such fact, so one client forgetting a header could send a visit to an uncovered backend. The
+gateway also kept content of its own (response cache, stored responses, judged-label and work-label samples, provider
+error text in the ledger and alerts).
+
+**How:**
+- `hipaa: true | false` on a backend (unset: unknown, not eligible): a BAA you signed covers its account and the
+  service is HIPAA-eligible. Never inferred from the provider; a self-hosted backend only when you say so (the machines
+  under it must be covered too). `batch.hipaa` says the same of the provider's batch API, since coverage is per
+  service (Anthropic's BAA leaves its Batch API out).
+- `teams.<name>.data_policy` (`allowed_providers`, `zero_retention`, `hipaa`) applies to every request of the team;
+  `X-MeritOrder-HIPAA: required` adds it to one request. Headers combine with the team's policy and only tighten it:
+  the providers are the intersection, and a requirement either sets holds.
+- `datapolicy.effective_headers` writes the combined policy into the request's headers right after authentication (in
+  `respond`, which HTTP, the WebSocket transport and compaction share; count_tokens; embeddings; `media.serve`/`run`;
+  batch creation), so every later step and every call the gateway makes about the request sees it. Routing calls
+  `policy_for(team, headers)` too, so a path that missed the rewrite is still held to the team's policy.
+- Under HIPAA nothing is kept by the gateway, and what would keep content is refused rather than quietly done: the
+  response cache is off; stored responses (`store: true`, background, `previous_response_id`, conversations, item
+  references) and Conversations API writes are refused, and a turn that doesn't say `store` is sent `store: false`;
+  no judged-label or work-label sample, no model compression, no hashed text features for the learned router; tools the
+  provider runs are refused; provider error messages are withheld from the ledger, logs, alerts and outage messages
+  (for HIPAA requests and any `hipaa: true` backend). A HIPAA team that turns on the cache, stored responses or judged
+  labels fails validation.
+- `GET /v1/routes` shows `hipaa` per route and the caller's `team_data_policy`; `GET /v1/capabilities` lists eligible
+  routes; the console shows HIPAA on Backends and Models, and the editor has the settings.
+- Other modules (a streaming transcription path, for one) call `policy_for(team, headers)`, `allows(cfg, policy)`,
+  `policy.refuses(cfg, batch=False)`, `no_content_kept(policy)`, `effective_headers`, `carried` and
+  `keepable(text, hipaa, cfg)`.
+
+**Not chosen:** inferring eligibility from the address (coverage depends on the account and the service); treating
+self-hosted as eligible (it keeps nothing, but its infrastructure may not be covered); a header that can switch a
+team's policy off (one client bug reaches an uncovered backend); silently turning off a HIPAA team's cache or stored
+mode (its settings would say one thing and do another); refusing batches outright (the gateway holds the uploaded file
+sealed until it's submitted, within retention, and sends lines only where `batch.hipaa` is true; the docs say that
+storage must be covered too); a random session id under HIPAA in place of the fingerprint (it would break session
+affinity; the docs ask HIPAA callers to send their own session id).
+
+**Revisit if:** providers publish machine-readable BAA coverage per service; a provider's hosted tool becomes covered
+(allow it by name); batches need to run without the gateway holding the file.

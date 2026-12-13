@@ -237,8 +237,47 @@ def check_price_options(body: dict, candidates: list[Candidate]) -> list[Candida
 
 
 def policy_headers(headers: dict[str, str]) -> dict[str, str]:
-    """The caller's data policy (datapolicy.py), to carry onto the gateway's own calls about this request."""
-    return {k: headers[k] for k in (datapolicy.PROVIDERS_HEADER, datapolicy.ZERO_RETENTION_HEADER) if k in headers}
+    """The request's data policy (datapolicy.py: the team's and the caller's, once effective_headers wrote it in), to
+    carry onto the gateway's own calls about this request."""
+    return datapolicy.carried(headers)
+
+
+# Tools a client runs itself: their calls come back to it, and only the model sees what's sent.
+_CLIENT_TOOLS = {"function", "custom", "namespace", "local_shell", "tool_search"}
+_PROVIDER_TOOLS = ("web_search", "web_fetch", "code_execution")  # Anthropic's server tools (its client ones: bash, text_editor...)
+
+
+def provider_side_tool(body: Any, fmt: str, wire: str) -> str | None:
+    """A tool in this request that the provider runs on its side (web search, code execution, remote MCP...), by name, or
+    None. HIPAA (datapolicy.no_content_kept) refuses these: a provider's BAA covers named services, often not these."""
+    if not isinstance(body, dict):
+        return None
+    for key in ("mcp_servers", "web_search_options", "container"):
+        if body.get(key) is not None:
+            return f"'{key}'"
+    for tool in body.get("tools") or []:
+        t = str(tool.get("type") or "") if isinstance(tool, dict) else ""
+        if fmt == "anthropic":
+            if t.startswith(_PROVIDER_TOOLS):
+                return f"the {t} tool"
+        elif t and t not in _CLIENT_TOOLS:
+            return f"the {t} tool"
+    return None
+
+
+def stores_content(body: dict) -> str | None:
+    """What in a /v1/responses request would have the gateway keep (or build on kept) content, in words, or None."""
+    if body.get("store") is True:
+        return "store: true keeps the response"
+    if body.get("background"):
+        return "background mode keeps the response until it's read"
+    if body.get("previous_response_id"):
+        return "previous_response_id chains from a stored response"
+    if body.get("conversation"):
+        return "a conversation keeps every turn"
+    if isinstance(body.get("input"), list) and any(isinstance(i, dict) and i.get("type") == "item_reference" for i in body["input"]):
+        return "item_reference reads stored items"
+    return None
 
 
 # On a 429 that a spending limit caused (a budget used up), unlike a rate limit: waiting won't clear it.
@@ -408,6 +447,7 @@ class Ctx:
     output_limit: tuple[int, str] | None = None  # most output tokens allowed, and why (Gateway.output_allowance)
     estimate: Estimate | None = None  # the request's token estimate, before compression (for calibration)
     sample: Sample | None = None  # sampled for a judged label (judged.py): its prompt and answer, in memory only
+    no_content: bool = False  # HIPAA (datapolicy.no_content_kept): nothing derived from the content is kept
     stored: Any = None  # stored.service.StoredTurn: a /v1/responses turn in its team's stored mode, saved when it's done
     echo: dict | None = None  # /v1/responses: what the response object repeats from the request (request_echo)
     # The provider was sent only what it didn't hold of the conversation (its own previous_response_id): its prompt count
@@ -505,13 +545,14 @@ class Gateway:
         """The client for model-based compression's service, when the configuration names one."""
         return ModelCompressor(cfg.compressor, self.state, self.metrics) if cfg.compressor.url else None
 
-    async def compress(self, body: dict, fmt: str, team: TeamConfig) -> tuple[dict, CompressionResult]:
+    async def compress(self, body: dict, fmt: str, team: TeamConfig, model: bool = True) -> tuple[dict, CompressionResult]:
         """Tool-result compression for one request: the team's rules, then model-based compression of what's left
-        (compressor.py), which looks up or makes each result's stored decision first."""
+        (compressor.py), which looks up or makes each result's stored decision first. ``model``: False keeps the text
+        away from the compressor service (HIPAA): the rules alone, which run here."""
         cfg = team.compression
         compressed, outcomes = None, None
         items, rules = model_candidates(body, fmt, cfg)
-        if items and self.compressor is not None:
+        if items and model and self.compressor is not None:
             compressed, outcomes = await self.compressor.compress(team.name, cfg.model, items)
         send_body, result = compress_tool_results(body, fmt, cfg, compressed, rules)
         for outcome, n in (outcomes or {}).items():
@@ -831,7 +872,9 @@ class Gateway:
         that may be about one caller's requests don't stop everyone's (backends/base.py)."""
         now = time.time()
         self.metrics.inc("meritorder_failovers_total", {"backend": backend.name, "status": str(e.status)})
-        out = backend.record_failure(now, model, e.status, e.retry_after, e.message, e.body, who, said=e.said,
+        # A HIPAA-eligible backend's own words may quote the request: kept, logged and alerted without them.
+        message = datapolicy.keepable(e.message, False, backend.cfg) or ""
+        out = backend.record_failure(now, model, e.status, e.retry_after, message, e.body, who, said=e.said,
                                      in_a_row=self.cfg.routing.breaker_soft_failures)
         if out is None:
             return
@@ -840,8 +883,8 @@ class Gateway:
             r.backend for r in (served.routes if served else [])
             if r.backend != backend.name and r.backend in self.backends and self.backends[r.backend].available
             and self.backends[r.backend].skipped(now, r.model) is None))
-        log.warning("skipping %s for %.0fs: %s", f"{backend.name} ({model})" if scoped else backend.name, out.until - now, e.message)
-        self.spawn(alerts.outage(self.state, backend.name, model if scoped else None, f"{describe(e.status)} ({e.message})",
+        log.warning("skipping %s for %.0fs: %s", f"{backend.name} ({model})" if scoped else backend.name, out.until - now, message)
+        self.spawn(alerts.outage(self.state, backend.name, model if scoped else None, f"{describe(e.status)} ({message})",
                                  out.until - now, alternatives))
 
     # ------------------------------------------------------------------ budgets
@@ -964,13 +1007,27 @@ class Gateway:
         (responses_ws.py) and compaction (responses_compact.py) all come here, so each is routed, admitted, metered and
         stored the same way. ``tags``: ledger tags the gateway sets (RESERVED_TAGS)."""
         turn, echo = None, None
+        # The data policy the request is under, its team's included, written into its headers: routing, the response
+        # cache, stored mode and every call the gateway makes about it read it there (datapolicy.py).
+        headers = datapolicy.effective_headers(self.cfg.team(principal.team), headers)
         if (bad := not_objects(body)) is not None:
             return self.reject(client_fmt, 400, bad, "invalid_request_error")
+        if datapolicy.no_content_kept(datapolicy.from_headers(headers)) and (tool := provider_side_tool(body, client_fmt, wire)):
+            return self.reject(client_fmt, 403, f"data_policy: HIPAA is required for this request, and {tool} runs at the provider, a "
+                                                "service a BAA often leaves out (Anthropic's leaves out code execution and web fetch). "
+                                                "Leave it out, or send this request without HIPAA.", "permission_error")
         if wire == "responses":
             from .stored.service import StoredError
 
             if not isinstance(body, dict):
                 return self.reject(client_fmt, 400, "request body must be a JSON object", "invalid_request_error")
+            if datapolicy.no_content_kept(datapolicy.from_headers(headers)):
+                # HIPAA: the gateway keeps no copy of the content, so nothing is stored and nothing chains from what is.
+                if (kept := stores_content(body)) is not None:
+                    return self.reject(client_fmt, 403, f"data_policy: HIPAA is required for this request, and {kept}: the gateway keeps "
+                                                        "no copy of its content. Send the whole conversation with store: false.",
+                                       "permission_error")
+                body = {**body, "store": False}  # the Responses API's default is to store
             try:
                 # A turn that chains or belongs to a conversation becomes the stateless request it amounts to: the stored
                 # history and its own input (stored/service.py). Everything after this sees only that.
@@ -1030,6 +1087,7 @@ class Gateway:
         if not isinstance(body, dict):
             return self.reject("anthropic", 400, "request body must be a JSON object", "invalid_request_error")
         team = self.cfg.team(principal.team)
+        headers = datapolicy.effective_headers(team, headers)
         if team.agent_tools.mode == "enforce":
             body, _ = self.agent_tools(body, "anthropic", team)  # counted as it would be sent
         if team.screening.secrets != "off":
@@ -1048,7 +1106,7 @@ class Gateway:
         models = [model] if model else [m for m in self.cfg.models if team.allows_model(m.name)]
         est = estimate({k: body.get(k) for k in ("system", "messages", "tools")})
         now = time.time()
-        policy = datapolicy.from_headers(headers)
+        policy = datapolicy.policy_for(team, headers)
         for m in models:
             for route in m.routes:
                 backend = self.backends.get(route.backend)
@@ -1083,6 +1141,7 @@ class Gateway:
         if not isinstance(body, dict) or "input" not in body:
             return self.reject("openai", 400, "request body must include 'model' and 'input'", "invalid_request_error")
         team = self.cfg.team(principal.team)
+        headers = datapolicy.effective_headers(team, headers)
         model = self.cfg.model(str(body.get("model") or ""))
         try:
             if model is None or model.kind != "embedding":
@@ -1110,7 +1169,7 @@ class Gateway:
         usable = [r for r in model.routes
                   if r.backend in self.backends and self.backends[r.backend].format == "openai" and hasattr(self.backends[r.backend], "embed")
                   and self.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
-        if headers and (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
+        if (policy := datapolicy.policy_for(team, headers)) is not None:  # the team's and the caller's data policy (decision 72)
             why = {r.backend: no for r in usable if (no := policy.refuses(self.backends[r.backend].cfg))}
             usable = [r for r in usable if r.backend not in why]
             if why and not usable:
@@ -1465,10 +1524,14 @@ class Gateway:
 
         # Judged labels (opt-in per team): sampled now, while the prompt is in memory; replayed after the answer, in the
         # background. The body isn't changed by what follows (translations and cache markers make copies).
-        sample = await self.judged.pick(principal, team, decision, est, headers, tags, client_fmt, body) if decision.learned else None
+        # HIPAA: no judged-label sample (a replay and a judge are two more recipients) and no model compression (its
+        # service isn't a backend the policy can check).
+        no_content = datapolicy.no_content_kept(datapolicy.from_headers(headers))
+        sample = (await self.judged.pick(principal, team, decision, est, headers, tags, client_fmt, body)
+                  if decision.learned and not no_content else None)
 
         # The same history every turn (cache-safe): the rules are deterministic, and the model's decisions are stored.
-        send_body, compression = await self.compress(body, client_fmt, team)
+        send_body, compression = await self.compress(body, client_fmt, team, model=not no_content)
 
         last_error: BackendError | None = None
         failed: set[str] = set()
@@ -1508,7 +1571,7 @@ class Gateway:
                       upstream_effort=((upstream_body.get("output_config") or {}).get("effort") or upstream_body.get("reasoning_effort")
                              or (upstream_body.get("reasoning") or {}).get("effort")),
                       cache_ttls=marker_ttls(upstream_body), work=work_pending, moderation=mod_future,
-                      trace_carrier={k: headers[k] for k in ("traceparent", "tracestate") if k in headers})
+                      trace_carrier={k: headers[k] for k in ("traceparent", "tracestate") if k in headers}, no_content=no_content)
             ttl = cand.backend.cfg.timeout_seconds + 60
             release = self.inflight.acquire(cand.backend.name, ttl)
             if cand.replica is not None:
@@ -1532,7 +1595,8 @@ class Gateway:
             except BackendError as e:
                 release()
                 last_error = e
-                log.warning("backend %s (%s) failed (%s): %s", cand.backend.name, cand.route.model, e.status, e.message)
+                log.warning("backend %s (%s) failed (%s): %s", cand.backend.name, cand.route.model, e.status,
+                            datapolicy.keepable(e.message, no_content, cand.backend.cfg))
                 if cut is not None:
                     self.failed_attempt(*cut)
                 cut = (ctx, *self.broken_off_usage(ctx, e.partial, e.status), e) if e.partial is not None else None
@@ -1811,15 +1875,17 @@ class Gateway:
         uid = ctx.principal.user_id
         return {"request_id": ctx.request_id, "ts": datetime.now(UTC), "team": ctx.principal.team, "user_id": uid,
                 "session_id": ctx.session.id, "thread": hashlib.sha256(session_key(uid, ctx.session.state_id).encode()).hexdigest()[:16],
-                "fv": call.fv, "task": task, "rules_level": call.features.rules, "text_features": call.features.text,
+                "fv": call.fv, "task": task, "rules_level": call.features.rules,
+                # HIPAA: no hashed buckets of the prompt's words, or of the working directory it names.
+                "text_features": [] if ctx.no_content else call.features.text,
                 "tags": call.features.tags, "auto": ctx.decision.auto, "served_model": ctx.cand.model.name,
                 "served_score": ctx.cand.model.q(task) or None, "refused_scores": refused, "status": status,
                 "learned": call.record() if call.outcome != "named" else None,
                 "level": ctx.decision.floor.level if ctx.decision.auto and ctx.decision.floor else None,
                 "arm": x.get("arm") if (x := ctx.decision.explore) else None, "arm_from": x.get("from") if x else None,
                 "propensity": x.get("p") if x else None, "predicted": ctx.decision.predicted,
-                "context": ctx.decision.context.record() if ctx.decision.context else None,
-                "triage_features": ctx.decision.context.triage if ctx.decision.context else []}
+                "context": ctx.decision.context.record() if ctx.decision.context and not ctx.no_content else None,
+                "triage_features": ctx.decision.context.triage if ctx.decision.context and not ctx.no_content else []}
 
     async def detect_refusal(self, resp: UpstreamResponse, fmt: str, stream: bool) -> tuple[bool, UpstreamResponse, Usage]:
         """Did the model decline (Claude `stop_reason: refusal`, OpenAI `content_filter`) before producing content?
@@ -2686,7 +2752,7 @@ class Gateway:
             "backend": cand.backend.name,
             "backend_kind": cand.backend.kind,
             "status": status,
-            "error": (error or "")[:500] or None,
+            "error": (datapolicy.keepable(error, ctx.no_content, cand.backend.cfg) or "")[:500] or None,
             # The routes tried first that failed ("backend/model status"), as the x-meritorder-failed-over header says.
             "failed_over": ", ".join(ctx.failed_over)[:1000] or None,
             "stream": ctx.stream,

@@ -17,13 +17,14 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from . import datapolicy
 from .formats.sse import SSEEvent, event
 
 _IGNORED = {"stream", "stream_options", "metadata", "user"}
 # Request headers that change where a request goes (the model `auto` picks, the backends it may use): part of the key, so a
 # reply made for one isn't served for another.
 ROUTING_HEADERS = ("x-route-floor", "x-route-hint", "x-meritorder-priority", "x-meritorder-backend",
-                   "x-meritorder-zero-retention", "x-meritorder-allowed-providers")
+                   "x-meritorder-zero-retention", "x-meritorder-allowed-providers", "x-meritorder-hipaa")
 # How a reply ends when the model finished it itself (either format's word for it). Only these are kept: one cut off by
 # max_tokens or stopped by a content filter would be served again as if it were the answer.
 NATURAL_FINISH = {"stop", "tool_calls", "function_call", "end_turn", "stop_sequence", "tool_use"}
@@ -36,6 +37,8 @@ class ResponseCacheConfig(BaseModel):
 
 
 def wanted(cfg: ResponseCacheConfig, headers: dict[str, str]) -> bool:
+    if datapolicy.no_content_kept(datapolicy.from_headers(headers)):
+        return False  # HIPAA (docs/06-auth-and-spend.md#hipaa): no copy of a reply is kept, whatever the team or the caller asks
     h = (headers.get("x-meritorder-cache") or "").lower()
     if h == "off":
         return False

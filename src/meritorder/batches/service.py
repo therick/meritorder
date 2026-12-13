@@ -454,7 +454,7 @@ class Batches:
             line.error = (403, "permission_error", f"model '{m.name}' is not allowed for team '{team.name}'")
             return
         tokens = count(line.body.get("input"))
-        policy = datapolicy.from_headers(headers or {})  # the caller's data policy, as a live embedding has it (decision 72)
+        policy = datapolicy.policy_for(team, headers)  # the team's and the caller's data policy, as a live embedding has it
         refused: dict[str, str] = {}
         cands = []
         for r in m.routes:
@@ -462,7 +462,7 @@ class Batches:
             if (b is None or not getattr(APIS.get(b.batch_api or ""), "embeddings", False) or not team.allows_backend(r.backend)
                     or not b.healthy(0)):
                 continue
-            if policy is not None and (no := policy.refuses(b.cfg)):
+            if policy is not None and (no := policy.refuses(b.cfg, batch=True)):
                 refused[r.backend] = no
                 continue
             cands.append(Candidate(model=m, route=r, backend=b, cost=tokens * r.batch_price(b.cfg).input / 1e6, warm=False, quality=0,
@@ -608,6 +608,7 @@ class Batches:
         if not self.settings.enabled:
             raise BatchError(403, "batches are turned off (batches.enabled)", "permission_error")
         team = gw.cfg.team(p.team)
+        headers = datapolicy.effective_headers(team, headers)  # every line routes under the team's data policy too
         if len(lines) > self.max_requests(client_fmt):
             raise too_many(self.max_requests(client_fmt))
         bid = new_id("msgbatch_" if client_fmt == "anthropic" else "batch_")

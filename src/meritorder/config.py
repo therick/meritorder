@@ -495,6 +495,9 @@ class BatchBackend(BaseModel):
     # bedrock: s3://bucket/prefix; vertex: gs://bucket/prefix. Input and results are written under it, one folder a job, and
     # deleted with the batch after batches.retention_days.
     bucket: str | None = None
+    # HIPAA: true only when your BAA covers this provider's batch API too (and, for Bedrock and Vertex AI, the bucket is in
+    # the covered account). Anthropic's BAA leaves its Batch API out. Batches that require HIPAA go only where it's true.
+    hipaa: bool | None = None
     role_arn: str | None = None  # bedrock: the service role Bedrock assumes to read and write the bucket
     region: str | None = None  # bedrock: the control plane's region (default: the backend's); vertex: a region with batch
     # prediction (default: the backend's, or us-central1 for a global backend)
@@ -537,6 +540,10 @@ class BackendConfig(BaseModel):
     provider: str | None = None
     zero_retention: bool | None = None  # the provider keeps no prompts or outputs (your agreement or its ZDR terms say so)
     trains_on_data: bool | None = None  # the provider may train on what's sent
+    # HIPAA (docs/06-auth-and-spend.md#hipaa): true only when a BAA you signed covers this backend's account and the
+    # service is on the provider's HIPAA-eligible list. Never inferred from the provider; self-hosted is no exception
+    # (the machines under it may not be covered). None (unknown) or false: requests that require HIPAA aren't sent here.
+    hipaa: bool | None = None
     # Where this backend's live prices come from: "openrouter" (OpenRouter's catalog), "litellm" (the price list
     # LiteLLM maintains, for direct provider APIs), or "none" (self-hosted, priced by the GPU hour). "auto" picks
     # from the URL. price_prefix is the provider's prefix in LiteLLM's list (e.g. "vertex_ai/"); None picks it.
@@ -1199,8 +1206,23 @@ class AuditConfig(BaseModel):
         return self
 
 
+class TeamDataPolicy(BaseModel):
+    """A team's data policy (decision 72; HIPAA: docs/06-auth-and-spend.md#hipaa): applied to every request of the team,
+    whatever its headers say. A request's X-MeritOrder-* policy headers can tighten it (narrow the providers, add a
+    requirement), never loosen it. Unset: no rule beyond the team's allowed_backends."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_providers: list[str] | None = None  # e.g. [bedrock, azure_openai]; None: any provider
+    zero_retention: Literal["required", "optional"] = "optional"
+    # required: only backends with hipaa: true, and the gateway keeps no copy of the content (response cache off,
+    # stored responses and background mode refused, no judged-label samples).
+    hipaa: Literal["required", "optional"] = "optional"
+
+
 class TeamConfig(BaseModel):
     name: str = ""
+    data_policy: TeamDataPolicy = TeamDataPolicy()
     mcp: TeamMcp = TeamMcp()
     classification: TeamClassification = TeamClassification()
     moderation: ModerationConfig = ModerationConfig()
@@ -1232,6 +1254,17 @@ class TeamConfig(BaseModel):
     judged_labels: JudgedLabelsConfig = JudgedLabelsConfig()
     # Exploration: a few task starts one level down or up, so the outcome report can say if a level is too high or low.
     exploration: ExplorationConfig = ExplorationConfig()
+
+    @model_validator(mode="after")
+    def _hipaa_keeps_nothing(self) -> "TeamConfig":
+        # Said at load time rather than quietly turned off: a HIPAA team's settings must read as what happens.
+        if self.data_policy.hipaa == "required":
+            kept = [name for name, on in (("response_cache.enabled", self.response_cache.enabled),
+                                          ("stored_responses.enabled", self.stored_responses.enabled),
+                                          ("judged_labels.enabled", self.judged_labels.enabled)) if on]
+            if kept:
+                raise ValueError(f"data_policy.hipaa: required keeps no copy of request content, so {', '.join(kept)} must be off")
+        return self
 
     def allows_model(self, model: str) -> bool:
         return _allowed(model, self.allowed_models)
