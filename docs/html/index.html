@@ -2409,7 +2409,7 @@ backend changes.</p>
     G-&gt;&gt;G: Key, budgets (401, 429 refused here)
     G--&gt;&gt;C: session.created
     C-&gt;&gt;G: session.update (model or tier, language, domain, turn_detection)
-    G-&gt;&gt;G: Routes: team, declared features, data policy, prices; a GPU with room first
+    G-&gt;&gt;G: Routes: team, declared features, data policy, prices, a GPU with room first
     G-&gt;&gt;A: Connect, configure
     G--&gt;&gt;C: session.updated, meritorder.transcription.backend (gpu, max_audio_seconds)
     loop the visit
@@ -2422,8 +2422,8 @@ backend changes.</p>
     end
     A--xG: The spot GPU is taken back
     G-)G: Ledger row for A (its error), A&#x27;s breaker counts it
-    G-&gt;&gt;B: Connect; replay every untranscribed turn&#x27;s audio
-    G--&gt;&gt;C: meritorder.transcription.backend (failover); a gap event only for audio no longer held
+    G-&gt;&gt;B: Connect, replay every untranscribed turn&#x27;s audio
+    G--&gt;&gt;C: meritorder.transcription.backend (failover), a gap event only for audio no longer held
     B--&gt;&gt;G: The replayed turn&#x27;s transcript
     G--&gt;&gt;C: ...completed (same item id)
     C-&gt;&gt;G: Close
