@@ -3415,6 +3415,22 @@ WebSocket (SigV4-presigned, botocore, no AWS SDK), and Deepgram's `/v1/listen`.
   with the same `X-MeritOrder-Session`.
 - `stream=true` on `/v1/audio/transcriptions` is OpenAI's `transcript.text.delta` and `.done` events, a declared
   feature (`stream`): Mistral's API doesn't stream, so a Voxtral request asking for it is refused by name.
+- **HIPAA** (decision 111): the session's headers get the team's and the caller's policy right after the key is
+  checked (`effective_headers`), and the route choice applies `policy_for` at the start and on every failover, so a
+  HIPAA team's session reaches only `hipaa: true` backends and a header can't loosen that. Provider error text goes
+  through `keepable`. Amazon Transcribe Medical ships off, without `hipaa:`: the operator turns it on and says it's
+  covered.
+- **Where a failover may go** is `realtime.failover` (`tier`, the default, or `same_model`), which a team can set for
+  itself: a clinic that validated one model can keep its sessions on it.
+- **Long turns** are cut after `realtime.max_turn_seconds` (30) of continuous speech, at the quietest 20 ms of the last
+  second, which the writer holds back for that; a provider that transcribes by turn would otherwise send nothing until
+  the speaker pauses.
+- **Back to the GPU**: a session on an API returns to a self-hosted route with room that's cheaper, at a turn boundary
+  with nothing committed waiting, not within `realtime.return_after_seconds` (120) of its last move, so it doesn't
+  bounce between the two.
+- The checks with each ledger row are budgets only: a session counts once against the requests-per-minute limits, at
+  its start. A backend counts as working when it has transcribed a turn, and a session waits, doubling, after one that
+  failed before that, so a backend that accepts sessions and fails every turn can't make one spin.
 
 **Not chosen:** passing the client's socket through to the provider (each provider's protocol would be the contract,
 the client would lose the session with the backend, and the gateway couldn't meter it); letting the provider detect

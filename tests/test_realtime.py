@@ -16,7 +16,7 @@ import pytest
 import yaml
 from conftest import TEST_CONFIG, TEST_KEY, ledger
 
-from meritorder import realtime, realtime_upstreams
+from meritorder import datapolicy, realtime, realtime_upstreams
 from meritorder.app import create_app
 from meritorder.config import load_config
 from meritorder.realtime_upstreams import BYTES_PER_SECOND, UpstreamError
@@ -28,12 +28,19 @@ def cfg(tmp_path):
     raw["backends"]["mock-b"] = {"kind": "mock", "format": "openai", "mock_latency_ms": 0}
     raw["backends"]["mock-mistral"] = {"kind": "mock", "format": "openai", "mock_latency_ms": 0, "base_url": "https://api.mistral.ai/v1",
                                        "realtime": "none"}
-    raw["models"]["live"] = {"kind": "transcription", "features": ["realtime", "language", "prompt", "keywords", "timestamps"],
+    raw["models"]["live"] = {"kind": "transcription", "features": ["realtime", "language", "prompt", "keywords", "timestamps", "stream"],
                              "routes": [{"backend": "mock-openai", "model": "live-1", "price": {"per_second": 0.0001}},
                                         {"backend": "mock-b", "model": "live-b", "price": {"per_second": 0.0002}}]}
     raw["models"]["medical"] = {"kind": "transcription", "languages": ["en-US"],
                                 "features": ["realtime", "language", "diarization", "medical"],
                                 "routes": [{"backend": "mock-b", "model": "medical-1", "price": {"per_second": 0.00125}}]}
+    # HIPAA: mock-c is stated as covered by a BAA; the clinic team's data policy requires it.
+    raw["backends"]["mock-c"] = {"kind": "mock", "format": "openai", "mock_latency_ms": 0, "hipaa": True}
+    raw["models"]["covered"] = {"kind": "transcription", "features": ["realtime", "language"],
+                                "routes": [{"backend": "mock-b", "model": "covered-b", "price": {"per_second": 0.0002}},
+                                           {"backend": "mock-c", "model": "covered-c", "price": {"per_second": 0.0003}}]}
+    raw["teams"]["clinic"] = {"budget_usd_month": 100, "data_policy": {"hipaa": "required"}}
+    raw["auth"]["static_keys"].append({"key": CLINIC_KEY, "user": "dee", "team": "clinic", "role": "user"})
     raw["models"]["files-only"] = {"kind": "transcription",
                                    "routes": [{"backend": "mock-mistral", "model": "voxtral", "price": {"per_second": 0.00001}}]}
     path = tmp_path / "meritorder.yaml"
@@ -47,6 +54,9 @@ def quick(monkeypatch):
     from meritorder import responses_ws
 
     monkeypatch.setitem(responses_ws._stop, "stopping", False)
+
+
+CLINIC_KEY = "mo-clinic-key"
 
 
 def tone(seconds: float, amplitude: int = 8000) -> bytes:
@@ -71,7 +81,7 @@ class Socket:
         self.denied: dict | None = None
         self.closed: dict | None = None
 
-    async def open(self) -> "Socket":
+    async def open(self) -> Socket:
         self.task = asyncio.create_task(self.app(self.scope, self.inbox.get, self.outbox.put))
         await self.inbox.put({"type": "websocket.connect"})
         first = await asyncio.wait_for(self.outbox.get(), 5)
@@ -680,3 +690,170 @@ async def test_a_session_opened_as_the_gateway_stops(gateway, monkeypatch):
             events.append(await ws.recv())
     assert ws.closed["code"] == 1012 and "meritorder.transcription.stopping" in kinds(events)
     await ws.close()
+
+
+# --------------------------------------------------------------- HIPAA: the team's data policy holds for the whole session
+
+async def test_a_hipaa_team_reaches_only_covered_backends(gateway):
+    """The clinic team's sessions go only to hipaa: true backends: at the start (mock-b is cheaper, and isn't covered), and
+    a model with no covered route is refused with the data policy named."""
+    ws = await connect(gateway, key=CLINIC_KEY).open()
+    await ws.recv()
+    await ws.configure(model="covered")
+    assert (await ws.until("meritorder.transcription.backend"))[-1]["backend"] == "mock-c"
+    await ws.audio(tone(0.3))
+    await ws.send({"type": "input_audio_buffer.commit"})
+    assert (await ws.until("conversation.item.input_audio_transcription.completed"))[-1]["transcript"].startswith("[covered-c]")
+    await ws.send({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {"transcription": {"model": "live"}}}}})
+    e = (await ws.until("error"))[-1]["error"]
+    assert "data_policy" in e["message"] and "hipaa" in e["message"].lower()
+    await ws.close()
+
+
+async def test_a_hipaa_session_fails_over_only_to_covered_backends(gateway, monkeypatch):
+    """mock-c drops; mock-b serves the same model but isn't covered, so the session waits for a covered backend instead,
+    and the provider's words are withheld from the ledger."""
+    monkeypatch.setattr(realtime_upstreams.MockRealtime, "commit", failing_after(gateway, "mock-c", 0))
+    opened = []
+    original = realtime_upstreams.MockRealtime.open
+
+    async def open_(self):
+        opened.append(self.backend.name)
+        await original(self)
+
+    monkeypatch.setattr(realtime_upstreams.MockRealtime, "open", open_)
+    ws = await connect(gateway, key=CLINIC_KEY).open()
+    await ws.recv()
+    await ws.configure(model="covered")
+    await ws.until("meritorder.transcription.backend")
+    await ws.audio(tone(0.3))
+    await ws.send({"type": "input_audio_buffer.commit"})
+    await asyncio.sleep(1.2)  # it fails each time, and the session waits longer each time before trying again
+    await ws.close()
+    assert opened[0] == "mock-c" and len(opened) >= 2 and set(opened) == {"mock-c"}  # never mock-b, though it's up and cheaper
+    assert len(opened) <= 4  # no spinning: half a second, then a second, ...
+    rows = await ledger(gateway)
+    assert {r["backend"] for r in rows} == {"mock-c"} and all(r["error"] == datapolicy.WITHHELD for r in rows)
+
+
+async def test_a_header_cant_loosen_the_teams_policy_and_can_tighten_another(gateway):
+    ws = await connect(gateway, key=CLINIC_KEY, **{"x-meritorder-hipaa": "optional", "x-meritorder-allowed-providers": "mock"}).open()
+    await ws.recv()
+    await ws.configure(model="covered")
+    assert (await ws.until("meritorder.transcription.backend"))[-1]["backend"] == "mock-c"
+    await ws.close()
+    ws = await connect(gateway, **{"x-meritorder-hipaa": "required"}).open()  # another team, asking for HIPAA itself
+    await ws.recv()
+    await ws.configure(model="covered")
+    assert (await ws.until("meritorder.transcription.backend"))[-1]["backend"] == "mock-c"
+    await ws.close()
+
+
+async def test_a_hipaa_streamed_upload_is_held_to_the_policy(gateway, client):
+    r = await client.post("/v1/audio/transcriptions", headers={"authorization": f"Bearer {CLINIC_KEY}"},
+                          files={"file": ("a.wav", wav(1.0), "audio/wav")}, data={"model": "live", "stream": "true"})
+    assert r.status_code == 403 and "data_policy" in r.text
+
+
+def wav(seconds: float) -> bytes:
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * int(8000 * seconds))
+    return buf.getvalue()
+
+
+# --------------------------------------------------------------- where a session fails over to
+
+async def fail_both(monkeypatch):
+    """mock-openai drops after its first commit, and mock-b can't be reached: live's routes are gone."""
+    monkeypatch.setattr(realtime_upstreams.MockRealtime, "commit", failing_after(None, "mock-openai", 0))
+    original = realtime_upstreams.MockRealtime.open
+
+    async def open_(self):
+        if self.backend.name == "mock-b":
+            raise UpstreamError(503, "mock-b: unavailable")
+        await original(self)
+
+    monkeypatch.setattr(realtime_upstreams.MockRealtime, "open", open_)
+
+
+async def test_failover_across_the_tier(gateway, monkeypatch):
+    await fail_both(monkeypatch)
+    ws = await connect(gateway).open()
+    await ws.recv()
+    await ws.configure()  # the tier
+    assert (await ws.until("meritorder.transcription.backend"))[-1]["model"] == "live"
+    await ws.audio(tone(0.3))
+    await ws.send({"type": "input_audio_buffer.commit"})
+    moved = (await ws.until("meritorder.transcription.backend"))[-1]
+    assert moved["model"] != "live" and moved["reason"] == "failover"
+    await ws.close()
+
+
+@pytest.mark.parametrize("where", ["gateway", "team"])
+async def test_failover_within_the_model(gateway, monkeypatch, where):
+    if where == "gateway":
+        gateway.cfg.realtime.failover = "same_model"
+    else:
+        gateway.cfg.team("default").realtime_failover = "same_model"
+    await fail_both(monkeypatch)
+    ws = await connect(gateway).open()
+    await ws.recv()
+    await ws.configure()
+    assert (await ws.until("meritorder.transcription.backend"))[-1]["model"] == "live"
+    await ws.audio(tone(0.3))
+    await ws.send({"type": "input_audio_buffer.commit"})
+    e = (await ws.until("error"))[-1]["error"]
+    assert e["code"] == "backend_unavailable"  # live's own routes are down: no other model is tried
+    await ws.close()
+
+
+# --------------------------------------------------------------- long turns, and the rate limits
+
+async def test_a_long_turn_is_split_at_its_quietest_point(gateway):
+    gateway.cfg.realtime.max_turn_seconds = 2.0
+    ws = await connect(gateway).open()
+    await ws.recv()
+    await ws.send({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+        "transcription": {"model": "live"}, "turn_detection": {"type": "server_vad"}}}}})
+    await ws.until("session.updated")
+    # 1.5 s of speech, 100 ms quieter (still speech), then speech on: the turn reaches 2 s with no pause.
+    await ws.audio(tone(1.5) + tone(0.1, amplitude=3000) + tone(1.0) + silence(0.6))
+    events = await ws.until("conversation.item.input_audio_transcription.completed")
+    events += await ws.until("conversation.item.input_audio_transcription.completed")
+    stopped = [e for e in events if e["type"] == "input_audio_buffer.speech_stopped"]
+    started = [e for e in events if e["type"] == "input_audio_buffer.speech_started"]
+    assert 1500 <= stopped[0]["audio_end_ms"] <= 1600 and started[1]["audio_start_ms"] == stopped[0]["audio_end_ms"]
+    done = [e for e in events if e["type"].endswith(".completed")]
+    assert done[0]["transcript"] == f"[live-1] heard {stopped[0]['audio_end_ms'] / 1000:.1f} seconds"
+    await ws.close()
+    assert sum(r["units"] for r in await ledger(gateway)) == pytest.approx(3.1, abs=0.05)  # every byte once (the last 0.1 s of quiet ends no turn)
+
+
+async def test_periodic_checks_dont_count_against_rate_limits(gateway):
+    gateway.cfg.team("default").rate_limits.user_rpm = 1
+    gateway.cfg.realtime.ledger_seconds = 0.02
+    ws = await connect(gateway).open()
+    await ws.recv()
+    await asyncio.sleep(0.3)  # a dozen checks: none counts
+    await ws.configure(model="live")
+    await ws.audio(tone(0.2))
+    await ws.send({"type": "input_audio_buffer.commit"})
+    events = await ws.until("conversation.item.input_audio_transcription.completed")
+    assert not [e for e in events if e["type"] == "error"]
+    await ws.close()
+    late = await connect(gateway).open()  # a second session start in the same minute does count
+    assert late.denied["status"] == 429
+
+
+def test_transcribe_medical_is_off_unless_turned_on():
+    from meritorder.config import default_config_path
+
+    shipped = {b.name: b for b in load_config(default_config_path()).backends}
+    assert shipped["aws-transcribe-medical"].enabled is False and shipped["aws-transcribe-medical"].hipaa is None

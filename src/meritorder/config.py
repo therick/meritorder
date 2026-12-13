@@ -1349,6 +1349,8 @@ class TeamConfig(BaseModel):
     budget_usd_month: float | None = Field(default=None, ge=0)
     user_budget_usd_month: float | None = Field(default=None, ge=0)  # default monthly limit for each person; a person's own replaces it
     max_session_usd: float | None = Field(default=None, ge=0)  # stop a single session (e.g. an agent in a loop) at this spend
+    # Live transcription sessions: where one may fail over to (realtime.failover); None: the gateway's setting.
+    realtime_failover: Literal["tier", "same_model"] | None = None
     refusal_fallback: bool = True  # `auto` requests a model refuses are retried on the next eligible model
     # A request naming a model that has nowhere to run (e.g. its GPUs are stopped) goes to a model at least as
     # good for the task instead of failing. Off by default: a different model can behave differently with tools.
@@ -1857,6 +1859,15 @@ class RealtimeConfig(BaseModel):
     ledger_seconds: float = Field(default=60.0, gt=0)
     # A backend that answered a commit with nothing for this long is taken as failed (and the session moves on).
     stall_seconds: float = Field(default=30.0, gt=0)
+    # Where a session may go when its backend drops: tier, any model that takes live sessions (when it asked for the
+    # tier); same_model, only the other routes of the model it started on. A team can set its own (realtime_failover).
+    failover: Literal["tier", "same_model"] = "tier"
+    # A turn of continuous speech is committed after this many seconds (server VAD), at the quietest 20 ms of its last
+    # second, so a provider that transcribes by turn doesn't wait for a pause that doesn't come. None: only at a pause.
+    max_turn_seconds: float | None = Field(default=30.0, gt=1)
+    # A session moved to an API (no GPU had room) goes back to a self-hosted route with room that's cheaper, at a turn
+    # boundary, but not within this many seconds of its last move.
+    return_after_seconds: float = Field(default=120.0, ge=0)
 
 
 class Safeguards(BaseModel):

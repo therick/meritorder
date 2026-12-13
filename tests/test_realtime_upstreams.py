@@ -14,23 +14,32 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 from conftest import TEST_CONFIG, ledger
+from test_realtime import Socket, silence, tone
 from websockets.asyncio.server import serve
 
-from meritorder import realtime, realtime_upstreams as ru
+from meritorder import realtime
+from meritorder import realtime_upstreams as ru
 from meritorder.app import build_gateway
 from meritorder.backends import build_backends
 from meritorder.config import load_config
-from meritorder.realtime_upstreams import Delta, Done, Segment, Settings, UpstreamError, eventstream_message, eventstream_parse
+from meritorder.realtime_upstreams import (
+    Delta,
+    Done,
+    Segment,
+    Settings,
+    UpstreamError,
+    eventstream_message,
+    eventstream_parse,
+)
 from meritorder.state import MemoryState
 from meritorder.store import MemoryStore
-from test_realtime import Socket, silence, tone
 
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(realtime, "TICK", 0.02)
     for cls in (ru.Timed, ru.TranscribeMedical, ru.Deepgram):
-        monkeypatch.setattr(cls, "SETTLE", 0.1)
+        monkeypatch.setattr(cls, "SETTLE", 0.5)  # short, but long enough for a loaded CI runner
     monkeypatch.setattr(ru.Timed, "TICK", 0.02)
     monkeypatch.setenv("FAKE_KEY", "test-key")
     from meritorder import responses_ws
@@ -487,6 +496,50 @@ async def test_a_full_gpu_overflows_to_the_api(tmp_path):
         await gw.drain()
 
 
+async def test_a_session_returns_to_the_gpu_when_it_has_room(tmp_path):
+    vsrv, vport = await server(fake_vllm({}))
+    osrv, oport = await server(fake_openai({}))
+    async with vsrv, osrv:
+        cfg = config(tmp_path, {
+            "gpu": {"kind": "self_hosted", "format": "openai", "base_url": f"http://127.0.0.1:{vport}/v1", "max_concurrency": 1},
+            "oai": {"format": "openai", "base_url": f"http://127.0.0.1:{oport}/v1", "realtime": "openai",
+                    "auth": {"type": "api_key", "value_env": "FAKE_KEY"}},
+        }, {
+            "live": {"kind": "transcription", "features": ["realtime"],
+                     "routes": [{"backend": "gpu", "model": "voxtral"},
+                                {"backend": "oai", "model": "gpt-transcribe", "price": {"per_second": 0.000075}}]},
+        })
+        cfg.realtime.return_after_seconds = 0.0
+        gw = build_gateway(cfg, store=MemoryStore(), state=MemoryState())
+        from meritorder.app import create_app
+
+        app = create_app(gateway=gw)
+        one = await Socket(app, {"authorization": "Bearer mo-test-key"}).open()
+        await one.recv()
+        await one.configure(model="live")
+        await one.until("meritorder.transcription.backend")
+        two = await Socket(app, {"authorization": "Bearer mo-test-key"}).open()
+        await two.recv()
+        await two.configure(model="live")
+        assert (await two.until("meritorder.transcription.backend"))[-1]["backend"] == "oai"
+        await two.audio(tone(0.3))
+        await two.send({"type": "input_audio_buffer.commit"})
+        events = await two.until("conversation.item.input_audio_transcription.completed")
+        assert not [e for e in events if e["type"] == "meritorder.transcription.backend"]  # the GPU is still full
+        await one.close()  # the GPU has room now
+        await two.audio(tone(0.3))
+        await two.send({"type": "input_audio_buffer.commit"})
+        events = await two.until("conversation.item.input_audio_transcription.completed")
+        events += await two.until("meritorder.transcription.backend")
+        back = events[-1]
+        assert back["backend"] == "gpu" and back["reason"] == "returned"
+        await two.audio(tone(0.3))
+        await two.send({"type": "input_audio_buffer.commit"})
+        assert (await two.until("conversation.item.input_audio_transcription.completed"))[-1]["transcript"].startswith("vllm heard")
+        await two.close()
+        await gw.drain()
+
+
 # --------------------------------------------------------------- failures and edges, per protocol
 
 async def test_connections_that_fail(tmp_path):
@@ -641,7 +694,7 @@ async def test_transcribe_keepalive_and_odd_messages(tmp_path):
 
     async def handler(ws):
         async for raw in ws:
-            headers, payload = eventstream_parse(raw)
+            _, payload = eventstream_parse(raw)
             seen["audio"] += len(payload)
             await ws.send(eventstream_message({":message-type": "event", ":event-type": "Other"}, b"{}"))
             await ws.send(eventstream_message({":message-type": "exception", ":exception-type": "BadRequestException"}, b"not json"))

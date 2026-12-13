@@ -292,6 +292,10 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
           data={[{ value: "cost", label: "Cost: faster only breaks ties" }, { value: "balanced", label: "Balanced: up to 20% more for speed" },
             { value: "speed", label: "Speed: up to double for speed" }]}
           onChange={(v) => set(["priority"], v ?? undefined)} />
+        <Select {...lbl("Live transcription fails over to", H.realtime_failover)} clearable placeholder="organization default"
+          value={team.realtime_failover ?? null}
+          data={[{ value: "tier", label: "Any model that takes live sessions" }, { value: "same_model", label: "Only the model the session started on" }]}
+          onChange={(v) => set(["realtime_failover"], v ?? undefined)} />
         <Select {...lbl("Choose models by", H.model_choice)} clearable placeholder="organization default" value={team.model_choice ?? null}
           data={MODEL_CHOICES} onChange={(v) => set(["model_choice"], v ?? undefined)} />
         <Num label="Never below this chance of success (0–1)" value={team.min_success_chance} onChange={(v) => set(["min_success_chance"], v)}

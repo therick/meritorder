@@ -218,7 +218,7 @@ class Upstream:
             status = e.response.status_code
             raise UpstreamError(status, f"{self.backend.name}: the provider refused the session (HTTP {status})",
                                 retryable=status in (408, 425, 429, 500, 502, 503, 504))
-        except (OSError, asyncio.TimeoutError, WebSocketException) as e:
+        except (TimeoutError, OSError, WebSocketException) as e:
             raise UpstreamError(502, f"{self.backend.name}: couldn't connect ({type(e).__name__})")
         return self.ws
 
@@ -237,7 +237,7 @@ class Upstream:
 
         try:
             return await asyncio.wait_for(self.ws.recv(), timeout) if timeout else await self.ws.recv()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return None
         except ConnectionClosedOK as e:
             if e.rcvd is not None and e.rcvd.code == 1000:

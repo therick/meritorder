@@ -1903,7 +1903,7 @@ contract is OpenAI's Realtime API in transcription mode (its realtime transcript
   `.failed`. With `diarization`, `.segment` events give each stretch's `speaker`, `start` and `end` (seconds into the
   turn). Every event has an `event_id`; errors are OpenAI's `error` event.
 - **The gateway's own events** (`meritorder.*`; a client that doesn't know them can ignore them):
-  `meritorder.transcription.backend` (`session_id`, `model`, `backend`, `reason`: `start`, `failover`, `renewed` (the last backend ended the session itself) or `settings`,
+  `meritorder.transcription.backend` (`session_id`, `model`, `backend`, `reason`: `start`, `failover`, `renewed` (the last backend ended the session itself), `settings` or `returned` (back to a GPU),
   `max_session_seconds`, `max_audio_seconds`: what the per-request cost limit leaves at this backend's price),
   `meritorder.transcription.gap` (`item_id`, `audio_start_ms`, `audio_end_ms`, `reason`: audio that may be missing from
   the transcript) and `meritorder.transcription.stopping` (`audio_end_ms`).
@@ -1922,13 +1922,30 @@ after the speech pauses). Transcribe ends a stream that hears nothing for 15 sec
 of a second of silence when it's been idle for five (and pays for it). A result that comes after its turn was completed
 goes to the next turn.
 
+**Long turns.** A turn of continuous speech is committed after `realtime.max_turn_seconds` (30; unset: only at a pause)
+with server VAD, so a provider that transcribes by turn doesn't wait for a pause that doesn't come. It's cut at the
+quietest 20 ms of its last second, and the rest starts the next turn (`speech_stopped`, `committed`, then
+`speech_started`). The gateway holds that last second back from the provider until the cut, so a turn that long is a
+second late; shorter turns aren't held. With `turn_detection: null` the client's commits decide.
+
 **Choosing a backend** happens at the session's first `session.update` (or first audio), as for any media request: the
-team's models and backends, the declared features, the caller's data policy, prices. Among the routes left, a
-self-hosted backend with room comes first (its open sessions, counted across gateways, below `max_concurrency` per
-replica: each session holds one), then the APIs, cheapest by the second first, then a full self-hosted one. So GPUs you
-run during the day take the sessions they have room for, and the rest overflow to the APIs; a GPU deployment that's
+team's models and backends, the declared features, the team's and the caller's data policy, prices. Among the routes
+left, a self-hosted backend with room comes first (its open sessions, counted across gateways, below `max_concurrency`
+per replica: each session holds one), then the APIs, cheapest by the second first, then a full self-hosted one. So GPUs
+you run during the day take the sessions they have room for, and the rest overflow to the APIs; a GPU deployment that's
 scaled to zero isn't a candidate. A changed `transcription` mid-session moves the session to a backend that takes the
-new settings, the same way as a failover.
+new settings, the same way as a failover. A session that overflowed to an API goes back to a self-hosted route when one
+has room again and is cheaper: once a turn is transcribed and none is waiting, and not within
+`realtime.return_after_seconds` (120) of its last move (`meritorder.transcription.backend`, `reason: returned`). The
+open turn's audio is sent again to the GPU.
+
+**HIPAA.** The policy a session is under is its team's `data_policy` with the caller's headers, written into the
+session's headers right after the key is checked ([06](06-auth-and-spend.md#hipaa)), and every choice of backend, the
+first and each failover, applies it. A HIPAA team's sessions reach only backends with `hipaa: true`; a header can add a
+rule, never remove the team's. Provider error messages are withheld from the ledger and alerts under HIPAA and for any
+`hipaa: true` backend. Amazon Transcribe Medical is HIPAA-eligible, but its shipped backend is off
+(`MERITORDER_TRANSCRIBE_MEDICAL=true` turns it on) and has no `hipaa:`: set `hipaa: true` on it only when your AWS BAA
+covers the account. The same goes for Deepgram (a BAA needs its Enterprise plan), OpenAI and your own GPUs.
 
 **When a backend drops** (a spot GPU taken back, a provider error, a closed connection, or no transcript
 `realtime.stall_seconds`, 30, after a turn ended) the client's socket stays open. The gateway connects the next route
@@ -1940,7 +1957,14 @@ replaces them). What's no longer held, or never got sent because nothing could b
 holds, is reported as `meritorder.transcription.gap` with the turn's id and the audio's times on the session's clock.
 A backend that ends the session itself (OpenAI's session time limit) is renewed the same way, without counting as a
 failure. With no route reachable the gateway says so once (`error`, `backend_unavailable`) and keeps trying, doubling
-the wait up to 15 seconds.
+the wait up to 15 seconds; it waits the same way after a backend that took the connection and failed before giving any
+transcript, so one that fails every turn can't make the session spin. A backend counts as working (for its breaker) once
+it has transcribed a turn, not when it connects.
+
+Where a session may fail over to is `realtime.failover`: `tier` (the default) lets a session that asked for the tier
+move to any model that takes live sessions (a GPU's Voxtral to GPT Transcribe, say); `same_model` keeps it on the
+other routes of the model it started on, and a team can set its own (`teams.<name>.realtime_failover`). A session that
+named its model stays on that model either way.
 
 **Billing**: each backend is charged for the seconds of audio sent to it, replays included, at its route's price
 (`per_second`; by token where the provider reports tokens and the price has a token price; a self-hosted route at its
@@ -1948,7 +1972,8 @@ own price, normally nothing, its GPU time being billed by the controller). A led
 `realtime.ledger_seconds` (60), when the backend changes (with the failure in `error`), and when the session ends,
 however it ends; a crash loses at most the last minute. Rows carry `session_id`, `client_format: transcription`,
 `stream: true` and the seconds as `units`; never the text. Budgets and the key are checked at the handshake and with
-each row: a revoked key or a spent budget ends the session (`error`, then close 1008). The per-request cost limit
+each row: a revoked key or a spent budget ends the session (`error`, then close 1008). Only the handshake counts against
+the requests-per-minute limits; the checks with each row don't. The per-request cost limit
 (`safeguards.max_request_usd`) holds for the whole session's cost and `realtime.max_session_seconds` (unset: none) for
 its length; the client is told both at the start (`max_audio_seconds`, `max_session_seconds`), gets an `error`
 (`session_cost_limit`, `session_time_limit`) when one is reached, and the session is closed (1008).

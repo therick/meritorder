@@ -24,8 +24,10 @@ backends:
 
   # Live speech to text only (/v1/realtime?intent=transcription; docs/03-routing.md#live-sessions). OpenAI, Azure OpenAI
   # and a self-hosted vLLM take live sessions on their usual backends; these two speak their own streaming protocols.
-  aws-transcribe-medical:        # Amazon Transcribe Medical streaming: HIPAA eligible under your AWS BAA; off without AWS credentials
-    enabled: ${MERITORDER_TRANSCRIBE_MEDICAL:-true}
+  aws-transcribe-medical:        # Amazon Transcribe Medical streaming; off unless MERITORDER_TRANSCRIBE_MEDICAL=true
+    # The service is HIPAA-eligible, but a HIPAA team's sessions come here only once you set `hipaa: true`, which says
+    # your AWS BAA covers this account. The gateway never assumes it.
+    enabled: ${MERITORDER_TRANSCRIBE_MEDICAL:-false}
     format: openai
     realtime: transcribe-medical
     provider: aws

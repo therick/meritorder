@@ -936,10 +936,11 @@ class Gateway:
 
     async def admit(self, p: Principal, team: TeamConfig, prompt_tokens: int, sid: str | None = None,
                     thread: str | None = None, kv_id: str | None = None, extra_keys: list[str] | None = None,
-                    stepping: bool = False) -> dict:
+                    stepping: bool = False, rates: bool = True) -> dict:
         """Budgets, rate limits, and the session cap from one Redis round trip. Returns what it fetched
         (session, session spend, GPU utilization, KV-event notes) for routing. ``extra_keys``: other spend counters to read
-        in the same trip (a conversation's own, for expected_cost's task costs)."""
+        in the same trip (a conversation's own, for expected_cost's task costs). ``rates``: False checks budgets only and
+        counts nothing against the rate limits (a live transcription session's periodic check: only its start counts)."""
         month = _month_key()
         keys = {"org": f"{month}:org:all", "user": f"{month}:user:{p.user_id}", "team": f"{month}:team:{p.team}"}
         rl = team.rate_limits
@@ -949,7 +950,7 @@ class Gateway:
             (rl.user_tpm, f"tpm:user:{p.user_id}", prompt_tokens, f"{p.user_id} is limited to {rl.user_tpm:,} tokens per minute" if rl.user_tpm else ""),
             (rl.team_tpm, f"tpm:team:{p.team}", prompt_tokens, f"team '{p.team}' is limited to {rl.team_tpm:,} tokens per minute" if rl.team_tpm else ""),
         ]
-        checks = [c for c in checks if c[0] is not None]
+        checks = [c for c in checks if c[0] is not None and rates]
         pre = await self.state.admit(list(keys.values()) + list(extra_keys or []), [(key, 60, amount) for _, key, amount, _ in checks],
                                      sid, thread, kv_id)
         for kind, key in keys.items():

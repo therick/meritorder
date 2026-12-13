@@ -57,11 +57,24 @@ from urllib.parse import parse_qs
 from fastapi import WebSocket
 from fastapi.responses import JSONResponse
 
-from . import responses_ws
+from . import datapolicy, responses_ws
 from .auth import AuthError
 from .capabilities import language_refusal
-from .realtime_upstreams import (BYTES_PER_SECOND, OPEN_TIMEOUT, RATE, Delta, Done, Failed, Segment, Settings, Upstream, UpstreamError,
-                                 dialect, level, make)
+from .realtime_upstreams import (
+    BYTES_PER_SECOND,
+    OPEN_TIMEOUT,
+    RATE,
+    Delta,
+    Done,
+    Failed,
+    Segment,
+    Settings,
+    Upstream,
+    UpstreamError,
+    dialect,
+    level,
+    make,
+)
 
 log = logging.getLogger("meritorder.realtime")
 
@@ -72,7 +85,7 @@ LEVEL_PER_THRESHOLD = 0.04  # server_vad: a frame is speech when its RMS level i
 DEFAULT_TURN = {"type": "server_vad", "threshold": 0.5, "prefix_padding_ms": 300, "silence_duration_ms": 500}
 TRANSCRIPTION_FIELDS = {"model", "language", "languages", "prompt", "keywords", "diarization", "domain", "provider_options"}
 RESERVED_OPTIONS = {"model", "language", "prompt", "keywords", "turn_detection", "input_audio_format", "format", "type", "audio"}
-SESSIONS: set["TranscriptionSession"] = set()  # this process's open sessions
+SESSIONS: set[TranscriptionSession] = set()  # this process's open sessions
 
 
 def open_sessions(gw) -> int:
@@ -124,6 +137,7 @@ class Leg:
     input_tokens: int = 0
     output_tokens: int = 0
     release: Any = None
+    worked: bool = False  # a transcript came back: the backend counts as working only then, not when it merely connected
 
 
 def parse_transcription(tr: Any, param: str, current: Settings) -> Settings:
@@ -242,6 +256,7 @@ class TranscriptionSession:
     def __init__(self, gw, ws: WebSocket):
         self.gw, self.ws = gw, ws
         self.headers = {k.lower(): v for k, v in ws.headers.items()}
+        self.raw_headers = dict(self.headers)  # as the client sent them; ``headers`` has the policy it's under written in
         self.sid = (self.headers.get(SESSION_HEADER) or "").strip()[:128] or f"sess_{uuid.uuid4().hex}"
         self.settings = Settings()
         self.turn: dict | None = dict(DEFAULT_TURN)
@@ -265,7 +280,10 @@ class TranscriptionSession:
         self.link_task: asyncio.Task | None = None
         self.closed = self.stopping = self.closing = False
         self.unreachable_told = False
-        self.reason = "start"  # why the next backend is connected: start, failover, renewed (the last one ended), settings
+        self.reason = "start"  # why the next backend is connected: start, failover, renewed (the last one ended), settings, returned
+        self.locked: str | None = None  # realtime.failover same_model: the model the session started on
+        self.switched_at = 0.0  # when the current backend was connected
+        self.quiet: tuple[float, int] | None = None  # max_turn_seconds: the quietest frame's level and end, in its last second
         self.counter = 0
         self.principal = None
         self.pre: dict = {}
@@ -280,7 +298,7 @@ class TranscriptionSession:
         offered = list(self.ws.scope.get("subprotocols") or [])
         for proto in offered:  # OpenAI's browser form: the key as a subprotocol
             if proto.startswith("openai-insecure-api-key.") and "authorization" not in self.headers:
-                self.headers["authorization"] = f"Bearer {proto.split('.', 1)[1]}"
+                self.headers["authorization"] = self.raw_headers["authorization"] = f"Bearer {proto.split('.', 1)[1]}"
         try:
             self.principal = await self.gw.authn.authenticate(self.headers)
         except AuthError as e:
@@ -289,6 +307,9 @@ class TranscriptionSession:
             return await self.deny(400, "this gateway serves transcription sessions on /v1/realtime: connect with ?intent=transcription "
                                         "(speech-to-speech conversations aren't served)", "invalid_request_error")
         team = self.gw.cfg.team(self.principal.team)
+        # The team's data policy and the caller's, written into the headers every later step reads (decision 72): a HIPAA
+        # team's session reaches only hipaa: true backends, at the start and on every failover; a header can't loosen it.
+        self.headers = datapolicy.effective_headers(team, self.headers)
         try:
             self.pre = await self.gw.admit(self.principal, team, 0, sid=self.sid)
         except GatewayError as e:
@@ -416,7 +437,7 @@ class TranscriptionSession:
             refusal = self.choose_or_refusal(settings)
             if refusal is not None:
                 return await self.error(refusal.message, refusal.code, refusal.param, event_id=eid)
-            self.settings, self.reason = settings, "settings"
+            self.settings, self.reason, self.locked = settings, "settings", None
             if self.upstream is not None:
                 self.upstream.failure = None
                 await self.upstream.close()  # the link reconnects with the new settings, and replays what's untranscribed
@@ -505,6 +526,8 @@ class TranscriptionSession:
             else:
                 self.current.add(frame)
                 self.silence = 0 if speech else self.silence + 20
+                if self.split_at(self.current, level(frame), events):
+                    continue
                 if self.silence >= td["silence_duration_ms"]:
                     # Committed here, before the next frame may start another turn; the client hears of it in order.
                     item, self.current = self.current, None
@@ -512,6 +535,39 @@ class TranscriptionSession:
                     events.append({"type": "input_audio_buffer.speech_stopped", "audio_end_ms": int(t + 20), "item_id": item.id})
                     events.append({"type": "input_audio_buffer.committed", "item_id": item.id})
         return events
+
+    def hold_from(self) -> int | None:
+        """realtime.max_turn_seconds: where in a turn its last second starts. The writer holds that second back from the
+        backend until the turn is split or ends, so the split can fall anywhere in it."""
+        limit = self.gw.cfg.realtime.max_turn_seconds
+        return None if limit is None or self.turn is None else int((limit - 1) * BYTES_PER_SECOND)
+
+    def split_at(self, item: Item, lvl: float, events: list[dict]) -> bool:
+        """A turn of continuous speech that reached realtime.max_turn_seconds ends at the quietest 20 ms of its last
+        second; what follows starts the next turn. True when it was split."""
+        hold = self.hold_from()
+        if hold is None:
+            return False
+        end = item.size
+        if end <= hold:
+            self.quiet = None
+            return False
+        if self.quiet is None or lvl <= self.quiet[0]:
+            self.quiet = (lvl, end)
+        if end < hold + BYTES_PER_SECOND:
+            return False
+        cut = max(self.quiet[1], item.base, item.sent)
+        tail = bytes(item.audio[cut - item.base:])
+        del item.audio[cut - item.base:]
+        item.size, self.quiet = cut, None
+        item.committed = True
+        nxt = self.new_item(item.start_ms + cut * 1000 / BYTES_PER_SECOND)
+        nxt.add(tail)
+        self.current = nxt
+        events.append({"type": "input_audio_buffer.speech_stopped", "audio_end_ms": item.ms(cut), "item_id": item.id})
+        events.append({"type": "input_audio_buffer.committed", "item_id": item.id})
+        events.append({"type": "input_audio_buffer.speech_started", "audio_start_ms": int(nxt.start_ms), "item_id": nxt.id})
+        return True
 
     async def commit(self, eid: str | None) -> None:
         if self.current is not None and self.vad_rest:
@@ -620,10 +676,15 @@ class TranscriptionSession:
                 return Refused(str(err.get("message") or "no route"), "session.audio.input.transcription", "no_route", refusals[0].status_code)
             return Refused("no backend that takes live sessions is up for this model right now", "session.audio.input.transcription",
                            "backend_unavailable", 503)
+        if self.locked is not None and settings is self.settings:  # realtime.failover same_model: its own routes only
+            out = [(m, r) for m, r in out if m.name == self.locked]
+            if not out:
+                return Refused(f"no route of '{self.locked}' is up (realtime.failover: same_model)", "session.audio.input.transcription",
+                               "backend_unavailable", 503)
         util, full = self.gw.load(self.pre or {})
 
         def rank(mr):
-            m, r = mr
+            _, r = mr
             b = self.gw.backends[r.backend]
             if b.kind == "self_hosted":
                 room = r.backend not in full and util.get(r.backend, 0.0) < 1.0
@@ -631,6 +692,34 @@ class TranscriptionSession:
             return (1, 0.0, per_second(r))
 
         return sorted(out, key=rank)
+
+    def failover_mode(self) -> str:
+        return self.team().realtime_failover or self.gw.cfg.realtime.failover
+
+    async def maybe_return(self) -> None:
+        """At a turn boundary: a session that's on an API goes back to a self-hosted route that has room again and is
+        cheaper, if it hasn't moved for realtime.return_after_seconds. Nothing committed is waiting on the API then."""
+        from .config import reference_cost
+
+        leg, up = self.leg, self.upstream
+        if leg is None or up is None or leg.backend.kind == "self_hosted" or self.closing or self.stopping:
+            return
+        if time.monotonic() - self.switched_at < self.gw.cfg.realtime.return_after_seconds:
+            return
+        if any(i.committed and not i.discarded for i in self.pending.values()):
+            return
+        picked = self.candidates(self.settings)
+        if isinstance(picked, Refused) or not picked:
+            return
+        _, route = picked[0]
+        top = self.gw.backends[route.backend]
+        util, full = self.gw.load(self.pre or {})
+        if top.kind != "self_hosted" or route.backend in full or util.get(route.backend, 0.0) >= 1.0:
+            return
+        if reference_cost("transcription", route.cost_price()) >= reference_cost("transcription", leg.route.cost_price()):
+            return
+        self.reason, up.failure = "returned", None
+        await up.close()  # the link connects the best route again: the GPU
 
     def choose_or_refusal(self, settings: Settings) -> Refused | None:
         picked = self.candidates(settings)
@@ -652,7 +741,7 @@ class TranscriptionSession:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 15.0)
                 continue
-            delay, self.unreachable_told = 0.5, False
+            self.unreachable_told = False
             failure: UpstreamError | None = None
             try:
                 await up.run()
@@ -660,10 +749,19 @@ class TranscriptionSession:
                 failure = e
             except asyncio.CancelledError:
                 raise
-            except Exception as e:  # noqa: BLE001 (a bug in an adapter: the session goes on elsewhere)
+            except Exception as e:
                 log.exception("a live transcription backend failed")
                 failure = UpstreamError(502, f"{up.backend.name}: {type(e).__name__}")
-            await self.switch(up, up.failure or failure)
+            leg = self.leg
+            failure = up.failure or failure
+            await self.switch(up, failure)
+            if leg is not None and not leg.worked and self.reason not in ("settings", "returned"):
+                # It failed before transcribing anything: wait before the next, doubling, so a backend that takes the
+                # connection and then fails every turn can't make the session spin (its breaker opens meanwhile).
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 15.0)
+            else:
+                delay = 0.5
 
     async def connect(self) -> Upstream | None:
         picked = self.candidates(self.settings)
@@ -677,15 +775,16 @@ class TranscriptionSession:
             up = make(backend, route.model, self.settings, self.on_event)
             try:
                 await asyncio.wait_for(up.open(), OPEN_TIMEOUT * 2)
-            except (UpstreamError, asyncio.TimeoutError) as e:
+            except (TimeoutError, UpstreamError) as e:
                 err = e if isinstance(e, UpstreamError) else UpstreamError(504, f"{backend.name}: the session didn't open in time")
                 await up.close()
                 self.failed(backend, route, model, err)
                 continue
-            self.gw.backend_worked(backend, route.model)
             ttl = (self.gw.cfg.realtime.max_session_seconds or 86400.0) + 60
             self.leg = Leg(model, route, backend, release=self.gw.inflight.acquire(backend.name, ttl))
-            self.upstream = up
+            self.upstream, self.switched_at = up, time.monotonic()
+            if self.locked is None and self.failover_mode() == "same_model":
+                self.locked = model.name
             await self.send({"type": "meritorder.transcription.backend", "session_id": self.sid, "model": model.name,
                              "backend": backend.name, "reason": self.reason,
                              "max_session_seconds": self.gw.cfg.realtime.max_session_seconds,
@@ -704,12 +803,19 @@ class TranscriptionSession:
             return None
         return round(max(0.0, limit - self.spent) / per_second, 1)
 
+    def keepable(self, text: str | None, backend) -> str | None:
+        """A provider's words as the gateway may keep them: withheld under HIPAA, or from a hipaa: true backend."""
+        return datapolicy.keepable(text, datapolicy.no_content_kept(datapolicy.policy_for(self.team(), self.headers)), backend.cfg)
+
+    def team(self):
+        return self.gw.cfg.team(self.principal.team)
+
     def failed(self, backend, route, model, e: UpstreamError) -> None:
         from .backends import BackendError
 
         self.avoid.add(backend.name)
-        self.gw.backend_failed(backend, route.model, BackendError(e.status, e.message, retryable=e.retryable), model,
-                               self.principal.user_id)
+        said = self.keepable(e.message, backend) or ""
+        self.gw.backend_failed(backend, route.model, BackendError(e.status, said, retryable=e.retryable), model, self.principal.user_id)
 
     async def switch(self, up: Upstream, failure: UpstreamError | None) -> None:
         """The backend ended or failed: bill it, and get every untranscribed turn ready to go to the next one."""
@@ -721,10 +827,10 @@ class TranscriptionSession:
             await up.close()
         except Exception:  # noqa: BLE001
             pass
-        self.bill(leg, final=True, error=failure.message if failure else None)
+        self.bill(leg, final=True, error=self.keepable(failure.message, leg.backend) if failure and leg else None)
         if leg is not None and failure is not None:
             self.failed(leg.backend, leg.route, leg.model, failure)
-        if failure is not None or self.reason != "settings":
+        if failure is not None or self.reason not in ("settings", "returned"):
             self.reason = "failover" if failure is not None else "renewed"
         self.gw.metrics.inc("meritorder_transcription_sessions_total", {"event": "failover" if failure else "renewed"})
         for item in list(self.pending.values()):
@@ -752,8 +858,12 @@ class TranscriptionSession:
                     if up is not self.upstream:
                         break
                     at = item.sent - item.base
-                    if at < len(item.audio):
-                        chunk = bytes(item.audio[at:])
+                    upto = len(item.audio)
+                    hold = self.hold_from() if item is self.current else None
+                    if hold is not None and item.size > hold:
+                        upto = max(at, hold - item.base)
+                    if at < upto:
+                        chunk = bytes(item.audio[at:upto])
                         item.sent += len(chunk)
                         if self.leg is not None:
                             self.leg.seconds += len(chunk) / BYTES_PER_SECOND
@@ -765,7 +875,7 @@ class TranscriptionSession:
                 if up is self.upstream:
                     up.failure = e
                     await up.close()
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 log.exception("sending to a live transcription backend failed")
                 if up is self.upstream:
                     up.failure = UpstreamError(502, f"{up.backend.name}: {type(e).__name__}")
@@ -786,6 +896,9 @@ class TranscriptionSession:
                                  "id": f"seg_{uuid.uuid4().hex[:12]}", "start": round(ev.start, 3), "end": round(ev.end, 3),
                                  "speaker": ev.speaker, "text": ev.text})
         elif isinstance(ev, Done):
+            if self.leg is not None and not self.leg.worked:
+                self.leg.worked = True
+                self.gw.backend_worked(self.leg.backend, self.leg.route.model)
             self.pending.pop(item.id, None)
             usage = ev.usage if isinstance(ev.usage, dict) else {}
             if usage.get("type") == "tokens" and self.leg is not None:
@@ -794,6 +907,7 @@ class TranscriptionSession:
             if not item.discarded:
                 await self.send({"type": "conversation.item.input_audio_transcription.completed", "item_id": item.id, "content_index": 0,
                                  "transcript": ev.text, "usage": {"type": "duration", "seconds": round(item.size / BYTES_PER_SECOND, 3)}})
+            await self.maybe_return()
         elif isinstance(ev, Failed):
             self.pending.pop(item.id, None)
             if not item.discarded:
@@ -830,12 +944,15 @@ class TranscriptionSession:
         from .proxy import GatewayError
 
         try:
-            self.principal = await self.gw.authn.authenticate(self.headers)
+            self.principal = await self.gw.authn.authenticate(self.raw_headers)
         except AuthError as e:
             await self.end("authentication_error", e.message, "authentication_error")
             return False
+        team = self.gw.cfg.team(self.principal.team)
+        self.headers = datapolicy.effective_headers(team, self.raw_headers)  # the team's policy as it is now
         try:
-            self.pre = await self.gw.admit(self.principal, self.gw.cfg.team(self.principal.team), 0, sid=self.sid)
+            # Budgets only: the session's start counted against the rate limits, its minutes don't.
+            self.pre = await self.gw.admit(self.principal, team, 0, sid=self.sid, rates=False)
         except GatewayError as e:
             await self.end("budget_exceeded" if e.status == 429 else "permission_error", e.message, e.kind)
             return False
