@@ -3258,7 +3258,7 @@ reasoning: leave out what can't be priced, don't fail the turn; here it can be p
 settles whether the 20-minute session or the minute is the unit (charge by the minute if the reply says how long);
 OpenAI changes the prices or sizes (change the routes; a new size has no price and isn't sent until it gets one).
 
-## 9x. HIPAA: routing by the operator's word, a team policy no header loosens, and no copy kept
+## 111. HIPAA: routing by the operator's word, a team policy no header loosens, and no copy kept
 
 **Why:** A team building transcription of medical and dental visits needs every call that carries protected health
 information (PHI) to go only to services a Business Associate Agreement (BAA) covers. Decision 72's data policy was
