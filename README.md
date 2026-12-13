@@ -4,7 +4,7 @@ A self-hosted LLM gateway that lowers what you spend on LLMs, without changing h
 tools keep their own API (OpenAI or Anthropic). For each request, Merit Order picks the cheapest model and
 backend that is good enough for the task, and records what it cost.
 
-> **Pre-production: version 0.0.1.** Most of Merit Order is tested only against mocks of each
+> **Pre-production: version 0.1.0.** Most of Merit Order is tested only against mocks of each
 > provider's API. Checked live so far: OpenRouter, Anthropic and OpenAI (smoke tests, `auto` routing,
 > prompt caching, OpenRouter's recorded costs against its bill), Claude Code sessions through the gateway,
 > the Docker Compose stack, GPUs on Kubernetes on a local kind cluster with a stand-in vLLM, and one
@@ -12,7 +12,7 @@ backend that is good enough for the task, and records what it cost.
 > of the GPU cycle on real clouds (scaling, preemption, the lease running out, prices against a bill), a real
 > Codex CLI session, Entra and Google sign-in, the providers' batch APIs, their bills, and the learned router's and
 > exploration's signals on real traffic. The full list is in [what's verified](docs/README.md#whats-verified-and-what-still-needs-live-accounts).
-> Version 0.1.0 comes once those live checks pass ([ROADMAP.md](ROADMAP.md)).
+> Version 0.2.0 comes once those live checks pass ([ROADMAP.md](ROADMAP.md)).
 
 ## Why "Merit Order"
 
@@ -193,8 +193,8 @@ every doc in reading order, with a glossary:
 
 [ROADMAP.md](ROADMAP.md) has the details. In short:
 
-- **0.0.1 (now):** everything above is built; most of it is tested only against mocks.
-- **0.1.0:** the live checks: each provider's smoke test, a full GPU cycle on SkyPilot, Entra and Google
+- **0.1.0 (now):** features frozen; everything above is built; most of it is tested only against mocks.
+- **0.2.0:** the live checks: each provider's smoke test, a full GPU cycle on SkyPilot, Entra and Google
   sign-in from real tenants, each provider's batch API and bills, and Kubernetes on real GPUs.
 - **Request security (built; running it on real traffic is next):** opt-in per team and in shadow mode first:
   secret scanning on prompts, input normalization, prompt-injection signals in agent sessions, parallel moderation,

@@ -4,9 +4,11 @@ There are no dates here. A version ships when its checks pass. What is built tod
 [README](README.md#whats-in-the-box), and what has been checked live is in
 [docs/README.md](docs/README.md#whats-verified-and-what-still-needs-live-accounts).
 
-## 0.0.1 (now)
+## 0.1.0 (now)
 
-The first public version. Every feature in the README is built and tested in CI, but most of it is tested
+Features are frozen until the live checks below pass. 0.0.1 was the first public version; 0.1.0 adds
+batch adoption, structured output, the code interpreter, HIPAA-eligible routing, GPUs for speech to text on a
+schedule and on spot, and live transcription ([CHANGELOG](CHANGELOG.md)). Every feature in the README is built and tested in CI, but most of it is tested
 only against mocks of each provider's API, written from the provider's docs. Checked live so far:
 
 - OpenRouter, Anthropic and OpenAI: the smoke test (OpenAI's Responses API included), `auto` routing, prompt
@@ -19,13 +21,13 @@ only against mocks of each provider's API, written from the provider's docs. Che
 - Model-based compression on the published LLMLingua-2 models, on a laptop's CPU and GPU.
 - ClickHouse and Postgres reports at 20M rows, and ClickHouse at 60M, on a small machine.
 
-Treat 0.0.1 as pre-production. Try it on the mock backends first, and set an organization budget
+Treat 0.1.0 as pre-production. Try it on the mock backends first, and set an organization budget
 (on the console's Controls page, or `MERITORDER_ORG_BUDGET_USD` in `.env` for the starting value) before
 you send it real traffic.
 
-## 0.1.0: the live checks
+## 0.2.0: the live checks
 
-0.1.0 comes once each check below has passed against a real account or cluster. These are the items in the
+0.2.0 comes once each check below has passed against a real account or cluster. These are the items in the
 "Still needs a live account or cluster" column of [docs/README.md](docs/README.md#whats-verified-and-what-still-needs-live-accounts).
 
 **Providers**

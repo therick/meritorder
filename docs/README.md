@@ -3,12 +3,12 @@
 Merit Order is a self-hosted LLM gateway. Its job is to **lower LLM spend for day-to-day use** (coding agents
 such as pi and Claude Code, internal apps, SDKs) without users changing how they work.
 
-> **Pre-production: version 0.0.1.** Most of Merit Order is tested only against mocks of each provider's
+> **Pre-production: version 0.1.0.** Most of Merit Order is tested only against mocks of each provider's
 > API, written from the provider's docs. What has been checked live, and what hasn't, is in
 > [What's verified](#whats-verified-and-what-still-needs-live-accounts) below: OpenRouter, Anthropic and
 > OpenAI, Claude Code sessions, the Docker Compose stack, GPUs on a local kind cluster and one SkyPilot
 > replica on a Lambda GPU have been; the other providers, the rest of the GPU cycle on real clouds, Entra and
-> Google sign-in, batch APIs and bills have not. Version 0.1.0 comes
+> Google sign-in, batch APIs and bills have not. Version 0.2.0 comes
 > once the checks in the right-hand column pass ([ROADMAP.md](../ROADMAP.md)).
 
 The name comes from power grids. Operators dispatch generators in **merit order**: the cheapest marginal
@@ -105,7 +105,7 @@ pages from these files. It needs the `markdown` package:
 
 ### What's verified, and what still needs live accounts
 
-The left column is checked in CI on every change, or by hand where noted. The right column is what 0.1.0
+The left column is checked in CI on every change, or by hand where noted. The right column is what 0.2.0
 waits for ([ROADMAP.md](../ROADMAP.md#010-the-live-checks)).
 
 | Verified (CI on every change, or by hand where noted) | Still needs a live account or cluster |
