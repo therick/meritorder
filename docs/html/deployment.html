@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 07</div>
   <h1>Deployment</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#two-supported-ways-to-run-it">Two supported ways to run it</a></li><li><a href="#containers">Containers</a></li><li><a href="#topology-laptop--single-vm">Topology: laptop / single VM</a></li><li><a href="#quickstart">Quickstart</a></li><li><a href="#topology-production-kubernetes">Topology: production (Kubernetes)</a></li><li><a href="#gpus-on-your-kubernetes-cluster">GPUs on your Kubernetes cluster</a></li><li><a href="#skypilot-gpus">SkyPilot GPUs</a></li><li><a href="#performance-and-scaling">Performance and scaling</a></li><li><a href="#stopping-a-gateway">Stopping a gateway</a></li><li><a href="#ingress-and-tls">Ingress and TLS</a></li><li><a href="#configuration">Configuration</a></li><li><a href="#secrets">Secrets</a></li><li><a href="#helm-values-worth-knowing">Helm values worth knowing</a></li><li><a href="#the-console-demo">The console demo</a></li><li><a href="#open-source-hygiene">Open-source hygiene</a></li><li><a href="#supply-chain-security">Supply-chain security</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#two-supported-ways-to-run-it">Two supported ways to run it</a></li><li><a href="#containers">Containers</a></li><li><a href="#topology-laptop--single-vm">Topology: laptop / single VM</a></li><li><a href="#quickstart">Quickstart</a></li><li><a href="#topology-production-kubernetes">Topology: production (Kubernetes)</a></li><li><a href="#gpus-on-your-kubernetes-cluster">GPUs on your Kubernetes cluster</a></li><li><a href="#skypilot-gpus">SkyPilot GPUs</a></li><li><a href="#performance-and-scaling">Performance and scaling</a></li><li><a href="#stopping-a-gateway">Stopping a gateway</a></li><li><a href="#websockets-behind-a-load-balancer">WebSockets behind a load balancer</a></li><li><a href="#ingress-and-tls">Ingress and TLS</a></li><li><a href="#configuration">Configuration</a></li><li><a href="#secrets">Secrets</a></li><li><a href="#helm-values-worth-knowing">Helm values worth knowing</a></li><li><a href="#the-console-demo">The console demo</a></li><li><a href="#open-source-hygiene">Open-source hygiene</a></li><li><a href="#supply-chain-security">Supply-chain security</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -939,6 +939,37 @@ as before (recorded, status 499) and everything else here still holds.</p>
 stream, the stream is cut after the shutdown time and its row is in the ledger; with WebSocket turns running, one that
 ends in time is finished and its connection closed, a turn sent meanwhile is turned down, and one still running at the
 end is cut and recorded. Not checked on a cluster: the preStop hook and the endpoint timing.</p>
+<p>A live transcription session (<a href="routing.html#live-sessions">03</a>) is a WebSocket too, often an hour or more. A stopping
+gateway commits the turn being heard, tells the client the time its audio is transcribed to
+(<code>meritorder.transcription.stopping</code>), and closes the session (1012) once its turns are transcribed; the client
+reconnects, the load balancer sends it to another gateway, and it sends the audio from that time on with the same
+<code>X-MeritOrder-Session</code>. A session still waiting on its provider when the shutdown time is over is cut, and its ledger
+rows are written as it closes.</p>
+<h2 id="websockets-behind-a-load-balancer">WebSockets behind a load balancer</h2>
+<p>Two endpoints are WebSockets: <code>/v1/responses</code> (Codex) and <code>/v1/realtime</code> (live transcription). Each connection is
+long-lived, carries its own state (a conversation, a session's untranscribed audio), and needs no stickiness: a client
+that reconnects can land on any gateway. What a proxy in front must do:</p>
+<ul>
+<li><strong>Pass the upgrade.</strong> An HTTP/1.1 <code>Upgrade: websocket</code> request through to the gateway. AWS's Application Load
+  Balancer, ingress-nginx and Caddy do it by themselves; a Network Load Balancer passes TCP through, so there's nothing
+  to upgrade.</li>
+<li><strong>Not cut a quiet connection.</strong> A session can go minutes without a transcript (nobody speaking), and a Codex
+  connection sits idle between turns. uvicorn pings every WebSocket every 20 seconds, and a proxy that counts frames
+  as traffic (all of the ones below) sees that, so its idle timeout only has to be above 20 seconds. Set it well above
+  anyway, in case something between drops pings: ALB, the load balancer's <code>idle_timeout.timeout_seconds</code> (default 60,
+  up to 4000); NLB, the TCP idle timeout (default 350 seconds, 60 to 6000); ingress-nginx,
+  <code>nginx.ingress.kubernetes.io/proxy-read-timeout</code> and <code>proxy-send-timeout</code> (the chart sets read to 900; send defaults
+  to 60, which the audio a session sends keeps alive); Caddy, nothing by default (<code>reverse_proxy</code> sets no stream
+  timeout; <code>stream_close_delay</code> keeps WebSockets open across a config reload).</li>
+<li><strong>Drain slowly.</strong> The target group's or Service's deregistration delay at or above <code>MERITORDER_SHUTDOWN_SECONDS</code>, so
+  a stopping gateway can finish its sessions' turns before the load balancer drops them (ALB:
+  <code>deregistration_delay.timeout_seconds</code>, default 300).</li>
+<li><strong>Not limit the message size below the audio.</strong> An <code>input_audio_buffer.append</code> of a second of audio is about 64 kB of
+  base64; the gateway takes WebSocket messages up to <code>MERITORDER_MAX_BODY_MB</code> (32 MB).</li>
+</ul>
+<p>The proxy's own limits on connections apply per gateway: each session holds one client connection, and the gateway
+holds one connection to its provider. Count sessions per gateway with <code>meritorder_transcription_sessions_open</code>, and
+scale gateways on it as on CPU; the autoscaler in the chart scales on CPU.</p>
 <h2 id="ingress-and-tls">Ingress and TLS</h2>
 <p>Merit Order is a plain HTTP service. It runs behind whatever the organization already uses: a cloud
 load balancer, an existing ingress controller, NGINX, Envoy. Nothing requires a proxy in front of

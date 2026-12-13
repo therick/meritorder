@@ -379,7 +379,7 @@ waits for (<a href="https://github.com/therick/meritorder/blob/main/ROADMAP.md#0
 </thead>
 <tbody>
 <tr>
-<td>3,687 tests (2,890 run anywhere; the other 797, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
+<td>3,899 tests (3,033 run anywhere; the other 866, mostly the real Redis and Postgres variants, run in CI; CI fails below 95% line coverage), each gateway, storage, and state test run against both in-memory and real Redis + Postgres</td>
 <td>The smoke test on Bedrock (blocked: the account's applied Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax: <code>scripts/smoke_providers.py</code> (plain, streaming, tool calls, embeddings, both formats) once keys and quotas are in place</td>
 </tr>
 <tr>
@@ -1916,7 +1916,7 @@ through these steps.</p>
 </ul>
 <h3 id="architecture-provider-neutral-by-design">Provider-neutral by design</h3>
 <p>Merit Order is a proxy and a framework, not a gateway to one provider's model. Each thing it serves (chat, embeddings,
-OCR, speech to text, text to speech, images, rerank) has one standard contract, and every provider behind it is an
+OCR, speech to text, live speech to text, text to speech, images, rerank) has one standard contract, and every provider behind it is an
 adapter to that contract (<a href="#decisions-88-every-endpoint-is-provider-neutral-one-contract-declared-capabilities">decision 88</a>):</p>
 <ul>
 <li><strong>One request and one reply per endpoint, whichever provider serves it.</strong> The wire format is the one most clients
@@ -2393,6 +2393,43 @@ amounts to, so the pipeline above runs on it unchanged.</p>
 <p>A <code>previous_response_id</code> that isn't this stream's latest gets <code>previous_response_not_found</code>, and Codex sends
 everything. In stored mode a stored response chains as in the section above, from any connection. Closing the
 connection drops what it held and stops a running turn (ledger status 499).</p>
+<h3 id="request-flow-a-live-transcription-session">A live transcription session</h3>
+<p>An app streams a visit's audio to <code>/v1/realtime?intent=transcription</code> (<a href="#routing-live-sessions">03</a>, decision
+9x) and gets each turn's text back while the visit goes on. The client speaks OpenAI's Realtime API in transcription
+mode; the gateway finds the turns, picks a backend like any media request, and keeps the client's socket when the
+backend changes.</p>
+<figure class="diagram"><pre class="mermaid">sequenceDiagram
+    autonumber
+    participant C as Client (the app)
+    participant G as Gateway
+    participant A as Self-hosted vLLM (GPU)
+    participant B as Transcription API
+
+    C-&gt;&gt;G: Handshake: GET /v1/realtime?intent=transcription, Authorization, X-MeritOrder-Session
+    G-&gt;&gt;G: Key, budgets (401, 429 refused here)
+    G--&gt;&gt;C: session.created
+    C-&gt;&gt;G: session.update (model or tier, language, domain, turn_detection)
+    G-&gt;&gt;G: Routes: team, declared features, data policy, prices; a GPU with room first
+    G-&gt;&gt;A: Connect, configure
+    G--&gt;&gt;C: session.updated, meritorder.transcription.backend (gpu, max_audio_seconds)
+    loop the visit
+        C-&gt;&gt;G: input_audio_buffer.append (24 kHz PCM16)
+        G-&gt;&gt;G: Voice detection: speech_started, speech_stopped, committed (the gateway&#x27;s item ids)
+        G-&gt;&gt;A: The turn&#x27;s audio (16 kHz), its commit
+        A--&gt;&gt;G: Deltas, done
+        G--&gt;&gt;C: ...transcription.delta, ...transcription.completed
+        G-)G: Every minute: a ledger row for the seconds sent, key and budgets again
+    end
+    A--xG: The spot GPU is taken back
+    G-)G: Ledger row for A (its error), A&#x27;s breaker counts it
+    G-&gt;&gt;B: Connect; replay every untranscribed turn&#x27;s audio
+    G--&gt;&gt;C: meritorder.transcription.backend (failover); a gap event only for audio no longer held
+    B--&gt;&gt;G: The replayed turn&#x27;s transcript
+    G--&gt;&gt;C: ...completed (same item id)
+    C-&gt;&gt;G: Close
+    G-)G: Last ledger row for B</pre></figure>
+<p>No text is kept: the ledger has the seconds each backend was sent, the session id and the cost. The session's
+untranscribed audio is held in the gateway's memory only (<code>realtime.buffer_seconds</code>), for replay.</p>
 <h3 id="request-flow-responses-api-tools-on-any-backend">Responses API tools on any backend</h3>
 <p>A Responses API turn becomes a Chat Completions request inside the gateway, and from there goes to any backend. Plain
 function tools carry over as they are. The other kinds, which Codex CLI sends, are translated both ways
@@ -5708,8 +5745,81 @@ refused as an unknown field.</p>
 <td>language</td>
 <td>yes</td>
 </tr>
+<tr>
+<td><code>stream</code></td>
+<td><code>stream=true</code></td>
+<td>yes (not <code>whisper-1</code>, which ignores it)</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
 </tbody>
 </table></div>
+<p><strong>Live speech to text</strong> (<code>/v1/realtime?intent=transcription</code>; feature names under kind <code>realtime</code>)</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Option (in <code>session.audio.input.transcription</code>)</th>
+<th>OpenAI's Realtime API</th>
+<th>vLLM's realtime API</th>
+<th>Amazon Transcribe Medical</th>
+<th>Deepgram</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>realtime</code></td>
+<td>a live session</td>
+<td>yes (GPT Transcribe, GPT Live Transcribe)</td>
+<td>yes (Voxtral Realtime, Qwen3-ASR Realtime)</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>language</code></td>
+<td><code>language</code> (or one <code>languages[]</code>)</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes (<code>en-US</code> only)</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>prompt</code></td>
+<td><code>prompt</code></td>
+<td>yes (not GPT Live Transcribe)</td>
+<td>yes (Voxtral ignores it)</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>keywords</code></td>
+<td><code>keywords</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>yes (as <code>keyterm</code>)</td>
+</tr>
+<tr>
+<td><code>diarization</code></td>
+<td><code>diarization: true</code> (speaker labels, as <code>.segment</code> events)</td>
+<td>no</td>
+<td>no</td>
+<td>yes (<code>show-speaker-label</code>)</td>
+<td>yes (<code>diarize</code>)</td>
+</tr>
+<tr>
+<td><code>medical</code></td>
+<td><code>domain: "medical"</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>the medical model (<code>nova-3-medical</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<p>A model's config can list its <code>languages</code>: a request naming another is refused for it, by name (an upload's
+<code>language</code> too). <code>en</code> matches <code>en-US</code> and the other way round.</p>
 <p><strong>Text to speech</strong></p>
 <div class="table-wrap"><table>
 <thead>
@@ -5845,7 +5955,165 @@ field up to 1 MB), <code>keywords[]</code>, and <code>languages[]</code> (severa
 some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
 <code>srt</code> and <code>vtt</code> from its segments, <code>diarized_json</code> with its speakers (<code>diarize</code>), <code>keywords[]</code> as its <code>context_bias</code>,
 known speakers as its <code>speaker_references</code>. An option Mistral doesn't take (<code>prompt</code>, say) is refused with a 400 naming
-it, not dropped. Streaming (<code>stream=true</code>) isn't supported yet.</p>
+it, not dropped.</p>
+<p><strong>Streaming a file's transcript</strong> (<code>stream=true</code>) answers with OpenAI's server-sent events as the provider writes the
+text: <code>transcript.text.delta</code> (<code>{"type", "delta"}</code>, with <code>segment_id</code> for a diarizing model), <code>transcript.text.segment</code>
+for <code>diarized_json</code>, and <code>transcript.text.done</code> (<code>{"type", "text", "usage"}</code>), as OpenAI's speech-to-text guide and API
+reference have them (read 12 December 2026). It takes <code>response_format</code> <code>json</code>, <code>text</code> or <code>diarized_json</code> (OpenAI
+streams no other); <code>srt</code>, <code>vtt</code> or <code>verbose_json</code> with <code>stream=true</code> is refused. Streaming is a declared feature
+(<code>stream</code>): OpenAI's GPT Transcribe and GPT-4o Transcribe Diarize and OpenAI-shaped servers have it, Mistral's API
+doesn't, so a request for a Voxtral model is refused by name with the models that can. A server that answers the whole
+transcript anyway (<code>whisper-1</code> ignores <code>stream</code>) has it sent as one delta and the done event; vLLM's Chat
+Completions-style <code>transcription.chunk</code> events are written as OpenAI's. The ledger row is written when the stream ends,
+by the seconds or tokens <code>transcript.text.done</code> reports, else the file's length (status 499 if the client left first:
+the provider bills it all the same). A streamed reply isn't kept in the response cache.</p>
+<h4 id="routing-live-sessions">Live sessions</h4>
+<pre><code class="language-python">async with websockets.connect(f&quot;wss://{gateway}/v1/realtime?intent=transcription&quot;,
+                              additional_headers={&quot;Authorization&quot;: f&quot;Bearer {key}&quot;, &quot;X-MeritOrder-Session&quot;: visit_id}) as ws:
+    await ws.send(json.dumps({&quot;type&quot;: &quot;session.update&quot;, &quot;session&quot;: {&quot;type&quot;: &quot;transcription&quot;, &quot;audio&quot;: {&quot;input&quot;: {
+        &quot;format&quot;: {&quot;type&quot;: &quot;audio/pcm&quot;, &quot;rate&quot;: 24000},
+        &quot;transcription&quot;: {&quot;model&quot;: &quot;transcription&quot;, &quot;language&quot;: &quot;en&quot;, &quot;domain&quot;: &quot;medical&quot;},
+        &quot;turn_detection&quot;: {&quot;type&quot;: &quot;server_vad&quot;, &quot;silence_duration_ms&quot;: 500}}}}}))
+    # then, as it's recorded: {&quot;type&quot;: &quot;input_audio_buffer.append&quot;, &quot;audio&quot;: &lt;base64 PCM16, 24 kHz mono&gt;}
+    # and back: conversation.item.input_audio_transcription.delta / .completed, per turn
+</code></pre>
+<p>For speech as it's spoken: a patient visit streamed from an app for an hour or two, the text back while it goes on. The
+contract is OpenAI's Realtime API in transcription mode (its realtime transcription guide and event reference, read
+12 December 2026), so its SDKs work unchanged:</p>
+<ul>
+<li><strong>Connect</strong> to <code>wss://&lt;gateway&gt;/v1/realtime?intent=transcription</code> with the key as for any request (<code>Authorization:
+  Bearer</code>, or OpenAI's browser form, the subprotocol <code>openai-insecure-api-key.&lt;key&gt;</code>). A bad key, a spent budget or a
+  missing <code>intent</code> is refused at the handshake (401, 429, 400). Speech-to-speech sessions aren't served. Send
+  <code>X-MeritOrder-Session</code> to name the session (it's returned on the handshake and is the ledger's <code>session_id</code>); a client
+  that reconnects with the same one has its rows, and <code>max_session_usd</code>, under the same session. The turns' ids are
+  the gateway's (<code>item_...</code>), the same whichever backend transcribes them.</li>
+<li><strong>Configure</strong> with <code>session.update</code> (<code>session.type: "transcription"</code>, <code>audio.input.format</code> <code>audio/pcm</code> at 24000,
+  <code>audio.input.transcription</code>, <code>audio.input.turn_detection</code>) or the beta <code>transcription_session.update</code>
+  (<code>input_audio_format: "pcm16"</code>, <code>input_audio_transcription</code>, <code>turn_detection</code>); the answer comes in the same shape
+  (<code>session.updated</code> or <code>transcription_session.updated</code>). <code>transcription</code> takes <code>model</code> (a model, or <code>transcription</code>,
+  the default: every transcription model that takes live sessions), <code>language</code> (or one <code>languages[]</code>), <code>prompt</code>, and
+  the gateway's <code>keywords</code>, <code>diarization</code>, <code>domain: "medical"</code> and <code>provider_options</code> (the provider's own: Transcribe
+  Medical's <code>specialty</code>, <code>type</code> or <code>vocabulary-name</code>, OpenAI's <code>delay</code>, Deepgram's query parameters). Anything else,
+  and what no route of the model offers, is refused by name in an <code>error</code> event; another format than 24 kHz PCM16,
+  noise reduction, <code>semantic_vad</code>, <code>include</code> (logprobs) too.</li>
+<li><strong>Send audio</strong> with <code>input_audio_buffer.append</code> (<code>audio</code>: base64 PCM16, mono, 24 kHz, little-endian). With
+  <code>turn_detection: server_vad</code> (the default) the gateway finds the turns: <code>input_audio_buffer.speech_started</code>
+  (<code>audio_start_ms</code>, <code>item_id</code>), <code>.speech_stopped</code> (<code>audio_end_ms</code>) and <code>.committed</code> (<code>previous_item_id</code>, <code>item_id</code>).
+  A frame counts as speech when its level is above <code>threshold</code> (0 to 1, default 0.5) times 4% of full scale; a turn
+  starts <code>prefix_padding_ms</code> (300) before it and ends after <code>silence_duration_ms</code> (500) of quiet. With
+  <code>turn_detection: null</code> the client ends each turn with <code>input_audio_buffer.commit</code> (an empty one gets
+  <code>input_audio_buffer_commit_empty</code>); <code>input_audio_buffer.clear</code> drops the turn being heard.</li>
+<li><strong>Text comes back</strong> per turn: <code>conversation.item.input_audio_transcription.delta</code> (<code>item_id</code>, <code>content_index</code>,
+  <code>delta</code>) as the provider writes it, then <code>.completed</code> (<code>transcript</code>, <code>usage: {"type": "duration", "seconds"}</code>), or
+  <code>.failed</code>. With <code>diarization</code>, <code>.segment</code> events give each stretch's <code>speaker</code>, <code>start</code> and <code>end</code> (seconds into the
+  turn). Every event has an <code>event_id</code>; errors are OpenAI's <code>error</code> event.</li>
+<li><strong>The gateway's own events</strong> (<code>meritorder.*</code>; a client that doesn't know them can ignore them):
+  <code>meritorder.transcription.backend</code> (<code>session_id</code>, <code>model</code>, <code>backend</code>, <code>reason</code>: <code>start</code>, <code>failover</code>, <code>renewed</code> (the last backend ended the session itself), <code>settings</code> or <code>returned</code> (back to a GPU),
+  <code>max_session_seconds</code>, <code>max_audio_seconds</code>: what the per-request cost limit leaves at this backend's price),
+  <code>meritorder.transcription.gap</code> (<code>item_id</code>, <code>audio_start_ms</code>, <code>audio_end_ms</code>, <code>reason</code>: audio that may be missing from
+  the transcript) and <code>meritorder.transcription.stopping</code> (<code>audio_end_ms</code>).</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Backend</th>
+<th>Protocol (realtime_upstreams.py)</th>
+<th>Audio sent</th>
+<th>Turns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI, Azure OpenAI (<code>realtime: openai</code>, from the address)</td>
+<td>its Realtime API at <code>&lt;base_url&gt;/realtime?intent=transcription</code>, GA <code>session.update</code> with <code>turn_detection: null</code></td>
+<td>24 kHz</td>
+<td>one commit per turn; its own item ids mapped to the gateway's</td>
+</tr>
+<tr>
+<td>Self-hosted vLLM (<code>realtime: vllm</code>, any <code>self_hosted</code> backend)</td>
+<td><code>/v1/realtime</code>: <code>session.update</code> with the model, a commit to start, the turn's audio, a commit with <code>final: true</code>; <code>transcription.delta</code> and <code>transcription.done</code> back (vLLM's <code>speech_to_text/realtime</code>, read 12 December 2026)</td>
+<td>16 kHz</td>
+<td>one transcription per turn; the next turn's audio waits for the last one's <code>done</code></td>
+</tr>
+<tr>
+<td>Amazon Transcribe Medical (<code>realtime: transcribe-medical</code>)</td>
+<td>its WebSocket on port 8443 (<code>/medical-stream-transcription-websocket</code>), a SigV4-presigned URL (service <code>transcribe</code>, 300 seconds), audio as event stream <code>AudioEvent</code>s of 100 ms, <code>TranscriptEvent</code>s back</td>
+<td>16 kHz</td>
+<td>one stream; each final result goes to the turn its middle falls in, by its <code>StartTime</code> and <code>EndTime</code></td>
+</tr>
+<tr>
+<td>Deepgram (<code>realtime: deepgram</code>)</td>
+<td><code>/v1/listen</code> (<code>linear16</code>, <code>interim_results=false</code>, <code>Authorization: Token</code>), <code>Finalize</code> at each turn's end, <code>KeepAlive</code> when idle</td>
+<td>16 kHz</td>
+<td>one stream, placed by time as above</td>
+</tr>
+</tbody>
+</table></div>
+<p>Only the turns' audio is sent and paid for: with server VAD, the quiet between turns isn't. A continuous stream
+(Transcribe, Deepgram) completes a turn once it has nothing unfinished over it and its answer to <code>Finalize</code> came
+(Deepgram) or a few seconds passed after the turn ended (3 for Transcribe, which finalizes a result a second or two
+after the speech pauses). Transcribe ends a stream that hears nothing for 15 seconds, so the gateway sends it a tenth
+of a second of silence when it's been idle for five (and pays for it). A result that comes after its turn was completed
+goes to the next turn.</p>
+<p><strong>Long turns.</strong> A turn of continuous speech is committed after <code>realtime.max_turn_seconds</code> (30; unset: only at a pause)
+with server VAD, so a provider that transcribes by turn doesn't wait for a pause that doesn't come. It's cut at the
+quietest 20 ms of its last second, and the rest starts the next turn (<code>speech_stopped</code>, <code>committed</code>, then
+<code>speech_started</code>). The gateway holds that last second back from the provider until the cut, so a turn that long is a
+second late; shorter turns aren't held. With <code>turn_detection: null</code> the client's commits decide.</p>
+<p><strong>Choosing a backend</strong> happens at the session's first <code>session.update</code> (or first audio), as for any media request: the
+team's models and backends, the declared features, the team's and the caller's data policy, prices. Among the routes
+left, a self-hosted backend with room comes first (its open sessions, counted across gateways, below <code>max_concurrency</code>
+per replica: each session holds one), then the APIs, cheapest by the second first, then a full self-hosted one. So GPUs
+you run during the day take the sessions they have room for, and the rest overflow to the APIs; a GPU deployment that's
+scaled to zero isn't a candidate. A changed <code>transcription</code> mid-session moves the session to a backend that takes the
+new settings, the same way as a failover. A session that overflowed to an API goes back to a self-hosted route when one
+has room again and is cheaper: once a turn is transcribed and none is waiting, and not within
+<code>realtime.return_after_seconds</code> (120) of its last move (<code>meritorder.transcription.backend</code>, <code>reason: returned</code>). The
+open turn's audio is sent again to the GPU.</p>
+<p><strong>HIPAA.</strong> The policy a session is under is its team's <code>data_policy</code> with the caller's headers, written into the
+session's headers right after the key is checked (<a href="#auth-and-spend-hipaa">06</a>), and every choice of backend, the
+first and each failover, applies it. A HIPAA team's sessions reach only backends with <code>hipaa: true</code>; a header can add a
+rule, never remove the team's. Provider error messages are withheld from the ledger and alerts under HIPAA and for any
+<code>hipaa: true</code> backend. Amazon Transcribe Medical is HIPAA-eligible, but its shipped backend is off
+(<code>MERITORDER_TRANSCRIBE_MEDICAL=true</code> turns it on) and has no <code>hipaa:</code>: set <code>hipaa: true</code> on it only when your AWS BAA
+covers the account. The same goes for Deepgram (a BAA needs its Enterprise plan), OpenAI and your own GPUs.</p>
+<p><strong>When a backend drops</strong> (a spot GPU taken back, a provider error, a closed connection, or no transcript
+<code>realtime.stall_seconds</code>, 30, after a turn ended) the client's socket stays open. The gateway connects the next route
+(the failed one is skipped for the session and its breaker counts the failure), says so
+(<code>meritorder.transcription.backend</code>, <code>reason: failover</code>), and sends it the audio of every turn not yet transcribed:
+it holds up to <code>realtime.buffer_seconds</code> (60) of that, so a failover loses nothing as long as the untranscribed audio
+fits. A turn whose deltas had gone out gets only its <code>.completed</code> from the new backend (the full transcript, which
+replaces them). What's no longer held, or never got sent because nothing could be reached for longer than the buffer
+holds, is reported as <code>meritorder.transcription.gap</code> with the turn's id and the audio's times on the session's clock.
+A backend that ends the session itself (OpenAI's session time limit) is renewed the same way, without counting as a
+failure. With no route reachable the gateway says so once (<code>error</code>, <code>backend_unavailable</code>) and keeps trying, doubling
+the wait up to 15 seconds; it waits the same way after a backend that took the connection and failed before giving any
+transcript, so one that fails every turn can't make the session spin. A backend counts as working (for its breaker) once
+it has transcribed a turn, not when it connects.</p>
+<p>Where a session may fail over to is <code>realtime.failover</code>: <code>tier</code> (the default) lets a session that asked for the tier
+move to any model that takes live sessions (a GPU's Voxtral to GPT Transcribe, say); <code>same_model</code> keeps it on the
+other routes of the model it started on, and a team can set its own (<code>teams.&lt;name&gt;.realtime_failover</code>). A session that
+named its model stays on that model either way.</p>
+<p><strong>Billing</strong>: each backend is charged for the seconds of audio sent to it, replays included, at its route's price
+(<code>per_second</code>; by token where the provider reports tokens and the price has a token price; a self-hosted route at its
+own price, normally nothing, its GPU time being billed by the controller). A ledger row per backend is written every
+<code>realtime.ledger_seconds</code> (60), when the backend changes (with the failure in <code>error</code>), and when the session ends,
+however it ends; a crash loses at most the last minute. Rows carry <code>session_id</code>, <code>client_format: transcription</code>,
+<code>stream: true</code> and the seconds as <code>units</code>; never the text. Budgets and the key are checked at the handshake and with
+each row: a revoked key or a spent budget ends the session (<code>error</code>, then close 1008). Only the handshake counts against
+the requests-per-minute limits; the checks with each row don't. The per-request cost limit
+(<code>safeguards.max_request_usd</code>) holds for the whole session's cost and <code>realtime.max_session_seconds</code> (unset: none) for
+its length; the client is told both at the start (<code>max_audio_seconds</code>, <code>max_session_seconds</code>), gets an <code>error</code>
+(<code>session_cost_limit</code>, <code>session_time_limit</code>) when one is reached, and the session is closed (1008).</p>
+<p><strong>Scaling.</strong> Each session is one long-lived client socket and one provider connection, and holds at most
+<code>buffer_seconds</code> of audio (48 kB a second). A gateway process takes as many as its event loop keeps up with: the
+voice detection and resampling are pure Python, a few milliseconds per second of audio per session.
+<code>meritorder_transcription_sessions_open</code> (a gauge per process), <code>meritorder_transcription_audio_seconds_total</code> (by
+backend) and <code>meritorder_transcription_sessions_total</code> (by event: opened, closed, failover, renewed, gap) are on
+<code>/metrics</code>. A gateway that's stopping commits each session's turn, sends <code>meritorder.transcription.stopping</code> with the
+time its audio is transcribed to, and closes the session (1012) once those turns are done: the client reconnects (to
+another gateway) with the same <code>X-MeritOrder-Session</code> and sends the audio from that time on.
+<a href="#deployment-websockets-behind-a-load-balancer">07</a> has the load balancer settings.</p>
 <p><strong>Prices</strong> are per second of audio (<code>per_second</code>), or per token where the provider bills tokens and reports them
 (<code>audio_input</code>, <code>input</code>, <code>output</code> per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
 before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
@@ -7142,7 +7410,10 @@ on Lambda, serving gpt-oss-20b on real vLLM. That start found the driver and ima
 start its numbers (<a href="#gpu-autoscaling-cold-starts">Cold starts</a>). Nothing else has run on a real cloud yet: no cluster has been scaled,
 preempted or drained through Merit Order, no lease has run out on a real machine, and no GPU cost has been compared
 with a bill. The replica gate and its lease have also run on a laptop, against a stand-in vLLM
-(<code>tests/test_skypilot.py</code>). <code>scripts/skypilot_check.py</code> is the full check to run next
+(<code>tests/test_skypilot.py</code>). Speech-to-text deployments, schedules and the spot math
+(<a href="#gpu-autoscaling-transcription-on-gpus">Transcription on GPUs</a>, <a href="#gpu-autoscaling-schedules">Schedules</a>, <a href="#gpu-autoscaling-spot-math">Spot math</a>) are tested against
+stand-ins only: no speech model has run on a real GPU through Merit Order, and no spot replica has been preempted.
+<code>scripts/skypilot_check.py</code> is the full check to run next
 (<a href="#gpu-autoscaling-checking-it-on-a-real-cloud">Checking it on a real cloud</a>).</p>
 <p>The full decision logic, with every rule and default, is in <a href="#how-it-decides-when-gpus-start-scale-and-stop">10: How it decides</a>.</p>
 <h3 id="gpu-autoscaling-lifecycle-of-a-self-hosted-model">Lifecycle of a self-hosted model</h3>
@@ -7364,8 +7635,13 @@ hour, the cold start used and whether it was measured), and the GPUs page shows 
 <li><strong>Hysteresis everywhere.</strong> Margins, minimum hold time, the scale-up delay and the cold start a new replica must pay
   back stop flapping. A 20-minute cold start is expensive to waste. Giving up one replica of several waits the same
   way as stopping the last one: a dip in demand for a cycle or two changes nothing.</li>
-<li><strong>Spot where it's safe.</strong> The controller launches a preempted SkyPilot replica again (on a spot node
-  pool, the Kubernetes Deployment replaces it); overflow to the API covers the gap.</li>
+<li><strong>Spot where it pays.</strong> On SkyPilot, each start goes on spot, on-demand or nowhere by its expected savings over
+  its expected life against its start cost, and a preemption sets its region aside and runs that math again
+  (<a href="#gpu-autoscaling-spot-math">Spot math</a>); on a spot node pool, the Kubernetes Deployment replaces the pod. Overflow to the API
+  covers the gap.</li>
+<li><strong>Not only chat.</strong> A transcription model's deployment is sized in seconds of audio and live streams, valued at its
+  overflow API's per-second price (<a href="#gpu-autoscaling-transcription-on-gpus">Transcription on GPUs</a>); a schedule keeps replicas warm by
+  the clock (<a href="#gpu-autoscaling-schedules">Schedules</a>).</li>
 </ul>
 <h3 id="gpu-autoscaling-will-a-gpu-ever-pay-models--gpu-break-even">Will a GPU ever pay? (Models → GPU break-even)</h3>
 <p>Before configuring a deployment, the console's <strong>GPU break-even</strong> tab (Models page; also
@@ -7656,15 +7932,19 @@ config change, each deployment's new provisioner takes over its old one's launch
 <tbody>
 <tr>
 <td><code>resources.accelerators</code></td>
-<td><code>serve.accelerators</code> (default <code>H100:8</code>)</td>
+<td><code>serve.accelerators</code> (default <code>H100:8</code>); with several types, the one the spot math chose</td>
+</tr>
+<tr>
+<td><code>resources.ordered</code></td>
+<td>With several GPU types only, instead of <code>any_of</code>: the chosen type first, then the others that pay, each in its places (<a href="#gpu-autoscaling-other-gpu-types">Other GPU types</a>)</td>
 </tr>
 <tr>
 <td><code>resources.use_spot</code></td>
-<td><code>serve.use_spot</code> (default false)</td>
+<td><code>serve.use_spot</code> (default false), unless the <a href="#gpu-autoscaling-spot-math">spot math</a> chose on-demand for this launch</td>
 </tr>
 <tr>
 <td><code>resources.any_of</code></td>
-<td>With <code>serve.regions</code>: one <code>infra: &lt;cloud&gt;/&lt;region&gt;</code> for each pair SkyPilot's catalog has these GPUs in (at the spot or on-demand price, per <code>use_spot</code>), among <code>serve.clouds</code> if set. So a region goes only with its own cloud, and the launch goes exactly where the expected price came from. Without regions: one <code>infra: &lt;cloud&gt;</code> per cloud in <code>serve.clouds</code>. With neither: left out, and SkyPilot picks the cheapest offer among the clouds <code>sky check</code> enables that can run it (Docker images, autodown and ports: it skips the others)</td>
+<td>With <code>serve.regions</code>: one <code>infra: &lt;cloud&gt;/&lt;region&gt;</code> for each pair SkyPilot's catalog has these GPUs in (at the spot or on-demand price, per <code>use_spot</code>), among <code>serve.clouds</code> if set. So a region goes only with its own cloud, and the launch goes exactly where the expected price came from. Without regions: one <code>infra: &lt;cloud&gt;</code> per cloud in <code>serve.clouds</code>; after a preemption, one <code>infra: &lt;cloud&gt;/&lt;region&gt;</code> for each pair the catalog has, but the one set aside. With neither: left out, and SkyPilot picks the cheapest offer among the clouds <code>sky check</code> enables that can run it (Docker images, autodown and ports: it skips the others)</td>
 </tr>
 <tr>
 <td><code>resources.image_id</code></td>
@@ -8675,6 +8955,324 @@ take it; sessions already there move too. A saturated GPU that's a model's only 
 requests, which wait in vLLM, until <code>max_waiting</code> (default 32) per replica are waiting. Set <code>max_concurrency</code> so gateways see saturation
 within seconds instead of at the controller's next sample. Details:
 <a href="#how-it-decides-when-a-gpu-is-full">When a GPU is full</a>.</p>
+<h3 id="gpu-autoscaling-transcription-on-gpus">Transcription on GPUs</h3>
+<p>A self-hosted deployment can serve a speech-to-text model as well as a chat model: <code>serve.model</code> names a model of
+<code>kind: transcription</code> whose <code>hf_id</code> vLLM serves, and that model's <code>routes</code> list the deployment next to the APIs it
+overflows to. Requests come in on <code>/v1/audio/transcriptions</code> (<a href="#routing-speech-to-text">03</a>); live audio on
+<code>/v1/realtime</code> is the streaming change's, which routes a session to a replica first and the APIs after, the same way.</p>
+<p><strong>Models vLLM serves for transcription</strong> (vLLM's supported-models page, read 12 December 2026):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th><code>hf_id</code></th>
+<th>What vLLM needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Whisper large-v3, large-v3-turbo</td>
+<td><code>openai/whisper-large-v3</code>, <code>openai/whisper-large-v3-turbo</code></td>
+<td>nothing: the transcription task comes from the model's config</td>
+</tr>
+<tr>
+<td>Voxtral Mini, Small</td>
+<td><code>mistralai/Voxtral-Mini-3B-2507</code>, <code>mistralai/Voxtral-Small-24B-2507</code></td>
+<td><code>--tokenizer-mode mistral --config-format mistral --load-format mistral</code> (the model card's command; vLLM 0.10 or later, <code>vllm[audio]</code>; about 9.5 GB of GPU memory for Mini in bf16)</td>
+</tr>
+<tr>
+<td>Voxtral Mini Realtime (streams over <code>/v1/realtime</code>)</td>
+<td><code>mistralai/Voxtral-Mini-4B-Realtime-2602</code></td>
+<td><code>--tokenizer-mode mistral</code>, <code>mistral-common[audio]</code> in the image</td>
+</tr>
+<tr>
+<td>Qwen3-ASR (and its realtime variant)</td>
+<td><code>Qwen/Qwen3-ASR-1.7B</code>, <code>Qwen/Qwen3-ASR-0.6B</code></td>
+<td>the realtime one isn't detected from its config: <code>--hf-overrides '{"architectures":["Qwen3ASRRealtimeGeneration"]}'</code> in <code>vllm_args</code></td>
+</tr>
+<tr>
+<td>Others listed there</td>
+<td>Granite Speech, Canary, Cohere Transcribe, GLM-ASR, Nemotron Transcribe, ...</td>
+<td>see vLLM's page</td>
+</tr>
+</tbody>
+</table></div>
+<p>The controller writes the Voxtral flags itself (<code>gpu.speech_args</code>) unless <code>vllm_args</code> already sets them, and leaves
+out the chat-only ones (<code>--enable-prefix-caching</code>, <code>--scheduling-policy priority</code>, <code>--enable-prompt-tokens-details</code>):
+one clip per request has no prefix to share. vLLM refuses audio longer than 600 s and uploads over 25 MB by default
+(<code>VLLM_MAX_AUDIO_DECODE_DURATION_S</code>, <code>VLLM_MAX_AUDIO_CLIP_FILESIZE_MB</code>); a longer file fails on the GPU and the next
+route takes it.</p>
+<p><strong>The image: one that decodes audio.</strong> A speech model's deployment with no <code>image</code> of its own gets
+<code>vllm/vllm-openai:v0.32.0</code> (<code>config.SPEECH_IMAGE</code>), not the <code>-cu129</code> image chat models get. From vLLM's source at
+v0.32.0 (read 12 December 2026):</p>
+<ul>
+<li><code>vllm/entrypoints/speech_to_text/base/serving.py</code> decodes the upload with <code>vllm.multimodal.media.audio.load_audio</code>,
+  whose default backend tries torchcodec, then soundfile, then PyAV, moving on only when one can't be imported.</li>
+<li><code>requirements/cuda.txt</code> installs <code>torchcodec &gt;= 0.14</code>; soundfile and PyAV come only with the <code>vllm[audio]</code> extra
+  (<code>setup.py</code>), and <code>docker/Dockerfile</code> doesn't install that extra. It does install <code>ffmpeg</code>, which torchcodec needs.</li>
+<li>So in vLLM's image torchcodec is the only decoder. In the <code>-cu129</code> build it's a CUDA 13 build that can't load
+  (<code>libcudart.so.13</code> is missing), the gate removes it (<a href="#gpu-autoscaling-configuring-a-self-hosted-model">above</a>), and no decoder is
+  left: every transcription would fail. The CUDA 13 build has the library its torchcodec was built for.</li>
+</ul>
+<p>The CUDA 13 image wants driver 580 or newer; on an older one the gate starts vLLM with NVIDIA's forward compatibility
+libraries, which data-center GPUs (L4, A10G, L40S) support. An <code>image</code> you set is kept as it is. <strong>Voxtral</strong> also needs
+<code>mistral_common[audio]</code>, which vLLM's images don't have (<code>requirements/common.txt</code> has <code>mistral_common[image]</code>): a
+Voxtral deployment on SkyPilot or Kubernetes is refused until <code>image</code> names one you built
+(<code>FROM vllm/vllm-openai:v0.32.0</code> and <code>RUN uv pip install --system 'mistral_common[audio]'</code>). Nothing here has
+transcribed audio on a real GPU yet: run <code>scripts/skypilot_check.py</code> against the image first.</p>
+<p><strong>Demand and capacity are in audio, not tokens.</strong> For a transcription deployment the controller reads the ledger's
+<code>units</code> (seconds of audio heard) instead of tokens:</p>
+<pre><code>audio_per_second  = addressable audio seconds from files / window seconds        (max of 1 h and 4 × 15 min)
+streams           = addressable audio seconds from live streams / window seconds  (streams open at once, on average)
+demand_per_hour   = (audio_per_second + streams) × 3600 × overflow price per second
+                    overflow price: the cheapest per-second price among the model's API routes
+                    (only HIPAA-eligible ones when the deployment is); without one, what the requests cost
+load (replicas)   = audio_per_second / capacity_audio_seconds_per_second + streams / capacity_streams
+by_load           = ceil(load / target_utilization)
+</code></pre>
+<p>The rest of <a href="#gpu-autoscaling-the-break-even-test">the break-even test</a> is unchanged: each replica must pay for itself, and one not
+running yet must also pay back its cold start. Valuing audio at the overflow API's price keeps the value from dropping
+when the GPU starts taking the traffic (a GPU route has no price), as addressable demand does for chat. A live
+session's ledger row says <code>stream: true</code> and carries its audio seconds in <code>units</code>; that's what the streaming change
+writes. One replica's capacity is set on the backend, and should be measured on your audio:</p>
+<pre><code class="language-yaml">    capacity_audio_seconds_per_second: 60   # seconds of audio transcribed per second from files (default 60)
+    capacity_streams: 32                    # live streams at once (default 32)
+</code></pre>
+<p>A file goes to a warm replica first (its route has no price: the GPU is already paid for), and to the API when the
+deployment isn't warm, its replicas fail, or it's full: <code>max_concurrency</code> requests in flight per replica, as this
+gateway counts them.</p>
+<p><strong>Example: Whisper on an AWS L4 (g6) on spot, 7am to 7pm Eastern on weekdays, overflowing to an API under a BAA.</strong></p>
+<pre><code class="language-yaml">backends:
+  gpu-whisper:
+    kind: self_hosted
+    format: openai
+    hipaa: true                             # the data policy's flag: only with everything in &quot;HIPAA on self-hosted GPUs&quot;
+    gpu_cost_per_hour: 0.80                 # fallback only: SkyPilot's catalog prices the replica
+    capacity_audio_seconds_per_second: 60   # measure it: audio seconds one L4 transcribes per second
+    capacity_streams: 32
+    max_concurrency: 16                     # beyond this many files in flight per replica, the API takes the next
+    serve:
+      provisioner: skypilot
+      model: whisper-turbo
+      accelerators: [&quot;L4:1&quot;, &quot;A10G:1&quot;, &quot;L40S:1&quot;]   # L4 is AWS's g6, A10G g5, L40S g6e; the spot math picks
+      capacity_factors: {A10G: 0.8, L40S: 2.0}     # each type's capacity against the L4's: measure them
+      clouds: [aws]                         # required with hipaa: true
+      regions: [us-east-1, us-east-2]       # the spot math moves a preempted replica between these
+      use_spot: true
+      on_demand_fallback: true              # on-demand when spot doesn't pay and on-demand does
+      image: vllm/vllm-openai:v0.32.0       # a torchcodec that loads (see above); pin what you've tested
+      ssh_tunnel: always                    # audio never crosses the internet in plain HTTP
+      disk_size_gb: 100
+      cold_start_minutes: 8
+      max_replicas: 3
+      schedule: {tz: America/New_York, weekdays: mon-fri, hours: &quot;07:00-19:00&quot;, min_replicas: 1}
+      holidays: [2026-12-25, 2027-01-01]
+      schedule_outside: off                 # no GPU at night or on weekends: the API takes it all
+  azure-openai-baa:                         # Azure OpenAI, under your Microsoft BAA
+    format: openai
+    hipaa: true
+    base_url: ${AZURE_OPENAI_ENDPOINT}/openai/v1
+    auth: {type: api_key, header: api-key, value_env: AZURE_OPENAI_API_KEY}
+
+models:
+  whisper-turbo:
+    kind: transcription
+    hf_id: openai/whisper-large-v3-turbo    # or mistralai/Voxtral-Mini-3B-2507: its flags are added for you
+    routes:
+      - {backend: gpu-whisper, model: whisper-large-v3-turbo}
+      - {backend: azure-openai-baa, model: whisper, price: {per_second: 0.0001}}   # $0.006 a minute: check your agreement
+</code></pre>
+<p>At $0.0001 a second, one replica at an assumed $0.35 an hour on spot ($0.42 with the 20% margin) breaks even at 1.2
+audio seconds a second, a fiftieth of its assumed capacity. Inside the window the replica is kept whatever the traffic;
+the spot math chooses spot or on-demand for it, and moves it after a preemption.</p>
+<h3 id="gpu-autoscaling-schedules">Schedules</h3>
+<p><code>serve.schedule</code> keeps replicas warm by the clock. Each window has a timezone, weekdays, hours and how many replicas
+it keeps warm:</p>
+<pre><code class="language-yaml">    serve:
+      schedule:
+        - {tz: America/New_York, weekdays: mon-fri, hours: &quot;07:00-19:00&quot;, min_replicas: 1}
+        - {tz: America/New_York, weekdays: sat, hours: &quot;09:00-13:00&quot;, min_replicas: 1}
+      holidays: [2026-12-25, 2027-01-01]   # no window opens on these dates (in each window's timezone)
+      schedule_outside: demand             # demand (default): the break-even test decides; off: no GPU at all
+</code></pre>
+<ul>
+<li><strong>Inside a window</strong> the deployment runs at least its <code>min_replicas</code>, whatever the demand, and starts them without
+  the usual wait for demand. Demand can add more, up to <code>max_replicas</code>.</li>
+<li><strong>Warm-up.</strong> A window counts from the expected cold start before it opens (the average of the last starts, else
+  <code>cold_start_minutes</code>), so the replicas are ready at 07:00, not 07:12.</li>
+<li><strong>Outside every window</strong> the deployment follows demand (<code>schedule_outside: demand</code>, with <code>min_replicas</code> as usual), or
+  runs no GPU at all (<code>off</code>; an admin's pin still starts one). The replicas a window kept go the way demand going away
+  does: after <code>scale_up_after_minutes</code> and <code>hold_minutes</code>, with drain (with <code>off</code>, drained at once).</li>
+<li><strong>Time zones</strong> are IANA names, and every edge is worked out in the window's own zone (Python's <code>zoneinfo</code>), so a
+  window opens at 07:00 New York time on both sides of a daylight-saving change (11:00 UTC in summer, 12:00 in winter).
+  <code>weekdays</code> takes <code>mon-fri</code>, <code>sat-sun</code>, <code>fri-mon</code> (wraps), <code>mon,wed,fri</code>, <code>daily</code> or a list. Hours ending before they
+  start run past midnight, into the next day; <code>24:00</code> is midnight.</li>
+</ul>
+<p>The deployment's record has <code>schedule</code>: the replicas kept warm now, whether it's in a window or warming up, how long
+the window still runs, and the next change (when, and to how many). The GPUs page shows it on the "Schedule" line.
+Inside a window, its remaining time is also the horizon the <a href="#gpu-autoscaling-spot-math">spot math</a> judges a start over.</p>
+<h3 id="gpu-autoscaling-spot-math">Spot math</h3>
+<p>With <code>use_spot: true</code> on SkyPilot, each replica the controller is about to start goes on spot, on-demand, or nowhere
+(the APIs keep the traffic), by what it's expected to save over its expected life against what its start costs
+(<code>spot.py</code>):</p>
+<pre><code>cost            = price × (1 + margin)                       an hour
+value           = API $/h of the traffic this replica would take: its share of the demand,
+                  capped by one replica's capacity at target_utilization
+savings_rate    = value − cost
+λ               = preemptions an hour (below); 0 for on-demand
+c               = the expected cold start, in hours
+H               = the demand horizon: what's left of the schedule window, else hold_minutes
+expected_life   = e^(−λc) × (1 − e^(−λH)) / λ                (H when λ = 0)
+start_cost      = cost × (1 − e^(−λc)) / λ                   (c × cost when λ = 0)
+expected_gain   = savings_rate × expected_life − start_cost  start when &gt; 0
+breakeven       = start_cost / savings_rate                  minutes of life it must serve to pay for its start
+</code></pre>
+<p><code>e^(−λc)</code> is the chance it gets through its start without being preempted, and <code>(1 − e^(−λH))/λ</code> is E[min(T, H)], the
+expected time it then serves: the honest form of "min(horizon, time to preemption)". With λ = 0 and H = <code>hold_minutes</code>
+this is exactly the break-even test's rule for a start, so on-demand and spot are judged alike.</p>
+<p><strong>Which one.</strong> Spot when its gain is positive and higher than on-demand's; on-demand when that's the one that pays
+(or pays more) and <code>on_demand_fallback</code> is on (default); else the APIs. A replica a schedule or <code>min_replicas</code> requires
+starts whatever the math says: on the cheaper per hour of service, a spot price plus λ × its start cost (each
+preemption pays a start again) against the on-demand price.</p>
+<p><strong>λ, preemptions an hour.</strong> <code>serve.spot_interruption_per_hour</code> when set. Otherwise each cloud's published figure, as
+an hourly rate:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cloud</th>
+<th>What's published</th>
+<th>λ used</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AWS</td>
+<td>The <a href="https://aws.amazon.com/ec2/spot/instance-advisor/">Spot Instance Advisor</a>'s frequency of interruption: the share of capacity Spot reclaimed over the trailing month, in bands &lt;5%, 5-10%, 10-15%, 15-20%, &gt;20% (<a href="https://spot-bid-advisor.s3.amazonaws.com/spot-advisor-data.json">its data</a>, read 12 December 2026: g6.xlarge and g6.4xlarge in us-east-1 and us-west-2, g6.2xlarge in us-west-2, g5.xlarge in us-east-1, us-east-2 and us-west-2 were all in the &gt;20% band)</td>
+<td>&gt;20% a month taken as 50%: −ln(0.5) / 730 h ≈ 0.00095</td>
+</tr>
+<tr>
+<td>Azure</td>
+<td>The <a href="https://learn.microsoft.com/azure/virtual-machines/spot-vms">eviction rate</a> shown per size and region: the chance of an eviction within the next hour, from the last 7 days, in bands 0-5% … 20+%</td>
+<td>the top of the lowest band, 0.05</td>
+</tr>
+<tr>
+<td>GCP</td>
+<td>No rate published; <code>gcloud beta compute advice capacity-history</code> gives a daily preemption rate per zone, which isn't a hazard</td>
+<td>assumed one a day, 1/24</td>
+</tr>
+<tr>
+<td>Others</td>
+<td>nothing published</td>
+<td>0.05</td>
+</tr>
+</tbody>
+</table></div>
+<p>These are a starting point. The controller counts its own: every spot replica-hour, and every preemption (a spot replica
+that was serving and disappeared, or came back STOPPED or INIT, without the controller taking it down), per cloud, in the
+deployment's record (<code>spot_exposure</code>) and the GPU activity log (<code>preempted</code>). The rate used is the published one updated
+by what this install has seen, a Gamma-Poisson mean, with both counts halved every 14 days:</p>
+<pre><code>λ = (λ_published × 48 + preemptions seen) / (48 + spot hours seen)
+</code></pre>
+<p>So the published figure counts as 48 spot hours of evidence; a week of this install's own running outweighs it.</p>
+<p><strong>After a preemption.</strong> SkyPilot notices it at the next status (the first thing every cycle), logs it, sets the
+(cloud, region) it happened in aside for 60 minutes, and holds the replica instead of launching it again on the spot.
+The controller then counts the preemption and does the math again in the same cycle, with the new λ and the next
+offers (the cheapest spot offer outside the region set aside, and on-demand):</p>
+<ul>
+<li>spot still pays: launched again on spot, with <code>any_of</code> listing only the other (cloud, region) pairs, so SkyPilot
+  places it somewhere else in the allowed list (a region in another cloud, when <code>clouds</code> names more than one);</li>
+<li>only on-demand pays (or the replica is required and on-demand is cheaper): launched on-demand;</li>
+<li>neither: not launched. The other replicas keep serving; when none is left, the deployment stops and the APIs take
+  the traffic (reason: <code>preempted; not started again: ...</code>).</li>
+</ul>
+<p>A STOPPED or INIT cluster (Azure, Nebius) is torn down first, as before, and launched again at the next cycle. The set
+aside region is used again after an hour, or at once when it's the only place left. With several GPU types, the others
+are tried too (<a href="#gpu-autoscaling-other-gpu-types">below</a>).</p>
+<h4 id="gpu-autoscaling-other-gpu-types">Other GPU types</h4>
+<p><code>accelerators</code> can list several GPU types, each with the same GPU count, on SkyPilot: <code>["L4:1", "A10G:1", "L40S:1"]</code>.
+The first is the one <code>capacity_*</code> is measured on; <code>capacity_factors</code> says what each other type carries against it, by
+GPU name (<code>{A10G: 0.8, L40S: 2.0}</code>; a type not named counts 1). A single string works as before.</p>
+<ul>
+<li><strong>The math, per type.</strong> Each type gets its own spot and on-demand offer from SkyPilot's catalog (cheapest in the
+  allowed clouds and regions, but those set aside), its own value (its share of the demand, with the load divided by
+  its factor), and the same formulas. The option that saves the most wins; a replica a schedule requires, when none
+  pays, goes on the cheapest hour of service per unit of capacity. The record's <code>spot</code> has <code>accelerator</code>, <code>ranking</code>
+  and <code>options</code> (each type's mode, prices and expected savings).</li>
+<li><strong>The launch.</strong> The chosen type first, then the other types that pay, best first, as SkyPilot's <code>ordered</code>
+  candidates (tried in turn): each type in each of its places, cheapest first, when regions are set or one is set aside
+  after a preemption, else in each allowed cloud. With one type, <code>any_of</code> as before.</li>
+<li><strong>Sizing.</strong> Replicas are counted in the chosen type: its price, and the capacity times its factor. A deployment whose
+  replicas run on different types is sized as if they were all the chosen one.</li>
+<li>Kubernetes and static deployments take one type (a node is what it is).</li>
+</ul>
+<p><strong>Where it shows.</strong> Every decision's math is in the deployment's record (<code>spot</code>: the mode, both options' price, savings
+an hour, expected life, mean hours to preemption, start cost, expected savings and break-even minutes, the hazard and its
+source, the regions set aside) and, on a start or a launch after a preemption, in its <code>reason</code>, which goes to the activity
+log and the alert:</p>
+<pre><code>break-even for 1 replica(s); spot: traffic worth $1.80/h for 718 min; spot $0.35/h: saves $1.38/h × 714 min expected
+life (preempted every 1053 h on average) − $0.08 start = $16.33, breaks even after 4 min; on-demand $0.80/h: saves
+$0.84/h × 718 min expected life − $0.19 start = $9.86, breaks even after 14 min
+</code></pre>
+<p>(Whisper on one L4 at an assumed $0.35 spot and $0.80 on-demand, 10 audio seconds a second worth $1.80/h at
+$0.003 a minute, with 718 minutes of the window left. The prices are examples: the controller uses SkyPilot's catalog.)</p>
+<p>The GPUs page shows it on the "Spot math" line, the whole reason in its tooltip.</p>
+<h3 id="gpu-autoscaling-hipaa-on-self-hosted-gpus">HIPAA on self-hosted GPUs</h3>
+<p>A self-hosted deployment is used for a team under the HIPAA data policy only when its backend says <code>hipaa: true</code> (the
+data policy's backend flag; the policy is enforced per team by the gateway). Saying so is a statement about how you run
+it. What Merit Order checks, and refuses without:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Provisioner</th>
+<th>Refused when the configuration is loaded unless</th>
+<th>Checked before each launch</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SkyPilot</td>
+<td><code>clouds: [aws]</code>, and <code>ssh_tunnel: always</code> or <code>private_network: true</code></td>
+<td>SkyPilot's own config, read as a launch reads it, for every region allowed: <code>aws.disk_encrypted: true</code>, and <code>aws.use_internal_ips: true</code> unless <code>ssh_tunnel: always</code>. Neither can be set per task (SkyPilot's <code>OVERRIDEABLE_CONFIG_KEYS_IN_TASK</code> doesn't list them), so the launch is refused, with the reason on the deployment</td>
+</tr>
+<tr>
+<td>Kubernetes</td>
+<td><code>private_network: true</code>: the gateways run in the cluster (pods are reached over plain HTTP)</td>
+<td>nothing more: encrypted volumes are your storage class's</td>
+</tr>
+<tr>
+<td>static</td>
+<td>every URL is <code>https://</code>, or <code>private_network: true</code></td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+<p>What it takes besides:</p>
+<ul>
+<li><strong>A BAA with the cloud, covering what runs.</strong> AWS signs one (AWS Artifact) and lists Amazon EC2 and Amazon EBS among
+  its HIPAA-eligible services; spot instances are EC2. Run under the account the BAA covers.</li>
+<li><strong>SkyPilot on AWS only.</strong> A <code>hipaa</code> backend that SkyPilot launches must say <code>clouds: [aws]</code>, or the configuration is
+  refused: <code>any_of</code> would otherwise place a replica wherever is cheapest. The weights cache volume can't be used there
+  (SkyPilot has volumes on Kubernetes and RunPod only).</li>
+<li><strong>Lambda and RunPod: not unless they sign a BAA with you.</strong> Lambda's own documents say nothing of a BAA (12 December
+  2026: only third-party articles claim one). RunPod says it supports HIPAA workloads on its Secure Cloud and signs
+  custom agreements, a BAA among them, for a committed spend of $3,000 a month or more
+  (<a href="https://contact.runpod.io/hc/en-us/articles/50120688006163">its help center</a>). Merit Order can't check that a
+  SkyPilot launch on RunPod lands on Secure Cloud, so it launches HIPAA replicas on AWS only. With a BAA from another
+  provider and machines you control there, run them on Kubernetes or <code>static</code> instead.</li>
+<li><strong>Encrypted disks.</strong> Set <code>aws: {disk_encrypted: true}</code> in SkyPilot's config where the controller runs (it encrypts
+  the boot disk of every AWS instance SkyPilot launches; checked before each launch), and turn on EBS encryption by
+  default in each region you allow (<code>aws ec2 enable-ebs-encryption-by-default --region ...</code>).</li>
+<li><strong>Encrypted in transit.</strong> A replica's gate listens on plain HTTP behind its key. Audio must not cross the internet
+  that way: <code>ssh_tunnel: always</code> (the controller's SSH tunnel carries it), or the controller and gateways in the VPC
+  the replicas launch into with SkyPilot's <code>aws.use_internal_ips: true</code> and <code>private_network: true</code>. On the API side,
+  the overflow route's backend must be one under your BAA and say <code>hipaa: true</code>; the controller values the demand at
+  that route's price.</li>
+<li><strong>No audio in logs.</strong> vLLM's request logging can't be turned on (<code>vllm_args</code> refuses it); the gate keeps only vLLM's
+  last output lines, which hold no request content with logging off; the ledger keeps seconds and cost, never audio.
+  Transcripts the response cache keeps, and what the gateway may store, follow the team's data policy.</li>
+<li><strong>Kubernetes and static.</strong> Yours to place: nodes under your BAA, encrypted volumes, a network the audio stays in,
+  and no request logging.</li>
+</ul>
 <h3 id="gpu-autoscaling-inside-the-gpu-pool">Inside the GPU pool</h3>
 <ul>
 <li><strong>Continuous batching</strong> is the engine's job (vLLM / SGLang). The gateway sends concurrently and
@@ -8694,7 +9292,8 @@ within seconds instead of at the controller's next sample. Details:
 <li><strong>The vLLM command</strong> is the same on SkyPilot and Kubernetes: <code>vllm serve &lt;hf_id&gt; --host 0.0.0.0 --port 8000</code>
   (behind llm-d, the pool's target port; on SkyPilot <code>--host 127.0.0.1 --port 8001</code>, behind the gate) <code>--served-model-name &lt;the route's model id&gt; --tensor-parallel-size &lt;GPUs in accelerators&gt; --enable-prefix-caching
   --scheduling-policy priority --enable-prompt-tokens-details</code>, plus <code>--kv-events-config</code> with <code>kv_events</code>, then
-  <code>vllm_args</code>. <code>served_model_name</code> overrides the name.</li>
+  <code>vllm_args</code>. <code>served_model_name</code> overrides the name. A speech model gets none of the three chat flags, and Voxtral its
+  Mistral-format flags (<a href="#gpu-autoscaling-transcription-on-gpus">Transcription on GPUs</a>).</li>
 <li><strong>Engine knobs</strong> go in <code>vllm_args</code> (e.g. <code>--max-model-len</code>, <code>--max-num-seqs</code>, <code>--max-num-batched-tokens</code>,
   speculative decoding). Prefix caching and priority scheduling are always on.</li>
 </ul></section><section id="auth-and-spend"><header class="sec-head"><span class="n">06</span><h2>Auth &amp; spend</h2></header><p>This doc covers who can call the gateway (keys, sign-in, teams and roles) and how spend is limited
@@ -9081,13 +9680,18 @@ some data away from some providers (<a href="#decisions-72-named-tiers-a-route-l
 <td><code>trains_on_data</code></td>
 <td>Whether the provider may train on what's sent; unset is unknown</td>
 </tr>
+<tr>
+<td><code>hipaa</code></td>
+<td>Whether a BAA you signed covers this backend (<a href="#auth-and-spend-hipaa">HIPAA</a>); unset is unknown, and not eligible</td>
+</tr>
 </tbody>
 </table></div>
 <p>Merit Order never guesses these: retention depends on your contract, not on the provider's name. Your own GPUs keep
 nothing and train on nothing.</p>
-<p>A request can carry the caller's policy:</p>
+<p>A request can carry the caller's policy, and a team can carry its own (<a href="#auth-and-spend-a-teams-data-policy">below</a>):</p>
 <pre><code>X-MeritOrder-Allowed-Providers: anthropic, bedrock
 X-MeritOrder-Zero-Retention: required
+X-MeritOrder-HIPAA: required
 </code></pre>
 <p>Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
 of the choice, as a team's <code>allowed_backends</code> would be. If the policy refused every route, the request is refused with
@@ -9102,6 +9706,160 @@ the request's text: <code>/v1/messages/count_tokens</code> (counted by the gatew
 sampled tool results. Where no allowed route exists, the call isn't made. <code>GET /v1/routes</code>
 shows each tier's candidates with their provider, price and these facts (with <code>source</code>: <code>config</code>, <code>self_hosted</code> or
 <code>unknown</code>), so a caller can check its policy before sending; <code>GET /v1/capabilities</code> says both are offered.</p>
+<h4 id="auth-and-spend-a-teams-data-policy">A team's data policy</h4>
+<p>A team can carry a policy of its own, applied to every request of the team whatever its headers say:</p>
+<pre><code class="language-yaml">teams:
+  clinic:
+    data_policy:
+      allowed_providers: [bedrock, azure_openai]   # default: any provider
+      zero_retention: required                     # default: optional
+      hipaa: required                              # default: optional (see HIPAA, below)
+</code></pre>
+<p>A request's headers can tighten it and never loosen it. The providers allowed are those both the team and the header
+allow, and a requirement either one sets applies. A header saying <code>optional</code>, or naming more providers, changes nothing.
+The policy is written into the request's headers once it's authenticated, so every gateway call made about the request
+carries it too: count_tokens, moderation, the work classifier, the security audit and judged labels. Refusals name the
+team (<code>data_policy: no route for this request meets team 'clinic' (with the caller's) data policy (...)</code>).
+<code>GET /v1/routes</code> shows the caller's team's policy as <code>team_data_policy</code>.</p>
+<h4 id="auth-and-spend-hipaa">HIPAA</h4>
+<p>When an application sends protected health information (PHI), for example transcripts of medical or dental visits,
+every call that carries it must go only to services covered by a Business Associate Agreement (BAA) you have signed,
+and nothing may keep a copy you didn't agree to. Merit Order enforces the routing and keeps no copy of the content
+itself. Signing the agreements and configuring the providers is your part; Merit Order can't check either.</p>
+<p><strong>Backends.</strong> A backend is HIPAA-eligible only when you say so:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Backend setting</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hipaa</code></td>
+<td><code>true</code> when a BAA you signed covers this backend's account <strong>and</strong> the service is on the provider's HIPAA-eligible list. <code>false</code> if not. Unset is unknown, and unknown isn't eligible</td>
+</tr>
+<tr>
+<td><code>batch.hipaa</code></td>
+<td><code>true</code> when the BAA covers the provider's batch API as well (and, for Bedrock and Vertex AI, the batch bucket is in the covered account). Batches that require HIPAA go only where this is true. Your own GPUs' batch work runs on the deployment, under the backend's <code>hipaa</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Merit Order never infers eligibility from the provider's name: one account can be covered and another not, and
+providers cover named services, not everything they offer. Your own GPUs are no exception. They keep nothing, but the
+machines, disks and network under them must be covered too (by your cloud provider's BAA, or your own controls), so a
+self-hosted backend is eligible only when you set <code>hipaa: true</code>.</p>
+<p><strong>What you do for each provider</strong> (read each page yourself; coverage changes):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Provider</th>
+<th>What to do</th>
+<th>Official page</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI (<code>openai</code>)</td>
+<td>An organization admin accepts OpenAI's BAA in the API Platform settings (Settings → Organization → General, HIPAA compliance support; self-serve needs some API usage history). Check OpenAI's list of HIPAA-eligible products and functionality for which endpoints are covered, and agree zero data retention for them where it requires it; then set <code>zero_retention: true</code> too</td>
+<td><a href="https://help.openai.com/en/articles/8660679-how-can-i-get-a-business-associate-agreement-baa-with-openai">How can I get a BAA with OpenAI?</a></td>
+</tr>
+<tr>
+<td>Azure OpenAI, Azure AI Speech (<code>azure_openai</code>, <code>foundry</code>)</td>
+<td>Microsoft's BAA is part of the Product Terms / Data Protection Addendum for Azure; confirm the service you use (Azure OpenAI in Foundry, Azure AI Speech) is in scope for HIPAA</td>
+<td><a href="https://learn.microsoft.com/en-us/compliance/regulatory/offering-hipaa-hitech">Microsoft: HIPAA and HITECH</a></td>
+</tr>
+<tr>
+<td>AWS Bedrock, Amazon Transcribe (<code>bedrock</code>)</td>
+<td>Accept the AWS BAA in AWS Artifact for the account, and use only services on AWS's HIPAA-eligible list (Bedrock and Transcribe are on it)</td>
+<td><a href="https://aws.amazon.com/compliance/hipaa-compliance/">AWS HIPAA compliance</a>, <a href="https://aws.amazon.com/compliance/hipaa-eligible-services-reference/">HIPAA eligible services</a></td>
+</tr>
+<tr>
+<td>Google Vertex AI, Speech-to-Text (<code>vertex</code>, <code>gemini</code>)</td>
+<td>Accept Google Cloud's BAA for the project's account, and check the product is on Google's covered list (Speech-to-Text is; Google lists its generative AI under its current Agent Platform names). Don't opt into Speech-to-Text data logging. The Gemini Developer API (<code>generativelanguage.googleapis.com</code>) isn't Google Cloud: check it separately</td>
+<td><a href="https://docs.cloud.google.com/docs/security/compliance/hipaa">Google Cloud: HIPAA</a></td>
+</tr>
+<tr>
+<td>Anthropic (<code>anthropic</code>)</td>
+<td>The organization's Primary Owner signs Anthropic's BAA, then asks Anthropic's sales team to turn it on for the API. Covered models keep data for 30 days, not zero, so leave <code>zero_retention</code> unset (a team that requires both reaches no Anthropic backend). Anthropic's BAA leaves out its Batch, Files and Skills APIs, code execution and web fetch: don't set <code>batch.hipaa</code> on an Anthropic backend</td>
+<td><a href="https://privacy.claude.com/en/articles/8114513-business-associate-agreements-baa-for-commercial-customers">Anthropic: BAAs for commercial customers</a></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Requiring it.</strong> The header <code>X-MeritOrder-HIPAA: required</code> requires HIPAA for one request. For an application that
+handles PHI, set it on the team instead, so a key on that team can't reach an uncovered backend through a missing
+header:</p>
+<pre><code class="language-yaml">teams:
+  clinic-transcription:
+    data_policy:
+      hipaa: required
+backends:
+  bedrock-us:
+    hipaa: true          # your AWS BAA covers this account
+  azure-speech:
+    hipaa: true          # Microsoft's BAA, Azure AI Speech
+</code></pre>
+<p>Give the application its own key on that team.</p>
+<p><strong>What happens when HIPAA is required:</strong></p>
+<ul>
+<li><strong>Routing.</strong> Every endpoint sends the request only to backends with <code>hipaa: true</code>: chat in every format
+  (<code>/v1/messages</code>, <code>/v1/chat/completions</code>, <code>/v1/responses</code> and its WebSocket), <code>/v1/messages/count_tokens</code>,
+  embeddings, OCR, transcription, speech, images, rerank and batches. With none, the request is refused with
+  <code>403 data_policy:</code>, naming each backend and why. If a covered backend is only down, the answer is a <code>503</code>, as for any
+  data policy.</li>
+<li><strong>Tools the provider runs.</strong> A request with a tool the provider runs on its side is refused with <code>403 data_policy</code>,
+  since BAAs often leave these services out. That covers Anthropic's web search, web fetch and code execution, <code>mcp_servers</code>
+  and <code>container</code>, OpenAI's hosted tools (web search, file search, code interpreter, remote MCP and others), and
+  <code>web_search_options</code>. Tools your client runs itself (functions, custom tools, Codex's shell, Claude Code's tools) are
+  fine.</li>
+<li><strong>Nothing kept by the gateway:</strong></li>
+<li><a href="#caching-and-sessions">response cache</a>: not read or written.</li>
+<li>stored responses: <code>store: true</code>, <code>background</code>, <code>previous_response_id</code>, <code>conversation</code> and <code>item_reference</code> are
+    refused with <code>403 data_policy</code>. A <code>/v1/responses</code> turn that doesn't say <code>store</code> isn't stored: the gateway sends
+    <code>store: false</code>, so the provider keeps nothing either.</li>
+<li>conversations: <code>/v1/conversations</code> refuses to create or add items.</li>
+<li>judged labels: no sample is taken.</li>
+<li>work labels: no sample is taken, since a label adds the prompt's embedding to a stored centroid.</li>
+<li>model compression: not used, since its service isn't a backend the policy can check. Rule-based compression runs
+    in the gateway and still applies.</li>
+<li>learned router: its row keeps no hashed words of the prompt and no hash of its working directory.</li>
+</ul>
+<p>A team with <code>hipaa: required</code> can't also turn on the response cache, stored responses or judged labels: the
+  configuration doesn't load. Its settings say what happens.
+- <strong>The gateway's own calls</strong> go only to covered backends, or aren't made: moderation (its backend must be covered, or
+  the check is skipped, or refused in <code>refuse</code> mode), the work classifier's embedding, the security audit's check,
+  count_tokens.
+- <strong>Errors.</strong> Providers' error messages can quote the request. For a HIPAA request, or any request to a backend with
+  <code>hipaa: true</code>, the ledger's <code>error</code>, log lines, outage alerts and the outage message other callers see say
+  <code>(the provider's message is withheld: HIPAA)</code> in place of the provider's words. The caller still gets the provider's
+  message in its own response.</p>
+<p><strong>What the gateway never keeps, HIPAA or not:</strong> the ledger has no request or response text: token counts, costs, model
+and backend names, tags (what callers send in <code>X-MeritOrder-Tags</code>: don't put PHI there), the error and the routing
+reason, which names rules, not words. Logs and metrics carry no content.</p>
+<p><strong>Hashes of the content.</strong> Two hashes of a request's text are kept to route its session:
+- the session's id, when the request sends no session header: a hash of the person's id, the system prompt and the first
+  message, kept on the ledger and in Redis;
+- its prefix hash, kept in Redis, which shows when a client rewrote its history.</p>
+<p>For a HIPAA request both are keyed BLAKE2b, so nobody without the key can check a guessed text against them. The key is
+the learned router's feature key: <code>MERITORDER_FEATURE_KEY</code>, else one the gateway makes once and keeps in Postgres. Keep
+it out of the database by setting the variable. Other requests keep their plain hashes, so their sessions carry on
+across an upgrade. Sending <code>X-Session-Id</code> (or Claude Code's or Codex's own) avoids the session hash altogether.
+Model compression is skipped under HIPAA, so its cache keys (hashes of tool results) aren't made. Redaction markers are
+short hashes of the secret they replace.</p>
+<p><strong>Batches under HIPAA.</strong> A batch can't work without the gateway holding some of its content for a while:
+- the uploaded file, until it's submitted, when it's deleted;
+- results of work on your own GPUs, until they're read.</p>
+<p>The gateway keeps these encrypted (<code>MERITORDER_BATCH_KEY</code>) in Postgres or your bucket, so that storage must be covered
+by your BAA too. Bedrock's and Vertex AI's input and output sit in the bucket you name, and the other providers keep
+results until they're deleted.</p>
+<p>A batch made under HIPAA is tagged <code>data_policy: hipaa</code>. It and everything it left (at the gateway, in the buckets, at
+the providers) is deleted <code>batches.hipaa_retention_days</code> after it ends: 1 day by default, if that's shorter than
+<code>batches.retention_days</code>. An upload made under HIPAA and never used goes after the same time. The worker deletes them
+on its hourly pass, so collect the results within the day.</p>
+<p>Without batches, a HIPAA request leaves no copy of its content in the gateway.</p>
+<p><code>GET /v1/routes</code> shows <code>hipaa</code> on every route, and <code>GET /v1/capabilities</code> lists the covered routes by model under
+<code>hipaa.eligible_routes</code>. In the console, <strong>Backends</strong> shows each backend's provider and HIPAA status, <strong>Models</strong>
+marks covered routes, and the configuration editor has both settings, plus the team's data policy.</p>
 <h3 id="auth-and-spend-request-screening">Request screening</h3>
 <p>Agents read web pages, run commands and edit files on someone's machine, and the gateway sees every tool call they
 make and every result they send back. Request screening reads those and records what a security team would want to
@@ -11357,6 +12115,37 @@ as before (recorded, status 499) and everything else here still holds.</p>
 stream, the stream is cut after the shutdown time and its row is in the ledger; with WebSocket turns running, one that
 ends in time is finished and its connection closed, a turn sent meanwhile is turned down, and one still running at the
 end is cut and recorded. Not checked on a cluster: the preStop hook and the endpoint timing.</p>
+<p>A live transcription session (<a href="#routing-live-sessions">03</a>) is a WebSocket too, often an hour or more. A stopping
+gateway commits the turn being heard, tells the client the time its audio is transcribed to
+(<code>meritorder.transcription.stopping</code>), and closes the session (1012) once its turns are transcribed; the client
+reconnects, the load balancer sends it to another gateway, and it sends the audio from that time on with the same
+<code>X-MeritOrder-Session</code>. A session still waiting on its provider when the shutdown time is over is cut, and its ledger
+rows are written as it closes.</p>
+<h3 id="deployment-websockets-behind-a-load-balancer">WebSockets behind a load balancer</h3>
+<p>Two endpoints are WebSockets: <code>/v1/responses</code> (Codex) and <code>/v1/realtime</code> (live transcription). Each connection is
+long-lived, carries its own state (a conversation, a session's untranscribed audio), and needs no stickiness: a client
+that reconnects can land on any gateway. What a proxy in front must do:</p>
+<ul>
+<li><strong>Pass the upgrade.</strong> An HTTP/1.1 <code>Upgrade: websocket</code> request through to the gateway. AWS's Application Load
+  Balancer, ingress-nginx and Caddy do it by themselves; a Network Load Balancer passes TCP through, so there's nothing
+  to upgrade.</li>
+<li><strong>Not cut a quiet connection.</strong> A session can go minutes without a transcript (nobody speaking), and a Codex
+  connection sits idle between turns. uvicorn pings every WebSocket every 20 seconds, and a proxy that counts frames
+  as traffic (all of the ones below) sees that, so its idle timeout only has to be above 20 seconds. Set it well above
+  anyway, in case something between drops pings: ALB, the load balancer's <code>idle_timeout.timeout_seconds</code> (default 60,
+  up to 4000); NLB, the TCP idle timeout (default 350 seconds, 60 to 6000); ingress-nginx,
+  <code>nginx.ingress.kubernetes.io/proxy-read-timeout</code> and <code>proxy-send-timeout</code> (the chart sets read to 900; send defaults
+  to 60, which the audio a session sends keeps alive); Caddy, nothing by default (<code>reverse_proxy</code> sets no stream
+  timeout; <code>stream_close_delay</code> keeps WebSockets open across a config reload).</li>
+<li><strong>Drain slowly.</strong> The target group's or Service's deregistration delay at or above <code>MERITORDER_SHUTDOWN_SECONDS</code>, so
+  a stopping gateway can finish its sessions' turns before the load balancer drops them (ALB:
+  <code>deregistration_delay.timeout_seconds</code>, default 300).</li>
+<li><strong>Not limit the message size below the audio.</strong> An <code>input_audio_buffer.append</code> of a second of audio is about 64 kB of
+  base64; the gateway takes WebSocket messages up to <code>MERITORDER_MAX_BODY_MB</code> (32 MB).</li>
+</ul>
+<p>The proxy's own limits on connections apply per gateway: each session holds one client connection, and the gateway
+holds one connection to its provider. Count sessions per gateway with <code>meritorder_transcription_sessions_open</code>, and
+scale gateways on it as on CPU; the autoscaler in the chart scales on CPU.</p>
 <h3 id="deployment-ingress-and-tls">Ingress and TLS</h3>
 <p>Merit Order is a plain HTTP service. It runs behind whatever the organization already uses: a cloud
 load balancer, an existing ingress controller, NGINX, Envoy. Nothing requires a proxy in front of
@@ -17071,7 +17860,183 @@ idle minutes, and another process asks once for itself); refusing a request with
 reasoning: leave out what can't be priced, don't fail the turn; here it can be priced).</p>
 <p><strong>Revisit if:</strong> OpenAI's reply or usage starts saying a container's size or session time (charge that); the page
 settles whether the 20-minute session or the minute is the unit (charge by the minute if the reply says how long);
-OpenAI changes the prices or sizes (change the routes; a new size has no price and isn't sent until it gets one).</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
+OpenAI changes the prices or sizes (change the routes; a new size has no price and isn't sent until it gets one).</p>
+<h3 id="decisions-111-hipaa-routing-by-the-operators-word-a-team-policy-no-header-loosens-and-no-copy-kept">111. HIPAA: routing by the operator's word, a team policy no header loosens, and no copy kept</h3>
+<p><strong>Why:</strong> A team building transcription of medical and dental visits needs every call that carries protected health
+information (PHI) to go only to services a Business Associate Agreement (BAA) covers. Decision 72's data policy was
+per request and had no such fact, so one client forgetting a header could send a visit to an uncovered backend. The
+gateway also kept content of its own (response cache, stored responses, judged-label and work-label samples, provider
+error text in the ledger and alerts).</p>
+<p><strong>How:</strong>
+- <code>hipaa: true | false</code> on a backend (unset: unknown, not eligible): a BAA you signed covers its account and the
+  service is HIPAA-eligible. Never inferred from the provider; a self-hosted backend only when you say so (the machines
+  under it must be covered too). <code>batch.hipaa</code> says the same of the provider's batch API, since coverage is per
+  service (Anthropic's BAA leaves its Batch API out).
+- <code>teams.&lt;name&gt;.data_policy</code> (<code>allowed_providers</code>, <code>zero_retention</code>, <code>hipaa</code>) applies to every request of the team;
+  <code>X-MeritOrder-HIPAA: required</code> adds it to one request. Headers combine with the team's policy and only tighten it:
+  the providers are the intersection, and a requirement either sets holds.
+- <code>datapolicy.effective_headers</code> writes the combined policy into the request's headers right after authentication (in
+  <code>respond</code>, which HTTP, the WebSocket transport and compaction share; count_tokens; embeddings; <code>media.serve</code>/<code>run</code>;
+  batch creation), so every later step and every call the gateway makes about the request sees it. Routing calls
+  <code>policy_for(team, headers)</code> too, so a path that missed the rewrite is still held to the team's policy.
+- Under HIPAA nothing is kept by the gateway, and what would keep content is refused rather than quietly done: the
+  response cache is off; stored responses (<code>store: true</code>, background, <code>previous_response_id</code>, conversations, item
+  references) and Conversations API writes are refused, and a turn that doesn't say <code>store</code> is sent <code>store: false</code>;
+  no judged-label or work-label sample, no model compression, no hashed text features for the learned router; tools the
+  provider runs are refused; provider error messages are withheld from the ledger, logs, alerts and outage messages
+  (for HIPAA requests and any <code>hipaa: true</code> backend). A HIPAA team that turns on the cache, stored responses or judged
+  labels fails validation.
+- The hashes of the content that must be kept for routing (the session fingerprint when no session header is sent, the
+  prefix hash) are keyed BLAKE2b for HIPAA requests, with the learned router's feature key (<code>MERITORDER_FEATURE_KEY</code>,
+  else one kept in the store), so a guessed text can't be checked against them. Only for HIPAA requests: keying every
+  request would give every running session a new id and prefix hash on upgrade (moved routes, cold caches, a session
+  split in two on the ledger).
+- A batch made under HIPAA is tagged <code>data_policy: hipaa</code>; it, everything it left at the providers and in the buckets,
+  and an unused upload made under HIPAA are deleted after <code>batches.hipaa_retention_days</code> (1 day) rather than
+  <code>retention_days</code> (7).
+- <code>GET /v1/routes</code> shows <code>hipaa</code> per route and the caller's <code>team_data_policy</code>; <code>GET /v1/capabilities</code> lists eligible
+  routes; the console shows HIPAA on Backends and Models, and the editor has the settings.
+- Other modules (a streaming transcription path, for one) call <code>policy_for(team, headers)</code>, <code>allows(cfg, policy)</code>,
+  <code>policy.refuses(cfg, batch=False)</code>, <code>no_content_kept(policy)</code>, <code>effective_headers</code>, <code>carried</code> and
+  <code>keepable(text, hipaa, cfg)</code>.</p>
+<p><strong>Not chosen:</strong> inferring eligibility from the address (coverage depends on the account and the service); treating
+self-hosted as eligible (it keeps nothing, but its infrastructure may not be covered); a header that can switch a
+team's policy off (one client bug reaches an uncovered backend); silently turning off a HIPAA team's cache or stored
+mode (its settings would say one thing and do another); refusing batches outright (the gateway holds the uploaded file
+sealed until it's submitted, for the shorter HIPAA retention, and sends lines only where <code>batch.hipaa</code> is true; the
+docs say that storage must be covered too); deleting a HIPAA batch as soon as its results are read (a download that
+failed half way couldn't be tried again); a random session id under HIPAA in place of the fingerprint (it would break
+session affinity; a keyed hash keeps it and can't be checked against a guess).</p>
+<p><strong>Revisit if:</strong> providers publish machine-readable BAA coverage per service; a provider's hosted tool becomes covered
+(allow it by name); batches need to run without the gateway holding the file.</p>
+<h3 id="decisions-112-gpus-for-speech-too-kept-warm-by-the-clock-and-on-spot-only-when-the-expected-savings-pay-for-the-start">112. GPUs for speech too, kept warm by the clock, and on spot only when the expected savings pay for the start</h3>
+<p><strong>Why:</strong> a user self-hosts a speech-to-text model during business hours and overflows to paid HIPAA-eligible APIs. The
+controller knew one kind of demand (chat tokens), one reason to keep a replica (demand that pays), and spot was a
+switch: <code>use_spot</code> launched on spot whatever its preemptions cost, and a preempted replica was launched again in the
+same place. A transcription replica's work is audio, a clinic's hours are known in advance, and a spot replica that's
+preempted before its 12-minute start pays back costs more than the API would have.</p>
+<p><strong>How:</strong></p>
+<ul>
+<li><strong>Demand by kind.</strong> <code>Demand</code> carries tokens for chat, and for transcription audio seconds a second from files and
+  live streams at once, read from the ledger's <code>units</code> (and <code>stream</code>). A replica's capacity is set in the same units
+  (<code>capacity_audio_seconds_per_second</code>, <code>capacity_streams</code>), and the load in replicas is what the break-even test
+  sizes by. Transcription demand is valued at the per-second price of the API the model overflows to (only the
+  HIPAA-eligible ones when the deployment is), so its value is the same whether or not the GPU served it, as decision
+  15 wants. A warm GPU takes a file first and the API the rest; full is <code>max_concurrency</code> in flight per replica.</li>
+<li><strong>Schedules.</strong> <code>serve.schedule</code>: windows with an IANA timezone, weekdays, hours and <code>min_replicas</code>; <code>holidays</code>; and
+  <code>schedule_outside: demand | off</code>. Inside a window (and the expected cold start before it), at least its replicas run
+  and start without the wait for demand; outside, demand decides or nothing runs. Edges are computed with <code>zoneinfo</code>
+  in each window's own zone, so 07:00 stays 07:00 across daylight-saving changes.</li>
+<li><strong>Spot math.</strong> For each start on SkyPilot with <code>use_spot</code>: expected gain = (API $/h of the traffic it takes, capped
+  by its capacity, − price × (1 + margin)) × e^(−λc) × (1 − e^(−λH))/λ − price × (1 + margin) × (1 − e^(−λc))/λ, with
+  λ preemptions an hour, c the cold start and H the demand horizon (the schedule window left, else <code>hold_minutes</code>).
+  Spot when its gain is positive and the larger; on-demand when that pays (<code>on_demand_fallback</code>); else the APIs. With
+  λ = 0 it's the break-even test's own start rule. λ starts from each cloud's published figure (AWS Spot Advisor's
+  monthly bands, Azure's hourly eviction rate, an assumption for GCP, which publishes none) and is updated by the
+  install's own spot hours and preemptions (a Gamma-Poisson mean, 48 hours' prior weight, halved every 14 days).</li>
+<li><strong>Preemptions.</strong> SkyPilot reports a serving spot replica that disappeared (or came back STOPPED or INIT) as
+  preempted; its (cloud, region) is set aside for an hour and the replica is held until the controller has done the
+  math again in the same cycle, which launches it on spot elsewhere, on-demand, or not at all. The math is in the
+  record (<code>spot</code>), the start's reason, and the GPUs page.</li>
+<li><strong>Other GPU types.</strong> On SkyPilot, <code>accelerators</code> may list types with the same GPU count, with <code>capacity_factors</code>
+  against the first. The math runs per type; the launch gives SkyPilot <code>ordered</code> candidates, the chosen type first and
+  then the others that pay, so a preempted replica can come back on another type as well as another region.</li>
+<li><strong>The image.</strong> A speech model's deployment with no image gets <code>vllm/vllm-openai:v0.32.0</code>: in vLLM 0.32's images
+  torchcodec is the only audio decoder (soundfile and PyAV come with the <code>vllm[audio]</code> extra, which the Dockerfile
+  doesn't install), and the <code>-cu129</code> build's torchcodec can't load. Voxtral is refused without an image of your own
+  (it needs <code>mistral_common[audio]</code>).</li>
+<li><strong>HIPAA.</strong> A self-hosted deployment counts for the HIPAA policy only when its backend says <code>hipaa: true</code> (the data
+  policy's flag), and such a backend is refused unless the path to its replicas stays off the internet in plain HTTP:
+  SkyPilot on AWS only with <code>ssh_tunnel: always</code> or <code>private_network: true</code>; Kubernetes with <code>private_network: true</code>
+  (gateways in the cluster); static servers over https or <code>private_network: true</code>. Before each SkyPilot launch, its own
+  config must set <code>aws.disk_encrypted</code> (and <code>aws.use_internal_ips</code> without the tunnel) for every allowed region; SkyPilot
+  doesn't let a task set either, so the launch is refused instead.</li>
+</ul>
+<p><strong>Not chosen:</strong> min(H, 1/λ) as the expected life (it ignores that a replica preempted early serves less, and that one
+can be preempted during its start); a fixed spot discount (the price is the catalog's; the risk is λ); SkyPilot's
+managed jobs or SkyServe for spot recovery (decision 56 runs plain clusters, and their recovery relaunches without the
+math); cron syntax for schedules (business hours are what people write, and a cron line can't say "until 19:00");
+SkyPilot's <code>any_of</code> across GPU types (it takes the cheapest an hour, not the one that saves the most for its capacity);
+a capacity per type measured by the controller (none is measured yet; a factor you set can be checked); installing
+<code>vllm[audio]</code> at each start (a download on every cold start, from PyPI, on the machine); documenting the HIPAA transport
+instead of refusing it (a configuration that sends audio over plain HTTP is the mistake this is there to stop); launching HIPAA replicas on RunPod (it signs a BAA from $3,000 a month, on Secure Cloud, which Merit Order can't
+check a SkyPilot launch lands on) or Lambda (its own documents don't mention a BAA).</p>
+<p><strong>Revisit if:</strong> a deployment runs on a real cloud and its preemptions differ from the published figures (the counts
+already adapt; the defaults may change); vLLM's audio path needs other flags or images; clouds publish an hourly
+hazard per instance type (use it per placement, not per cloud); people want schedules with their own <code>max_replicas</code>
+or different hours per date.</p>
+<h3 id="decisions-113-live-speech-to-text-is-openais-realtime-transcription-session-with-turns-the-gateway-owns">113. Live speech to text is OpenAI's Realtime transcription session, with turns the gateway owns</h3>
+<p><strong>Why:</strong> a clinic streams a patient visit, up to an hour or two, and wants the text back while it's spoken; its app
+structures the transcript afterwards. Business hours run on its own GPUs (a streaming ASR model on vLLM), and what
+those can't take goes to HIPAA-eligible APIs that cost more. <code>/v1/audio/transcriptions</code> takes a finished file, and a
+spot GPU can be taken back in the middle of a visit. The client must not lose the visit when that happens, and each
+provider must be paid for what it heard, no more.</p>
+<p><strong>How:</strong> <code>wss://&lt;gateway&gt;/v1/realtime?intent=transcription</code> speaks OpenAI's Realtime API in transcription mode (its
+realtime transcription guide and event reference, read 12 December 2026): the GA <code>session.update</code> with
+<code>session.type: transcription</code>, and the beta <code>transcription_session.update</code>, answered in the shape it came in;
+<code>input_audio_buffer.append</code>, <code>.commit</code> and <code>.clear</code>; <code>input_audio_buffer.speech_started</code>, <code>.speech_stopped</code>,
+<code>.committed</code>; <code>conversation.item.input_audio_transcription.delta</code>, <code>.completed</code>, <code>.failed</code> and <code>.segment</code>. That's the
+standard contract, whoever serves it (decision 88): one session shape, each backend's features declared (kind
+<code>realtime</code>: <code>language</code>, <code>prompt</code>, <code>keywords</code>, <code>diarization</code>, <code>medical</code>, and the model's <code>languages</code>), an option no
+route offers refused by name with the models that can, a provider's own options in <code>provider_options</code>. Behind it,
+adapters for four protocols (realtime_upstreams.py): OpenAI's and Azure OpenAI's Realtime API, vLLM's <code>/v1/realtime</code>
+(read from its source, <code>vllm/entrypoints/speech_to_text/realtime</code>), Amazon Transcribe Medical's event stream
+WebSocket (SigV4-presigned, botocore, no AWS SDK), and Deepgram's <code>/v1/listen</code>.</p>
+<ul>
+<li><strong>The gateway owns the turns.</strong> It runs the voice detection itself (server VAD on the frames' level, with OpenAI's
+  <code>threshold</code>, <code>prefix_padding_ms</code> and <code>silence_duration_ms</code>), numbers the items, and tells each provider where a turn
+  ends: a commit (OpenAI, with its own turn detection off; vLLM, one transcription per turn), or for a provider that
+  takes one continuous stream and times its results (Transcribe, Deepgram), by placing each result in the turn its
+  middle falls in. So item ids and turn boundaries don't change when the backend does, and only the turns' audio is
+  sent and paid for.</li>
+<li><strong>Routing</strong> at the session's start reuses the media endpoints' (media.eligible, now shared by <code>run</code> and the
+  session): the team's models and backends, the features, the caller's data policy, prices. Then a self-hosted backend
+  with room first (each session holds an in-flight slot, so <code>max_concurrency</code> per replica counts sessions across
+  gateways), the APIs by price per second, a full GPU last.</li>
+<li><strong>Failover keeps the socket.</strong> The gateway holds each untranscribed turn's audio (<code>realtime.buffer_seconds</code>, 60 by
+  default) and replays it to the next route when a backend fails, ends, or stalls (<code>realtime.stall_seconds</code>). What it
+  doesn't hold any more, or never got to send, goes to the client as <code>meritorder.transcription.gap</code> with the item id
+  and the times on the session's clock; which backend is serving goes as <code>meritorder.transcription.backend</code>. A turn
+  whose deltas went out gets only its <code>.completed</code> from the new backend, the full transcript.</li>
+<li><strong>Billing</strong> per backend by the seconds sent to it (replays included): a ledger row a minute, at each switch, and at
+  the end, so a crash loses at most a minute. Budgets and the key are checked again with each row. The per-request
+  cost limit and <code>realtime.max_session_seconds</code> hold for the whole session; the client is told both at the start and
+  gets an error naming the one that ended it. No transcript text is stored or logged.</li>
+<li><strong>Stopping</strong> reuses the Responses WebSocket's hook (decision 54): the open turn is committed, the client told the
+  time its audio is transcribed to, and the session closed (1012) when those turns are done; the client reconnects
+  with the same <code>X-MeritOrder-Session</code>.</li>
+<li><code>stream=true</code> on <code>/v1/audio/transcriptions</code> is OpenAI's <code>transcript.text.delta</code> and <code>.done</code> events, a declared
+  feature (<code>stream</code>): Mistral's API doesn't stream, so a Voxtral request asking for it is refused by name.</li>
+<li><strong>HIPAA</strong> (decision 111): the session's headers get the team's and the caller's policy right after the key is
+  checked (<code>effective_headers</code>), and the route choice applies <code>policy_for</code> at the start and on every failover, so a
+  HIPAA team's session reaches only <code>hipaa: true</code> backends and a header can't loosen that. Provider error text goes
+  through <code>keepable</code>. Amazon Transcribe Medical ships off, without <code>hipaa:</code>: the operator turns it on and says it's
+  covered.</li>
+<li><strong>Where a failover may go</strong> is <code>realtime.failover</code> (<code>tier</code>, the default, or <code>same_model</code>), which a team can set for
+  itself: a clinic that validated one model can keep its sessions on it.</li>
+<li><strong>Long turns</strong> are cut after <code>realtime.max_turn_seconds</code> (30) of continuous speech, at the quietest 20 ms of the last
+  second, which the writer holds back for that; a provider that transcribes by turn would otherwise send nothing until
+  the speaker pauses.</li>
+<li><strong>Back to the GPU</strong>: a session on an API returns to a self-hosted route with room that's cheaper, at a turn boundary
+  with nothing committed waiting, not within <code>realtime.return_after_seconds</code> (120) of its last move, so it doesn't
+  bounce between the two.</li>
+<li>The checks with each ledger row are budgets only: a session counts once against the requests-per-minute limits, at
+  its start. A backend counts as working when it has transcribed a turn, and a session waits, doubling, after one that
+  failed before that, so a backend that accepts sessions and fails every turn can't make one spin.</li>
+</ul>
+<p><strong>Not chosen:</strong> passing the client's socket through to the provider (each provider's protocol would be the contract,
+the client would lose the session with the backend, and the gateway couldn't meter it); letting the provider detect
+turns (OpenAI's server VAD, Deepgram's endpointing: the turns, and their ids, would change with the backend, and
+Transcribe and vLLM have none to offer); a provider's partial results as deltas (Transcribe's and Deepgram's partials
+are rewritten as they go, and OpenAI's deltas only add: the gateway takes their final results, a second or so later);
+replaying a whole session's audio after a failover (memory grows with the visit; the turns not yet transcribed are what
+can be lost); billing by the wall clock (a provider bills the audio it's sent: the quiet the gateway doesn't send isn't
+paid for); an energy VAD in a native library or a model (pure Python keeps the image as it is; a few milliseconds a
+second per session).</p>
+<p><strong>Revisit if:</strong> vLLM's realtime API changes its commit and <code>done</code> semantics (the adapter relies on one transcription
+per commit pair, and on vLLM emptying its queue after <code>done</code>); OpenAI's GA transcription sessions change their events or
+add their own diarization; providers' partial results become stable prefixes (then deltas could come sooner);
+sessions per gateway grow to where the pure-Python VAD and resampling cost matters (move them to a native library).</p></section><section id="how-it-decides"><header class="sec-head"><span class="n">10</span><h2>How it decides</h2></header><p>Every decision Merit Order makes, in the order it makes them, with the exact rules and defaults.
 Each rule names the setting that controls it. The code is the source of truth:
 <code>proxy.py</code> (request pipeline), <code>router.py</code> (model and backend choice), <code>classifier.py</code> (levels), <code>learned.py</code> and
 <code>learned_jobs.py</code> (the opt-in learned router), <code>success.py</code> (expected total cost: the success predictor and the cascade),
@@ -18064,7 +19029,7 @@ control. It needs Postgres, and only one is active at a time (a Postgres advisor
 <tbody>
 <tr>
 <td><strong>start</strong></td>
-<td>Wanted ≥ 1 continuously for 10 min and not in a cooldown. At once when an admin pins replicas (ignoring any cooldown from before the pin) or <code>min_replicas &gt; 0</code> (once any cooldown is over)</td>
+<td>Wanted ≥ 1 continuously for 10 min and not in a cooldown. At once when an admin pins replicas (ignoring any cooldown from before the pin), <code>min_replicas &gt; 0</code>, or a <code>serve.schedule</code> window is open or opens within the expected cold start (once any cooldown is over). On SkyPilot with <code>use_spot</code>, the next replica goes on spot, on-demand or nowhere by the spot math (<a href="#gpu-autoscaling-spot-math">05</a>)</td>
 </tr>
 <tr>
 <td><strong>ready</strong></td>
@@ -18096,7 +19061,7 @@ control. It needs Postgres, and only one is active at a time (a Postgres advisor
 </tr>
 <tr>
 <td><strong>lost readiness</strong></td>
-<td>Replicas stop answering (e.g. a spot preemption: the controller launches the SkyPilot cluster again, or Kubernetes replaces the pod); traffic goes to APIs until they're back</td>
+<td>Replicas stop answering (e.g. a spot preemption: the controller does the spot math again and launches the SkyPilot cluster elsewhere, on-demand, or not at all, or Kubernetes replaces the pod); traffic goes to APIs until they're back</td>
 </tr>
 <tr>
 <td><strong>demand returns</strong></td>
@@ -18300,7 +19265,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td><strong>A spot replica is preempted</strong></td>
-<td>The controller launches its SkyPilot cluster again (or the Kubernetes Deployment replaces the pod); if no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile</td>
+<td>SkyPilot: the preemption is logged and counted in the deployment's preemption rate, its (cloud, region) is set aside for an hour, and the controller does the spot math again in the same cycle: the replica is launched again on spot elsewhere, on-demand when only that pays, or not at all (when no replica is left, the deployment stops). Kubernetes: the Deployment replaces the pod. If no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile (<a href="#gpu-autoscaling-spot-math">05</a>)</td>
 </tr>
 <tr>
 <td><strong>A SkyPilot launch fails</strong> (no capacity in any allowed cloud or region)</td>
@@ -18711,6 +19676,21 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Replicas</td>
 <td>0–4</td>
 <td><code>serve.min_replicas</code>, <code>max_replicas</code></td>
+</tr>
+<tr>
+<td>Replicas kept warm by the clock, from the expected cold start before each window</td>
+<td>none</td>
+<td><code>serve.schedule</code>, <code>holidays</code>, <code>schedule_outside</code></td>
+</tr>
+<tr>
+<td>Spot preemptions an hour expected (before this install has seen its own)</td>
+<td>AWS 0.00095, Azure 0.05, GCP 1/24, others 0.05</td>
+<td><code>serve.spot_interruption_per_hour</code></td>
+</tr>
+<tr>
+<td>A transcription replica's capacity</td>
+<td>60 audio s/s of files, 32 streams</td>
+<td><code>backends.*.capacity_audio_seconds_per_second</code>, <code>capacity_streams</code></td>
 </tr>
 <tr>
 <td>Requests one replica runs at once (live saturation)</td>
@@ -19732,6 +20712,13 @@ decision. How it does on real traffic is what the shadow report is for.</p>
 <li><strong>SDKs and apps.</strong> OpenAI Chat Completions, OpenAI Responses (HTTP and WebSocket), Anthropic Messages (and
   <code>count_tokens</code>), embeddings, OpenAI's Batch API and Anthropic's Message Batches. Any OpenAI-compatible client needs
   only the base URL and a key.</li>
+<li><strong>Live speech to text.</strong> A visit, a call or a meeting streamed over one WebSocket (<code>/v1/realtime</code>, OpenAI's Realtime
+  API in transcription mode), the text back turn by turn as it's spoken; a file's transcript streamed too
+  (<code>stream=true</code>). Served by OpenAI or Azure OpenAI, your own GPUs (vLLM's realtime API: Voxtral Realtime), Amazon
+  Transcribe Medical or Deepgram, your GPUs first while they have room. When a backend drops (a spot GPU taken back),
+  the socket stays open, the untranscribed turns go to the next backend, and the client is told of any audio that may
+  be missing; each backend is billed for the seconds it heard, and no text is kept. Tested against fake providers on
+  localhost, not yet against the live services.</li>
 <li><strong>Media, provider-neutral.</strong> Speech to text and text to speech (OpenAI's API), images and image edits (OpenAI's API,
   and in a chat in the client's own format), rerank (Cohere's API) and OCR (Mistral's API, on Mistral, Azure Document
   Intelligence or any vision model, with the same boxes and coordinates from each). Each endpoint has one standard
@@ -19996,7 +20983,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
   request path on purpose (decision 71).</li>
 </ul>
 <h3 id="feature-sheet-honest-limits">Honest limits</h3>
-<p>Merit Order is 0.0.1. About 3,700 tests run in CI (95% line coverage floor), each gateway, storage and state test
+<p>Merit Order is 0.0.1. About 3,900 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.</p>
 <p><strong>Checked live so far:</strong> OpenRouter, Anthropic and OpenAI (smoke tests, <code>auto</code> routing, prompt caching in real

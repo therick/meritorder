@@ -2694,8 +2694,81 @@ refused as an unknown field.</p>
 <td>language</td>
 <td>yes</td>
 </tr>
+<tr>
+<td><code>stream</code></td>
+<td><code>stream=true</code></td>
+<td>yes (not <code>whisper-1</code>, which ignores it)</td>
+<td>yes</td>
+<td>yes</td>
+<td>no</td>
+</tr>
 </tbody>
 </table></div>
+<p><strong>Live speech to text</strong> (<code>/v1/realtime?intent=transcription</code>; feature names under kind <code>realtime</code>)</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Option (in <code>session.audio.input.transcription</code>)</th>
+<th>OpenAI's Realtime API</th>
+<th>vLLM's realtime API</th>
+<th>Amazon Transcribe Medical</th>
+<th>Deepgram</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>realtime</code></td>
+<td>a live session</td>
+<td>yes (GPT Transcribe, GPT Live Transcribe)</td>
+<td>yes (Voxtral Realtime, Qwen3-ASR Realtime)</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>language</code></td>
+<td><code>language</code> (or one <code>languages[]</code>)</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes (<code>en-US</code> only)</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>prompt</code></td>
+<td><code>prompt</code></td>
+<td>yes (not GPT Live Transcribe)</td>
+<td>yes (Voxtral ignores it)</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>keywords</code></td>
+<td><code>keywords</code></td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>yes (as <code>keyterm</code>)</td>
+</tr>
+<tr>
+<td><code>diarization</code></td>
+<td><code>diarization: true</code> (speaker labels, as <code>.segment</code> events)</td>
+<td>no</td>
+<td>no</td>
+<td>yes (<code>show-speaker-label</code>)</td>
+<td>yes (<code>diarize</code>)</td>
+</tr>
+<tr>
+<td><code>medical</code></td>
+<td><code>domain: "medical"</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>the medical model (<code>nova-3-medical</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<p>A model's config can list its <code>languages</code>: a request naming another is refused for it, by name (an upload's
+<code>language</code> too). <code>en</code> matches <code>en-US</code> and the other way round.</p>
 <p><strong>Text to speech</strong></p>
 <div class="table-wrap"><table>
 <thead>
@@ -2831,7 +2904,165 @@ field up to 1 MB), <code>keywords[]</code>, and <code>languages[]</code> (severa
 some options its own way, so the gateway asks it for segments when the reply needs them and writes the format asked for:
 <code>srt</code> and <code>vtt</code> from its segments, <code>diarized_json</code> with its speakers (<code>diarize</code>), <code>keywords[]</code> as its <code>context_bias</code>,
 known speakers as its <code>speaker_references</code>. An option Mistral doesn't take (<code>prompt</code>, say) is refused with a 400 naming
-it, not dropped. Streaming (<code>stream=true</code>) isn't supported yet.</p>
+it, not dropped.</p>
+<p><strong>Streaming a file's transcript</strong> (<code>stream=true</code>) answers with OpenAI's server-sent events as the provider writes the
+text: <code>transcript.text.delta</code> (<code>{"type", "delta"}</code>, with <code>segment_id</code> for a diarizing model), <code>transcript.text.segment</code>
+for <code>diarized_json</code>, and <code>transcript.text.done</code> (<code>{"type", "text", "usage"}</code>), as OpenAI's speech-to-text guide and API
+reference have them (read 12 December 2026). It takes <code>response_format</code> <code>json</code>, <code>text</code> or <code>diarized_json</code> (OpenAI
+streams no other); <code>srt</code>, <code>vtt</code> or <code>verbose_json</code> with <code>stream=true</code> is refused. Streaming is a declared feature
+(<code>stream</code>): OpenAI's GPT Transcribe and GPT-4o Transcribe Diarize and OpenAI-shaped servers have it, Mistral's API
+doesn't, so a request for a Voxtral model is refused by name with the models that can. A server that answers the whole
+transcript anyway (<code>whisper-1</code> ignores <code>stream</code>) has it sent as one delta and the done event; vLLM's Chat
+Completions-style <code>transcription.chunk</code> events are written as OpenAI's. The ledger row is written when the stream ends,
+by the seconds or tokens <code>transcript.text.done</code> reports, else the file's length (status 499 if the client left first:
+the provider bills it all the same). A streamed reply isn't kept in the response cache.</p>
+<h3 id="live-sessions">Live sessions</h3>
+<pre><code class="language-python">async with websockets.connect(f&quot;wss://{gateway}/v1/realtime?intent=transcription&quot;,
+                              additional_headers={&quot;Authorization&quot;: f&quot;Bearer {key}&quot;, &quot;X-MeritOrder-Session&quot;: visit_id}) as ws:
+    await ws.send(json.dumps({&quot;type&quot;: &quot;session.update&quot;, &quot;session&quot;: {&quot;type&quot;: &quot;transcription&quot;, &quot;audio&quot;: {&quot;input&quot;: {
+        &quot;format&quot;: {&quot;type&quot;: &quot;audio/pcm&quot;, &quot;rate&quot;: 24000},
+        &quot;transcription&quot;: {&quot;model&quot;: &quot;transcription&quot;, &quot;language&quot;: &quot;en&quot;, &quot;domain&quot;: &quot;medical&quot;},
+        &quot;turn_detection&quot;: {&quot;type&quot;: &quot;server_vad&quot;, &quot;silence_duration_ms&quot;: 500}}}}}))
+    # then, as it's recorded: {&quot;type&quot;: &quot;input_audio_buffer.append&quot;, &quot;audio&quot;: &lt;base64 PCM16, 24 kHz mono&gt;}
+    # and back: conversation.item.input_audio_transcription.delta / .completed, per turn
+</code></pre>
+<p>For speech as it's spoken: a patient visit streamed from an app for an hour or two, the text back while it goes on. The
+contract is OpenAI's Realtime API in transcription mode (its realtime transcription guide and event reference, read
+12 December 2026), so its SDKs work unchanged:</p>
+<ul>
+<li><strong>Connect</strong> to <code>wss://&lt;gateway&gt;/v1/realtime?intent=transcription</code> with the key as for any request (<code>Authorization:
+  Bearer</code>, or OpenAI's browser form, the subprotocol <code>openai-insecure-api-key.&lt;key&gt;</code>). A bad key, a spent budget or a
+  missing <code>intent</code> is refused at the handshake (401, 429, 400). Speech-to-speech sessions aren't served. Send
+  <code>X-MeritOrder-Session</code> to name the session (it's returned on the handshake and is the ledger's <code>session_id</code>); a client
+  that reconnects with the same one has its rows, and <code>max_session_usd</code>, under the same session. The turns' ids are
+  the gateway's (<code>item_...</code>), the same whichever backend transcribes them.</li>
+<li><strong>Configure</strong> with <code>session.update</code> (<code>session.type: "transcription"</code>, <code>audio.input.format</code> <code>audio/pcm</code> at 24000,
+  <code>audio.input.transcription</code>, <code>audio.input.turn_detection</code>) or the beta <code>transcription_session.update</code>
+  (<code>input_audio_format: "pcm16"</code>, <code>input_audio_transcription</code>, <code>turn_detection</code>); the answer comes in the same shape
+  (<code>session.updated</code> or <code>transcription_session.updated</code>). <code>transcription</code> takes <code>model</code> (a model, or <code>transcription</code>,
+  the default: every transcription model that takes live sessions), <code>language</code> (or one <code>languages[]</code>), <code>prompt</code>, and
+  the gateway's <code>keywords</code>, <code>diarization</code>, <code>domain: "medical"</code> and <code>provider_options</code> (the provider's own: Transcribe
+  Medical's <code>specialty</code>, <code>type</code> or <code>vocabulary-name</code>, OpenAI's <code>delay</code>, Deepgram's query parameters). Anything else,
+  and what no route of the model offers, is refused by name in an <code>error</code> event; another format than 24 kHz PCM16,
+  noise reduction, <code>semantic_vad</code>, <code>include</code> (logprobs) too.</li>
+<li><strong>Send audio</strong> with <code>input_audio_buffer.append</code> (<code>audio</code>: base64 PCM16, mono, 24 kHz, little-endian). With
+  <code>turn_detection: server_vad</code> (the default) the gateway finds the turns: <code>input_audio_buffer.speech_started</code>
+  (<code>audio_start_ms</code>, <code>item_id</code>), <code>.speech_stopped</code> (<code>audio_end_ms</code>) and <code>.committed</code> (<code>previous_item_id</code>, <code>item_id</code>).
+  A frame counts as speech when its level is above <code>threshold</code> (0 to 1, default 0.5) times 4% of full scale; a turn
+  starts <code>prefix_padding_ms</code> (300) before it and ends after <code>silence_duration_ms</code> (500) of quiet. With
+  <code>turn_detection: null</code> the client ends each turn with <code>input_audio_buffer.commit</code> (an empty one gets
+  <code>input_audio_buffer_commit_empty</code>); <code>input_audio_buffer.clear</code> drops the turn being heard.</li>
+<li><strong>Text comes back</strong> per turn: <code>conversation.item.input_audio_transcription.delta</code> (<code>item_id</code>, <code>content_index</code>,
+  <code>delta</code>) as the provider writes it, then <code>.completed</code> (<code>transcript</code>, <code>usage: {"type": "duration", "seconds"}</code>), or
+  <code>.failed</code>. With <code>diarization</code>, <code>.segment</code> events give each stretch's <code>speaker</code>, <code>start</code> and <code>end</code> (seconds into the
+  turn). Every event has an <code>event_id</code>; errors are OpenAI's <code>error</code> event.</li>
+<li><strong>The gateway's own events</strong> (<code>meritorder.*</code>; a client that doesn't know them can ignore them):
+  <code>meritorder.transcription.backend</code> (<code>session_id</code>, <code>model</code>, <code>backend</code>, <code>reason</code>: <code>start</code>, <code>failover</code>, <code>renewed</code> (the last backend ended the session itself), <code>settings</code> or <code>returned</code> (back to a GPU),
+  <code>max_session_seconds</code>, <code>max_audio_seconds</code>: what the per-request cost limit leaves at this backend's price),
+  <code>meritorder.transcription.gap</code> (<code>item_id</code>, <code>audio_start_ms</code>, <code>audio_end_ms</code>, <code>reason</code>: audio that may be missing from
+  the transcript) and <code>meritorder.transcription.stopping</code> (<code>audio_end_ms</code>).</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Backend</th>
+<th>Protocol (realtime_upstreams.py)</th>
+<th>Audio sent</th>
+<th>Turns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI, Azure OpenAI (<code>realtime: openai</code>, from the address)</td>
+<td>its Realtime API at <code>&lt;base_url&gt;/realtime?intent=transcription</code>, GA <code>session.update</code> with <code>turn_detection: null</code></td>
+<td>24 kHz</td>
+<td>one commit per turn; its own item ids mapped to the gateway's</td>
+</tr>
+<tr>
+<td>Self-hosted vLLM (<code>realtime: vllm</code>, any <code>self_hosted</code> backend)</td>
+<td><code>/v1/realtime</code>: <code>session.update</code> with the model, a commit to start, the turn's audio, a commit with <code>final: true</code>; <code>transcription.delta</code> and <code>transcription.done</code> back (vLLM's <code>speech_to_text/realtime</code>, read 12 December 2026)</td>
+<td>16 kHz</td>
+<td>one transcription per turn; the next turn's audio waits for the last one's <code>done</code></td>
+</tr>
+<tr>
+<td>Amazon Transcribe Medical (<code>realtime: transcribe-medical</code>)</td>
+<td>its WebSocket on port 8443 (<code>/medical-stream-transcription-websocket</code>), a SigV4-presigned URL (service <code>transcribe</code>, 300 seconds), audio as event stream <code>AudioEvent</code>s of 100 ms, <code>TranscriptEvent</code>s back</td>
+<td>16 kHz</td>
+<td>one stream; each final result goes to the turn its middle falls in, by its <code>StartTime</code> and <code>EndTime</code></td>
+</tr>
+<tr>
+<td>Deepgram (<code>realtime: deepgram</code>)</td>
+<td><code>/v1/listen</code> (<code>linear16</code>, <code>interim_results=false</code>, <code>Authorization: Token</code>), <code>Finalize</code> at each turn's end, <code>KeepAlive</code> when idle</td>
+<td>16 kHz</td>
+<td>one stream, placed by time as above</td>
+</tr>
+</tbody>
+</table></div>
+<p>Only the turns' audio is sent and paid for: with server VAD, the quiet between turns isn't. A continuous stream
+(Transcribe, Deepgram) completes a turn once it has nothing unfinished over it and its answer to <code>Finalize</code> came
+(Deepgram) or a few seconds passed after the turn ended (3 for Transcribe, which finalizes a result a second or two
+after the speech pauses). Transcribe ends a stream that hears nothing for 15 seconds, so the gateway sends it a tenth
+of a second of silence when it's been idle for five (and pays for it). A result that comes after its turn was completed
+goes to the next turn.</p>
+<p><strong>Long turns.</strong> A turn of continuous speech is committed after <code>realtime.max_turn_seconds</code> (30; unset: only at a pause)
+with server VAD, so a provider that transcribes by turn doesn't wait for a pause that doesn't come. It's cut at the
+quietest 20 ms of its last second, and the rest starts the next turn (<code>speech_stopped</code>, <code>committed</code>, then
+<code>speech_started</code>). The gateway holds that last second back from the provider until the cut, so a turn that long is a
+second late; shorter turns aren't held. With <code>turn_detection: null</code> the client's commits decide.</p>
+<p><strong>Choosing a backend</strong> happens at the session's first <code>session.update</code> (or first audio), as for any media request: the
+team's models and backends, the declared features, the team's and the caller's data policy, prices. Among the routes
+left, a self-hosted backend with room comes first (its open sessions, counted across gateways, below <code>max_concurrency</code>
+per replica: each session holds one), then the APIs, cheapest by the second first, then a full self-hosted one. So GPUs
+you run during the day take the sessions they have room for, and the rest overflow to the APIs; a GPU deployment that's
+scaled to zero isn't a candidate. A changed <code>transcription</code> mid-session moves the session to a backend that takes the
+new settings, the same way as a failover. A session that overflowed to an API goes back to a self-hosted route when one
+has room again and is cheaper: once a turn is transcribed and none is waiting, and not within
+<code>realtime.return_after_seconds</code> (120) of its last move (<code>meritorder.transcription.backend</code>, <code>reason: returned</code>). The
+open turn's audio is sent again to the GPU.</p>
+<p><strong>HIPAA.</strong> The policy a session is under is its team's <code>data_policy</code> with the caller's headers, written into the
+session's headers right after the key is checked (<a href="auth-and-spend.html#hipaa">06</a>), and every choice of backend, the
+first and each failover, applies it. A HIPAA team's sessions reach only backends with <code>hipaa: true</code>; a header can add a
+rule, never remove the team's. Provider error messages are withheld from the ledger and alerts under HIPAA and for any
+<code>hipaa: true</code> backend. Amazon Transcribe Medical is HIPAA-eligible, but its shipped backend is off
+(<code>MERITORDER_TRANSCRIBE_MEDICAL=true</code> turns it on) and has no <code>hipaa:</code>: set <code>hipaa: true</code> on it only when your AWS BAA
+covers the account. The same goes for Deepgram (a BAA needs its Enterprise plan), OpenAI and your own GPUs.</p>
+<p><strong>When a backend drops</strong> (a spot GPU taken back, a provider error, a closed connection, or no transcript
+<code>realtime.stall_seconds</code>, 30, after a turn ended) the client's socket stays open. The gateway connects the next route
+(the failed one is skipped for the session and its breaker counts the failure), says so
+(<code>meritorder.transcription.backend</code>, <code>reason: failover</code>), and sends it the audio of every turn not yet transcribed:
+it holds up to <code>realtime.buffer_seconds</code> (60) of that, so a failover loses nothing as long as the untranscribed audio
+fits. A turn whose deltas had gone out gets only its <code>.completed</code> from the new backend (the full transcript, which
+replaces them). What's no longer held, or never got sent because nothing could be reached for longer than the buffer
+holds, is reported as <code>meritorder.transcription.gap</code> with the turn's id and the audio's times on the session's clock.
+A backend that ends the session itself (OpenAI's session time limit) is renewed the same way, without counting as a
+failure. With no route reachable the gateway says so once (<code>error</code>, <code>backend_unavailable</code>) and keeps trying, doubling
+the wait up to 15 seconds; it waits the same way after a backend that took the connection and failed before giving any
+transcript, so one that fails every turn can't make the session spin. A backend counts as working (for its breaker) once
+it has transcribed a turn, not when it connects.</p>
+<p>Where a session may fail over to is <code>realtime.failover</code>: <code>tier</code> (the default) lets a session that asked for the tier
+move to any model that takes live sessions (a GPU's Voxtral to GPT Transcribe, say); <code>same_model</code> keeps it on the
+other routes of the model it started on, and a team can set its own (<code>teams.&lt;name&gt;.realtime_failover</code>). A session that
+named its model stays on that model either way.</p>
+<p><strong>Billing</strong>: each backend is charged for the seconds of audio sent to it, replays included, at its route's price
+(<code>per_second</code>; by token where the provider reports tokens and the price has a token price; a self-hosted route at its
+own price, normally nothing, its GPU time being billed by the controller). A ledger row per backend is written every
+<code>realtime.ledger_seconds</code> (60), when the backend changes (with the failure in <code>error</code>), and when the session ends,
+however it ends; a crash loses at most the last minute. Rows carry <code>session_id</code>, <code>client_format: transcription</code>,
+<code>stream: true</code> and the seconds as <code>units</code>; never the text. Budgets and the key are checked at the handshake and with
+each row: a revoked key or a spent budget ends the session (<code>error</code>, then close 1008). Only the handshake counts against
+the requests-per-minute limits; the checks with each row don't. The per-request cost limit
+(<code>safeguards.max_request_usd</code>) holds for the whole session's cost and <code>realtime.max_session_seconds</code> (unset: none) for
+its length; the client is told both at the start (<code>max_audio_seconds</code>, <code>max_session_seconds</code>), gets an <code>error</code>
+(<code>session_cost_limit</code>, <code>session_time_limit</code>) when one is reached, and the session is closed (1008).</p>
+<p><strong>Scaling.</strong> Each session is one long-lived client socket and one provider connection, and holds at most
+<code>buffer_seconds</code> of audio (48 kB a second). A gateway process takes as many as its event loop keeps up with: the
+voice detection and resampling are pure Python, a few milliseconds per second of audio per session.
+<code>meritorder_transcription_sessions_open</code> (a gauge per process), <code>meritorder_transcription_audio_seconds_total</code> (by
+backend) and <code>meritorder_transcription_sessions_total</code> (by event: opened, closed, failover, renewed, gap) are on
+<code>/metrics</code>. A gateway that's stopping commits each session's turn, sends <code>meritorder.transcription.stopping</code> with the
+time its audio is transcribed to, and closes the session (1012) once those turns are done: the client reconnects (to
+another gateway) with the same <code>X-MeritOrder-Session</code> and sends the audio from that time on.
+<a href="deployment.html#websockets-behind-a-load-balancer">07</a> has the load balancer settings.</p>
 <p><strong>Prices</strong> are per second of audio (<code>per_second</code>), or per token where the provider bills tokens and reports them
 (<code>audio_input</code>, <code>input</code>, <code>output</code> per million: GPT-4o Transcribe Diarize). The audio's length is read from the file
 before it's sent (WAV, MP3, M4A, FLAC, Ogg/Opus and others), so the per-request limit applies to it; a file whose length
