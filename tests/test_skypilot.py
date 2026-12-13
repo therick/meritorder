@@ -317,7 +317,7 @@ async def test_task_pairs_regions_only_with_their_own_cloud(monkeypatch):
     assert task["envs"]["MERITORDER_UPSTREAM_PORT"] == "8001" and task["envs"]["MERITORDER_LEASE_SECONDS"] == "900"
     assert res["image_id"] == "docker:vllm/vllm-openai:v0.32.0-cu129" and res["labels"][skypilot.INSTALL_LABEL] == "ab12"
     monkeypatch.setattr(gpu, "catalog_placements", lambda *a: None)
-    prov._expected = None
+    prov._expected = {}
     with pytest.raises(SkyError, match="which cloud each region belongs to"):
         await prov._pairs()
     anywhere = SkyPilotProvisioner(sky_config().backends[0], sky_config(), Fleet(IDENT)).task_config("x")["resources"]
@@ -439,9 +439,13 @@ def launch(task, cluster_name, idle_minutes_to_autostop, down, wait_for, retry_u
         st["clusters"][cluster_name] = {"status": "INIT", "cloud": "lambda", "region": "us-east-1", "instance_type": "gpu_1x_a10"}
         _save(st)
         raise RuntimeError("no capacity anywhere")
-    st["clusters"][cluster_name] = {"status": "UP", "cloud": os.environ.get("FAKE_SKY_CLOUD", "lambda"),
-                                    "region": os.environ.get("FAKE_SKY_REGION", "us-east-1"), "instance_type": "gpu_1x_a10",
-                                    "head_ip": os.environ.get("FAKE_SKY_IP", "10.0.0.1")}
+    res = task.cfg.get("resources") or {}
+    cloud, region = os.environ.get("FAKE_SKY_CLOUD", "lambda"), os.environ.get("FAKE_SKY_REGION", "us-east-1")
+    if os.environ.get("FAKE_SKY_ANY_OF") and res.get("any_of"):  # SkyPilot's pick among the places: here, the first
+        cloud, _, picked = res["any_of"][0]["infra"].partition("/")
+        region = picked or region
+    st["clusters"][cluster_name] = {"status": "UP", "cloud": cloud, "region": region, "instance_type": "gpu_1x_a10",
+                                    "head_ip": os.environ.get("FAKE_SKY_IP", "10.0.0.1"), "spot": bool(res.get("use_spot"))}
     _save(st)
     return 1, None
 
@@ -533,7 +537,7 @@ def fake_sky(tmp_path, monkeypatch):
     (pkg / "skylet" / "autostop_lib.py").write_text("import enum\nclass AutostopWaitFor(enum.Enum):\n    JOBS = 'jobs'\n")
     monkeypatch.syspath_prepend(str(site))
     monkeypatch.setenv("FAKE_SKY_STATE", str(tmp_path / "sky.json"))
-    for k in ("FAKE_SKY_FAIL", "FAKE_SKY_CLOUD", "FAKE_SKY_REGION", "FAKE_SKY_IP"):
+    for k in ("FAKE_SKY_FAIL", "FAKE_SKY_CLOUD", "FAKE_SKY_REGION", "FAKE_SKY_IP", "FAKE_SKY_ANY_OF"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(gpu, "catalog_price", lambda it, cloud, region, zone, spot: 1.29 if it == "gpu_1x_a10" else None)
     monkeypatch.setattr(gpu, "catalog_placements", lambda *a: {"best": {"usd_per_hour": 1.29, "cloud": "Lambda"}, "pairs": [["lambda", "us-east-1"]]})

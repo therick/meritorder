@@ -3310,3 +3310,63 @@ session affinity; a keyed hash keeps it and can't be checked against a guess).
 
 **Revisit if:** providers publish machine-readable BAA coverage per service; a provider's hosted tool becomes covered
 (allow it by name); batches need to run without the gateway holding the file.
+
+## 112. GPUs for speech too, kept warm by the clock, and on spot only when the expected savings pay for the start
+
+**Why:** a user self-hosts a speech-to-text model during business hours and overflows to paid HIPAA-eligible APIs. The
+controller knew one kind of demand (chat tokens), one reason to keep a replica (demand that pays), and spot was a
+switch: `use_spot` launched on spot whatever its preemptions cost, and a preempted replica was launched again in the
+same place. A transcription replica's work is audio, a clinic's hours are known in advance, and a spot replica that's
+preempted before its 12-minute start pays back costs more than the API would have.
+
+**How:**
+
+- **Demand by kind.** `Demand` carries tokens for chat, and for transcription audio seconds a second from files and
+  live streams at once, read from the ledger's `units` (and `stream`). A replica's capacity is set in the same units
+  (`capacity_audio_seconds_per_second`, `capacity_streams`), and the load in replicas is what the break-even test
+  sizes by. Transcription demand is valued at the per-second price of the API the model overflows to (only the
+  HIPAA-eligible ones when the deployment is), so its value is the same whether or not the GPU served it, as decision
+  15 wants. A warm GPU takes a file first and the API the rest; full is `max_concurrency` in flight per replica.
+- **Schedules.** `serve.schedule`: windows with an IANA timezone, weekdays, hours and `min_replicas`; `holidays`; and
+  `schedule_outside: demand | off`. Inside a window (and the expected cold start before it), at least its replicas run
+  and start without the wait for demand; outside, demand decides or nothing runs. Edges are computed with `zoneinfo`
+  in each window's own zone, so 07:00 stays 07:00 across daylight-saving changes.
+- **Spot math.** For each start on SkyPilot with `use_spot`: expected gain = (API $/h of the traffic it takes, capped
+  by its capacity, − price × (1 + margin)) × e^(−λc) × (1 − e^(−λH))/λ − price × (1 + margin) × (1 − e^(−λc))/λ, with
+  λ preemptions an hour, c the cold start and H the demand horizon (the schedule window left, else `hold_minutes`).
+  Spot when its gain is positive and the larger; on-demand when that pays (`on_demand_fallback`); else the APIs. With
+  λ = 0 it's the break-even test's own start rule. λ starts from each cloud's published figure (AWS Spot Advisor's
+  monthly bands, Azure's hourly eviction rate, an assumption for GCP, which publishes none) and is updated by the
+  install's own spot hours and preemptions (a Gamma-Poisson mean, 48 hours' prior weight, halved every 14 days).
+- **Preemptions.** SkyPilot reports a serving spot replica that disappeared (or came back STOPPED or INIT) as
+  preempted; its (cloud, region) is set aside for an hour and the replica is held until the controller has done the
+  math again in the same cycle, which launches it on spot elsewhere, on-demand, or not at all. The math is in the
+  record (`spot`), the start's reason, and the GPUs page.
+- **Other GPU types.** On SkyPilot, `accelerators` may list types with the same GPU count, with `capacity_factors`
+  against the first. The math runs per type; the launch gives SkyPilot `ordered` candidates, the chosen type first and
+  then the others that pay, so a preempted replica can come back on another type as well as another region.
+- **The image.** A speech model's deployment with no image gets `vllm/vllm-openai:v0.32.0`: in vLLM 0.32's images
+  torchcodec is the only audio decoder (soundfile and PyAV come with the `vllm[audio]` extra, which the Dockerfile
+  doesn't install), and the `-cu129` build's torchcodec can't load. Voxtral is refused without an image of your own
+  (it needs `mistral_common[audio]`).
+- **HIPAA.** A self-hosted deployment counts for the HIPAA policy only when its backend says `hipaa: true` (the data
+  policy's flag), and such a backend is refused unless the path to its replicas stays off the internet in plain HTTP:
+  SkyPilot on AWS only with `ssh_tunnel: always` or `private_network: true`; Kubernetes with `private_network: true`
+  (gateways in the cluster); static servers over https or `private_network: true`. Before each SkyPilot launch, its own
+  config must set `aws.disk_encrypted` (and `aws.use_internal_ips` without the tunnel) for every allowed region; SkyPilot
+  doesn't let a task set either, so the launch is refused instead.
+
+**Not chosen:** min(H, 1/λ) as the expected life (it ignores that a replica preempted early serves less, and that one
+can be preempted during its start); a fixed spot discount (the price is the catalog's; the risk is λ); SkyPilot's
+managed jobs or SkyServe for spot recovery (decision 56 runs plain clusters, and their recovery relaunches without the
+math); cron syntax for schedules (business hours are what people write, and a cron line can't say "until 19:00");
+SkyPilot's `any_of` across GPU types (it takes the cheapest an hour, not the one that saves the most for its capacity);
+a capacity per type measured by the controller (none is measured yet; a factor you set can be checked); installing
+`vllm[audio]` at each start (a download on every cold start, from PyPI, on the machine); documenting the HIPAA transport
+instead of refusing it (a configuration that sends audio over plain HTTP is the mistake this is there to stop); launching HIPAA replicas on RunPod (it signs a BAA from $3,000 a month, on Secure Cloud, which Merit Order can't
+check a SkyPilot launch lands on) or Lambda (its own documents don't mention a BAA).
+
+**Revisit if:** a deployment runs on a real cloud and its preemptions differ from the published figures (the counts
+already adapt; the defaults may change); vLLM's audio path needs other flags or images; clouds publish an hourly
+hazard per instance type (use it per placement, not per cloud); people want schedules with their own `max_replicas`
+or different hours per date.

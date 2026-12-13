@@ -1042,15 +1042,19 @@ class MemoryStore(MemoryBatches, MemoryStored):
                 yield {k: r.get(k) for k in LEDGER_FIELDS}
 
     async def demand_rows(self, since: datetime) -> list[dict]:
-        """Spend and tokens since ``since`` grouped by (floor, served_model, requested_model), excluding free upgrades."""
+        """Spend and tokens since ``since`` grouped by (floor, served_model, requested_model), excluding free upgrades. A
+        media model's units too (a transcription's seconds of audio), and those of live streams apart (``stream_units``)."""
         groups: dict[tuple, dict] = {}
         for r in self.ledger:
             if r["ts"] < since or r.get("upgraded") or (r.get("status") or 0) >= 400 or r.get("service_tier") == "batch":
                 continue
             k = (r.get("floor"), r.get("served_model"), r.get("requested_model"))
-            g = groups.setdefault(k, {"floor": k[0], "served_model": k[1], "requested_model": k[2], "cost": 0.0, "tokens": 0})
+            g = groups.setdefault(k, {"floor": k[0], "served_model": k[1], "requested_model": k[2], "cost": 0.0, "tokens": 0,
+                                      "units": 0.0, "stream_units": 0.0})
             g["cost"] += r.get("served_api_cost") or 0  # API-equivalent: stable whether or not GPUs serve it
             g["tokens"] += sum(r.get(f) or 0 for f in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"))
+            g["units"] += float(r.get("units") or 0)
+            g["stream_units"] += float(r.get("units") or 0) if r.get("stream") else 0.0
         return list(groups.values())
 
     async def rollup(self, full: bool = False, now: datetime | None = None) -> int:
@@ -2518,13 +2522,15 @@ class PostgresStore(PostgresBatches, PostgresStored):
 
     async def demand_rows(self, since: datetime) -> list[dict]:
         sql = """SELECT floor, served_model, requested_model, coalesce(sum(served_api_cost),0) AS cost,
-                        coalesce(sum(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens),0) AS tokens
+                        coalesce(sum(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens),0) AS tokens,
+                        coalesce(sum(units),0) AS units, coalesce(sum(units) FILTER (WHERE stream),0) AS stream_units
                  FROM requests WHERE ts >= $1 AND NOT coalesce(upgraded,false) AND coalesce(status,0) < 400
                  AND service_tier IS DISTINCT FROM 'batch'
                  GROUP BY 1,2,3"""
         async with self.pool.acquire() as c:
             rows = await c.fetch(sql, since)
-        return [{**dict(r), "cost": float(r["cost"]), "tokens": int(r["tokens"])} for r in rows]
+        return [{**dict(r), "cost": float(r["cost"]), "tokens": int(r["tokens"]), "units": float(r["units"]),
+                 "stream_units": float(r["stream_units"])} for r in rows]
 
     async def demand_by_hour(self, since: datetime) -> list[dict]:
         rows = await self._from_clickhouse(since, datetime.now(UTC) - since > ROLLUP_AFTER, True, lambda ch: ch.demand_by_hour(since))

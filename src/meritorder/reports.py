@@ -402,7 +402,20 @@ def build_router(gateway) -> APIRouter:
                                  "weights_cache_usd_per_month": sky_clouds.volume_usd_per_month(
                                      serve.weights_cache_infra, serve.weights_cache_gb, serve.weights_cache_usd_per_gb_month)
                                  if serve.weights_cache == "volume" else None,
-                                 "kubernetes": kube_spec(serve) if serve.provisioner == "kubernetes" else None} if serve else None,
+                                 "kubernetes": kube_spec(serve) if serve.provisioner == "kubernetes" else None,
+                                 # Keep-warm windows (docs/05-gpu-autoscaling.md#schedules); the record's `schedule` says
+                                 # what they mean now and when that changes next.
+                                 "schedule": [w.model_dump() for w in serve.schedule],
+                                 "holidays": [d.isoformat() for d in serve.holidays], "schedule_outside": serve.schedule_outside,
+                                 # Spot math inputs (docs/05-gpu-autoscaling.md#spot-math); the record's `spot` has the math.
+                                 "spot_interruption_per_hour": serve.spot_interruption_per_hour,
+                                 "on_demand_fallback": serve.on_demand_fallback,
+                                 "kind": (gateway.cfg.model(serve.model).kind if gateway.cfg.model(serve.model) else None),
+                                 "capacity_audio_seconds_per_second": b.capacity_audio_seconds_per_second,
+                                 "capacity_streams": b.capacity_streams,
+                                 "hipaa": bool(getattr(b, "hipaa", False)), "private_network": serve.private_network,
+                                 "ssh_tunnel": serve.ssh_tunnel, "image": serve.image,
+                                 "accelerator_choices": serve.choices, "capacity_factors": serve.capacity_factors} if serve else None,
                         **{k: v for k, v in rec.items() if k != "state"}})
         g = gateway.cfg.safeguards
         from .gpu import VOLUMES_SETTING

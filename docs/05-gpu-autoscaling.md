@@ -17,7 +17,10 @@ on Lambda, serving gpt-oss-20b on real vLLM. That start found the driver and ima
 start its numbers ([Cold starts](#cold-starts)). Nothing else has run on a real cloud yet: no cluster has been scaled,
 preempted or drained through Merit Order, no lease has run out on a real machine, and no GPU cost has been compared
 with a bill. The replica gate and its lease have also run on a laptop, against a stand-in vLLM
-(`tests/test_skypilot.py`). `scripts/skypilot_check.py` is the full check to run next
+(`tests/test_skypilot.py`). Speech-to-text deployments, schedules and the spot math
+([Transcription on GPUs](#transcription-on-gpus), [Schedules](#schedules), [Spot math](#spot-math)) are tested against
+stand-ins only: no speech model has run on a real GPU through Merit Order, and no spot replica has been preempted.
+`scripts/skypilot_check.py` is the full check to run next
 ([Checking it on a real cloud](#checking-it-on-a-real-cloud)).
 
 The full decision logic, with every rule and default, is in [10: How it decides](10-how-it-decides.md#when-gpus-start-scale-and-stop).
@@ -180,8 +183,13 @@ Key details:
 - **Hysteresis everywhere.** Margins, minimum hold time, the scale-up delay and the cold start a new replica must pay
   back stop flapping. A 20-minute cold start is expensive to waste. Giving up one replica of several waits the same
   way as stopping the last one: a dip in demand for a cycle or two changes nothing.
-- **Spot where it's safe.** The controller launches a preempted SkyPilot replica again (on a spot node
-  pool, the Kubernetes Deployment replaces it); overflow to the API covers the gap.
+- **Spot where it pays.** On SkyPilot, each start goes on spot, on-demand or nowhere by its expected savings over
+  its expected life against its start cost, and a preemption sets its region aside and runs that math again
+  ([Spot math](#spot-math)); on a spot node pool, the Kubernetes Deployment replaces the pod. Overflow to the API
+  covers the gap.
+- **Not only chat.** A transcription model's deployment is sized in seconds of audio and live streams, valued at its
+  overflow API's per-second price ([Transcription on GPUs](#transcription-on-gpus)); a schedule keeps replicas warm by
+  the clock ([Schedules](#schedules)).
 
 ## Will a GPU ever pay? (Models → GPU break-even)
 
@@ -444,9 +452,10 @@ config change, each deployment's new provisioner takes over its old one's launch
 
 | Field | Value |
 |---|---|
-| `resources.accelerators` | `serve.accelerators` (default `H100:8`) |
-| `resources.use_spot` | `serve.use_spot` (default false) |
-| `resources.any_of` | With `serve.regions`: one `infra: <cloud>/<region>` for each pair SkyPilot's catalog has these GPUs in (at the spot or on-demand price, per `use_spot`), among `serve.clouds` if set. So a region goes only with its own cloud, and the launch goes exactly where the expected price came from. Without regions: one `infra: <cloud>` per cloud in `serve.clouds`. With neither: left out, and SkyPilot picks the cheapest offer among the clouds `sky check` enables that can run it (Docker images, autodown and ports: it skips the others) |
+| `resources.accelerators` | `serve.accelerators` (default `H100:8`); with several types, the one the spot math chose |
+| `resources.ordered` | With several GPU types only, instead of `any_of`: the chosen type first, then the others that pay, each in its places ([Other GPU types](#other-gpu-types)) |
+| `resources.use_spot` | `serve.use_spot` (default false), unless the [spot math](#spot-math) chose on-demand for this launch |
+| `resources.any_of` | With `serve.regions`: one `infra: <cloud>/<region>` for each pair SkyPilot's catalog has these GPUs in (at the spot or on-demand price, per `use_spot`), among `serve.clouds` if set. So a region goes only with its own cloud, and the launch goes exactly where the expected price came from. Without regions: one `infra: <cloud>` per cloud in `serve.clouds`; after a preemption, one `infra: <cloud>/<region>` for each pair the catalog has, but the one set aside. With neither: left out, and SkyPilot picks the cheapest offer among the clouds `sky check` enables that can run it (Docker images, autodown and ports: it skips the others) |
 | `resources.image_id` | `docker:<serve.image>` (default `vllm/vllm-openai:v0.32.0-cu129`; pin one you have tested) |
 | `resources.disk_size` | `serve.disk_size_gb` (default 1000; Lambda's disks are fixed by instance type) |
 | `resources.ports` | `serve.port` (8000), the gate. Nothing else: KV events go through the gate too. Given with each `any_of` entry, and left out for clouds where SkyPilot can't open ports (Vast, Mithril, Slurm): asking for them there would rule the cloud out, and those replicas are reached over SSH |
@@ -1182,6 +1191,292 @@ requests, which wait in vLLM, until `max_waiting` (default 32) per replica are w
 within seconds instead of at the controller's next sample. Details:
 [When a GPU is full](10-how-it-decides.md#when-a-gpu-is-full).
 
+## Transcription on GPUs
+
+A self-hosted deployment can serve a speech-to-text model as well as a chat model: `serve.model` names a model of
+`kind: transcription` whose `hf_id` vLLM serves, and that model's `routes` list the deployment next to the APIs it
+overflows to. Requests come in on `/v1/audio/transcriptions` ([03](03-routing.md#speech-to-text)); live audio on
+`/v1/realtime` is the streaming change's, which routes a session to a replica first and the APIs after, the same way.
+
+**Models vLLM serves for transcription** (vLLM's supported-models page, read 12 December 2026):
+
+| Model | `hf_id` | What vLLM needs |
+|---|---|---|
+| Whisper large-v3, large-v3-turbo | `openai/whisper-large-v3`, `openai/whisper-large-v3-turbo` | nothing: the transcription task comes from the model's config |
+| Voxtral Mini, Small | `mistralai/Voxtral-Mini-3B-2507`, `mistralai/Voxtral-Small-24B-2507` | `--tokenizer-mode mistral --config-format mistral --load-format mistral` (the model card's command; vLLM 0.10 or later, `vllm[audio]`; about 9.5 GB of GPU memory for Mini in bf16) |
+| Voxtral Mini Realtime (streams over `/v1/realtime`) | `mistralai/Voxtral-Mini-4B-Realtime-2602` | `--tokenizer-mode mistral`, `mistral-common[audio]` in the image |
+| Qwen3-ASR (and its realtime variant) | `Qwen/Qwen3-ASR-1.7B`, `Qwen/Qwen3-ASR-0.6B` | the realtime one isn't detected from its config: `--hf-overrides '{"architectures":["Qwen3ASRRealtimeGeneration"]}'` in `vllm_args` |
+| Others listed there | Granite Speech, Canary, Cohere Transcribe, GLM-ASR, Nemotron Transcribe, ... | see vLLM's page |
+
+The controller writes the Voxtral flags itself (`gpu.speech_args`) unless `vllm_args` already sets them, and leaves
+out the chat-only ones (`--enable-prefix-caching`, `--scheduling-policy priority`, `--enable-prompt-tokens-details`):
+one clip per request has no prefix to share. vLLM refuses audio longer than 600 s and uploads over 25 MB by default
+(`VLLM_MAX_AUDIO_DECODE_DURATION_S`, `VLLM_MAX_AUDIO_CLIP_FILESIZE_MB`); a longer file fails on the GPU and the next
+route takes it.
+
+**The image: one that decodes audio.** A speech model's deployment with no `image` of its own gets
+`vllm/vllm-openai:v0.32.0` (`config.SPEECH_IMAGE`), not the `-cu129` image chat models get. From vLLM's source at
+v0.32.0 (read 12 December 2026):
+
+- `vllm/entrypoints/speech_to_text/base/serving.py` decodes the upload with `vllm.multimodal.media.audio.load_audio`,
+  whose default backend tries torchcodec, then soundfile, then PyAV, moving on only when one can't be imported.
+- `requirements/cuda.txt` installs `torchcodec >= 0.14`; soundfile and PyAV come only with the `vllm[audio]` extra
+  (`setup.py`), and `docker/Dockerfile` doesn't install that extra. It does install `ffmpeg`, which torchcodec needs.
+- So in vLLM's image torchcodec is the only decoder. In the `-cu129` build it's a CUDA 13 build that can't load
+  (`libcudart.so.13` is missing), the gate removes it ([above](#configuring-a-self-hosted-model)), and no decoder is
+  left: every transcription would fail. The CUDA 13 build has the library its torchcodec was built for.
+
+The CUDA 13 image wants driver 580 or newer; on an older one the gate starts vLLM with NVIDIA's forward compatibility
+libraries, which data-center GPUs (L4, A10G, L40S) support. An `image` you set is kept as it is. **Voxtral** also needs
+`mistral_common[audio]`, which vLLM's images don't have (`requirements/common.txt` has `mistral_common[image]`): a
+Voxtral deployment on SkyPilot or Kubernetes is refused until `image` names one you built
+(`FROM vllm/vllm-openai:v0.32.0` and `RUN uv pip install --system 'mistral_common[audio]'`). Nothing here has
+transcribed audio on a real GPU yet: run `scripts/skypilot_check.py` against the image first.
+
+**Demand and capacity are in audio, not tokens.** For a transcription deployment the controller reads the ledger's
+`units` (seconds of audio heard) instead of tokens:
+
+```
+audio_per_second  = addressable audio seconds from files / window seconds        (max of 1 h and 4 × 15 min)
+streams           = addressable audio seconds from live streams / window seconds  (streams open at once, on average)
+demand_per_hour   = (audio_per_second + streams) × 3600 × overflow price per second
+                    overflow price: the cheapest per-second price among the model's API routes
+                    (only HIPAA-eligible ones when the deployment is); without one, what the requests cost
+load (replicas)   = audio_per_second / capacity_audio_seconds_per_second + streams / capacity_streams
+by_load           = ceil(load / target_utilization)
+```
+
+The rest of [the break-even test](#the-break-even-test) is unchanged: each replica must pay for itself, and one not
+running yet must also pay back its cold start. Valuing audio at the overflow API's price keeps the value from dropping
+when the GPU starts taking the traffic (a GPU route has no price), as addressable demand does for chat. A live
+session's ledger row says `stream: true` and carries its audio seconds in `units`; that's what the streaming change
+writes. One replica's capacity is set on the backend, and should be measured on your audio:
+
+```yaml
+    capacity_audio_seconds_per_second: 60   # seconds of audio transcribed per second from files (default 60)
+    capacity_streams: 32                    # live streams at once (default 32)
+```
+
+A file goes to a warm replica first (its route has no price: the GPU is already paid for), and to the API when the
+deployment isn't warm, its replicas fail, or it's full: `max_concurrency` requests in flight per replica, as this
+gateway counts them.
+
+**Example: Whisper on an AWS L4 (g6) on spot, 7am to 7pm Eastern on weekdays, overflowing to an API under a BAA.**
+
+```yaml
+backends:
+  gpu-whisper:
+    kind: self_hosted
+    format: openai
+    hipaa: true                             # the data policy's flag: only with everything in "HIPAA on self-hosted GPUs"
+    gpu_cost_per_hour: 0.80                 # fallback only: SkyPilot's catalog prices the replica
+    capacity_audio_seconds_per_second: 60   # measure it: audio seconds one L4 transcribes per second
+    capacity_streams: 32
+    max_concurrency: 16                     # beyond this many files in flight per replica, the API takes the next
+    serve:
+      provisioner: skypilot
+      model: whisper-turbo
+      accelerators: ["L4:1", "A10G:1", "L40S:1"]   # L4 is AWS's g6, A10G g5, L40S g6e; the spot math picks
+      capacity_factors: {A10G: 0.8, L40S: 2.0}     # each type's capacity against the L4's: measure them
+      clouds: [aws]                         # required with hipaa: true
+      regions: [us-east-1, us-east-2]       # the spot math moves a preempted replica between these
+      use_spot: true
+      on_demand_fallback: true              # on-demand when spot doesn't pay and on-demand does
+      image: vllm/vllm-openai:v0.32.0       # a torchcodec that loads (see above); pin what you've tested
+      ssh_tunnel: always                    # audio never crosses the internet in plain HTTP
+      disk_size_gb: 100
+      cold_start_minutes: 8
+      max_replicas: 3
+      schedule: {tz: America/New_York, weekdays: mon-fri, hours: "07:00-19:00", min_replicas: 1}
+      holidays: [2026-12-25, 2027-01-01]
+      schedule_outside: off                 # no GPU at night or on weekends: the API takes it all
+  azure-openai-baa:                         # Azure OpenAI, under your Microsoft BAA
+    format: openai
+    hipaa: true
+    base_url: ${AZURE_OPENAI_ENDPOINT}/openai/v1
+    auth: {type: api_key, header: api-key, value_env: AZURE_OPENAI_API_KEY}
+
+models:
+  whisper-turbo:
+    kind: transcription
+    hf_id: openai/whisper-large-v3-turbo    # or mistralai/Voxtral-Mini-3B-2507: its flags are added for you
+    routes:
+      - {backend: gpu-whisper, model: whisper-large-v3-turbo}
+      - {backend: azure-openai-baa, model: whisper, price: {per_second: 0.0001}}   # $0.006 a minute: check your agreement
+```
+
+At $0.0001 a second, one replica at an assumed $0.35 an hour on spot ($0.42 with the 20% margin) breaks even at 1.2
+audio seconds a second, a fiftieth of its assumed capacity. Inside the window the replica is kept whatever the traffic;
+the spot math chooses spot or on-demand for it, and moves it after a preemption.
+
+## Schedules
+
+`serve.schedule` keeps replicas warm by the clock. Each window has a timezone, weekdays, hours and how many replicas
+it keeps warm:
+
+```yaml
+    serve:
+      schedule:
+        - {tz: America/New_York, weekdays: mon-fri, hours: "07:00-19:00", min_replicas: 1}
+        - {tz: America/New_York, weekdays: sat, hours: "09:00-13:00", min_replicas: 1}
+      holidays: [2026-12-25, 2027-01-01]   # no window opens on these dates (in each window's timezone)
+      schedule_outside: demand             # demand (default): the break-even test decides; off: no GPU at all
+```
+
+- **Inside a window** the deployment runs at least its `min_replicas`, whatever the demand, and starts them without
+  the usual wait for demand. Demand can add more, up to `max_replicas`.
+- **Warm-up.** A window counts from the expected cold start before it opens (the average of the last starts, else
+  `cold_start_minutes`), so the replicas are ready at 07:00, not 07:12.
+- **Outside every window** the deployment follows demand (`schedule_outside: demand`, with `min_replicas` as usual), or
+  runs no GPU at all (`off`; an admin's pin still starts one). The replicas a window kept go the way demand going away
+  does: after `scale_up_after_minutes` and `hold_minutes`, with drain (with `off`, drained at once).
+- **Time zones** are IANA names, and every edge is worked out in the window's own zone (Python's `zoneinfo`), so a
+  window opens at 07:00 New York time on both sides of a daylight-saving change (11:00 UTC in summer, 12:00 in winter).
+  `weekdays` takes `mon-fri`, `sat-sun`, `fri-mon` (wraps), `mon,wed,fri`, `daily` or a list. Hours ending before they
+  start run past midnight, into the next day; `24:00` is midnight.
+
+The deployment's record has `schedule`: the replicas kept warm now, whether it's in a window or warming up, how long
+the window still runs, and the next change (when, and to how many). The GPUs page shows it on the "Schedule" line.
+Inside a window, its remaining time is also the horizon the [spot math](#spot-math) judges a start over.
+
+## Spot math
+
+With `use_spot: true` on SkyPilot, each replica the controller is about to start goes on spot, on-demand, or nowhere
+(the APIs keep the traffic), by what it's expected to save over its expected life against what its start costs
+(`spot.py`):
+
+```
+cost            = price × (1 + margin)                       an hour
+value           = API $/h of the traffic this replica would take: its share of the demand,
+                  capped by one replica's capacity at target_utilization
+savings_rate    = value − cost
+λ               = preemptions an hour (below); 0 for on-demand
+c               = the expected cold start, in hours
+H               = the demand horizon: what's left of the schedule window, else hold_minutes
+expected_life   = e^(−λc) × (1 − e^(−λH)) / λ                (H when λ = 0)
+start_cost      = cost × (1 − e^(−λc)) / λ                   (c × cost when λ = 0)
+expected_gain   = savings_rate × expected_life − start_cost  start when > 0
+breakeven       = start_cost / savings_rate                  minutes of life it must serve to pay for its start
+```
+
+`e^(−λc)` is the chance it gets through its start without being preempted, and `(1 − e^(−λH))/λ` is E[min(T, H)], the
+expected time it then serves: the honest form of "min(horizon, time to preemption)". With λ = 0 and H = `hold_minutes`
+this is exactly the break-even test's rule for a start, so on-demand and spot are judged alike.
+
+**Which one.** Spot when its gain is positive and higher than on-demand's; on-demand when that's the one that pays
+(or pays more) and `on_demand_fallback` is on (default); else the APIs. A replica a schedule or `min_replicas` requires
+starts whatever the math says: on the cheaper per hour of service, a spot price plus λ × its start cost (each
+preemption pays a start again) against the on-demand price.
+
+**λ, preemptions an hour.** `serve.spot_interruption_per_hour` when set. Otherwise each cloud's published figure, as
+an hourly rate:
+
+| Cloud | What's published | λ used |
+|---|---|---|
+| AWS | The [Spot Instance Advisor](https://aws.amazon.com/ec2/spot/instance-advisor/)'s frequency of interruption: the share of capacity Spot reclaimed over the trailing month, in bands <5%, 5-10%, 10-15%, 15-20%, >20% ([its data](https://spot-bid-advisor.s3.amazonaws.com/spot-advisor-data.json), read 12 December 2026: g6.xlarge and g6.4xlarge in us-east-1 and us-west-2, g6.2xlarge in us-west-2, g5.xlarge in us-east-1, us-east-2 and us-west-2 were all in the >20% band) | >20% a month taken as 50%: −ln(0.5) / 730 h ≈ 0.00095 |
+| Azure | The [eviction rate](https://learn.microsoft.com/azure/virtual-machines/spot-vms) shown per size and region: the chance of an eviction within the next hour, from the last 7 days, in bands 0-5% … 20+% | the top of the lowest band, 0.05 |
+| GCP | No rate published; `gcloud beta compute advice capacity-history` gives a daily preemption rate per zone, which isn't a hazard | assumed one a day, 1/24 |
+| Others | nothing published | 0.05 |
+
+These are a starting point. The controller counts its own: every spot replica-hour, and every preemption (a spot replica
+that was serving and disappeared, or came back STOPPED or INIT, without the controller taking it down), per cloud, in the
+deployment's record (`spot_exposure`) and the GPU activity log (`preempted`). The rate used is the published one updated
+by what this install has seen, a Gamma-Poisson mean, with both counts halved every 14 days:
+
+```
+λ = (λ_published × 48 + preemptions seen) / (48 + spot hours seen)
+```
+
+So the published figure counts as 48 spot hours of evidence; a week of this install's own running outweighs it.
+
+**After a preemption.** SkyPilot notices it at the next status (the first thing every cycle), logs it, sets the
+(cloud, region) it happened in aside for 60 minutes, and holds the replica instead of launching it again on the spot.
+The controller then counts the preemption and does the math again in the same cycle, with the new λ and the next
+offers (the cheapest spot offer outside the region set aside, and on-demand):
+
+- spot still pays: launched again on spot, with `any_of` listing only the other (cloud, region) pairs, so SkyPilot
+  places it somewhere else in the allowed list (a region in another cloud, when `clouds` names more than one);
+- only on-demand pays (or the replica is required and on-demand is cheaper): launched on-demand;
+- neither: not launched. The other replicas keep serving; when none is left, the deployment stops and the APIs take
+  the traffic (reason: `preempted; not started again: ...`).
+
+A STOPPED or INIT cluster (Azure, Nebius) is torn down first, as before, and launched again at the next cycle. The set
+aside region is used again after an hour, or at once when it's the only place left. With several GPU types, the others
+are tried too ([below](#other-gpu-types)).
+
+### Other GPU types
+
+`accelerators` can list several GPU types, each with the same GPU count, on SkyPilot: `["L4:1", "A10G:1", "L40S:1"]`.
+The first is the one `capacity_*` is measured on; `capacity_factors` says what each other type carries against it, by
+GPU name (`{A10G: 0.8, L40S: 2.0}`; a type not named counts 1). A single string works as before.
+
+- **The math, per type.** Each type gets its own spot and on-demand offer from SkyPilot's catalog (cheapest in the
+  allowed clouds and regions, but those set aside), its own value (its share of the demand, with the load divided by
+  its factor), and the same formulas. The option that saves the most wins; a replica a schedule requires, when none
+  pays, goes on the cheapest hour of service per unit of capacity. The record's `spot` has `accelerator`, `ranking`
+  and `options` (each type's mode, prices and expected savings).
+- **The launch.** The chosen type first, then the other types that pay, best first, as SkyPilot's `ordered`
+  candidates (tried in turn): each type in each of its places, cheapest first, when regions are set or one is set aside
+  after a preemption, else in each allowed cloud. With one type, `any_of` as before.
+- **Sizing.** Replicas are counted in the chosen type: its price, and the capacity times its factor. A deployment whose
+  replicas run on different types is sized as if they were all the chosen one.
+- Kubernetes and static deployments take one type (a node is what it is).
+
+**Where it shows.** Every decision's math is in the deployment's record (`spot`: the mode, both options' price, savings
+an hour, expected life, mean hours to preemption, start cost, expected savings and break-even minutes, the hazard and its
+source, the regions set aside) and, on a start or a launch after a preemption, in its `reason`, which goes to the activity
+log and the alert:
+
+```
+break-even for 1 replica(s); spot: traffic worth $1.80/h for 718 min; spot $0.35/h: saves $1.38/h × 714 min expected
+life (preempted every 1053 h on average) − $0.08 start = $16.33, breaks even after 4 min; on-demand $0.80/h: saves
+$0.84/h × 718 min expected life − $0.19 start = $9.86, breaks even after 14 min
+```
+
+(Whisper on one L4 at an assumed $0.35 spot and $0.80 on-demand, 10 audio seconds a second worth $1.80/h at
+$0.003 a minute, with 718 minutes of the window left. The prices are examples: the controller uses SkyPilot's catalog.)
+
+The GPUs page shows it on the "Spot math" line, the whole reason in its tooltip.
+
+## HIPAA on self-hosted GPUs
+
+A self-hosted deployment is used for a team under the HIPAA data policy only when its backend says `hipaa: true` (the
+data policy's backend flag; the policy is enforced per team by the gateway). Saying so is a statement about how you run
+it. What Merit Order checks, and refuses without:
+
+| Provisioner | Refused when the configuration is loaded unless | Checked before each launch |
+|---|---|---|
+| SkyPilot | `clouds: [aws]`, and `ssh_tunnel: always` or `private_network: true` | SkyPilot's own config, read as a launch reads it, for every region allowed: `aws.disk_encrypted: true`, and `aws.use_internal_ips: true` unless `ssh_tunnel: always`. Neither can be set per task (SkyPilot's `OVERRIDEABLE_CONFIG_KEYS_IN_TASK` doesn't list them), so the launch is refused, with the reason on the deployment |
+| Kubernetes | `private_network: true`: the gateways run in the cluster (pods are reached over plain HTTP) | nothing more: encrypted volumes are your storage class's |
+| static | every URL is `https://`, or `private_network: true` | — |
+
+What it takes besides:
+
+- **A BAA with the cloud, covering what runs.** AWS signs one (AWS Artifact) and lists Amazon EC2 and Amazon EBS among
+  its HIPAA-eligible services; spot instances are EC2. Run under the account the BAA covers.
+- **SkyPilot on AWS only.** A `hipaa` backend that SkyPilot launches must say `clouds: [aws]`, or the configuration is
+  refused: `any_of` would otherwise place a replica wherever is cheapest. The weights cache volume can't be used there
+  (SkyPilot has volumes on Kubernetes and RunPod only).
+- **Lambda and RunPod: not unless they sign a BAA with you.** Lambda's own documents say nothing of a BAA (12 December
+  2026: only third-party articles claim one). RunPod says it supports HIPAA workloads on its Secure Cloud and signs
+  custom agreements, a BAA among them, for a committed spend of $3,000 a month or more
+  ([its help center](https://contact.runpod.io/hc/en-us/articles/50120688006163)). Merit Order can't check that a
+  SkyPilot launch on RunPod lands on Secure Cloud, so it launches HIPAA replicas on AWS only. With a BAA from another
+  provider and machines you control there, run them on Kubernetes or `static` instead.
+- **Encrypted disks.** Set `aws: {disk_encrypted: true}` in SkyPilot's config where the controller runs (it encrypts
+  the boot disk of every AWS instance SkyPilot launches; checked before each launch), and turn on EBS encryption by
+  default in each region you allow (`aws ec2 enable-ebs-encryption-by-default --region ...`).
+- **Encrypted in transit.** A replica's gate listens on plain HTTP behind its key. Audio must not cross the internet
+  that way: `ssh_tunnel: always` (the controller's SSH tunnel carries it), or the controller and gateways in the VPC
+  the replicas launch into with SkyPilot's `aws.use_internal_ips: true` and `private_network: true`. On the API side,
+  the overflow route's backend must be one under your BAA and say `hipaa: true`; the controller values the demand at
+  that route's price.
+- **No audio in logs.** vLLM's request logging can't be turned on (`vllm_args` refuses it); the gate keeps only vLLM's
+  last output lines, which hold no request content with logging off; the ledger keeps seconds and cost, never audio.
+  Transcripts the response cache keeps, and what the gateway may store, follow the team's data policy.
+- **Kubernetes and static.** Yours to place: nodes under your BAA, encrypted volumes, a network the audio stays in,
+  and no request logging.
+
 ## Inside the GPU pool
 
 - **Continuous batching** is the engine's job (vLLM / SGLang). The gateway sends concurrently and
@@ -1201,6 +1496,7 @@ within seconds instead of at the controller's next sample. Details:
 - **The vLLM command** is the same on SkyPilot and Kubernetes: `vllm serve <hf_id> --host 0.0.0.0 --port 8000`
   (behind llm-d, the pool's target port; on SkyPilot `--host 127.0.0.1 --port 8001`, behind the gate) `--served-model-name <the route's model id> --tensor-parallel-size <GPUs in accelerators> --enable-prefix-caching
   --scheduling-policy priority --enable-prompt-tokens-details`, plus `--kv-events-config` with `kv_events`, then
-  `vllm_args`. `served_model_name` overrides the name.
+  `vllm_args`. `served_model_name` overrides the name. A speech model gets none of the three chat flags, and Voxtral its
+  Mistral-format flags ([Transcription on GPUs](#transcription-on-gpus)).
 - **Engine knobs** go in `vllm_args` (e.g. `--max-model-len`, `--max-num-seqs`, `--max-num-batched-tokens`,
   speculative decoding). Prefix caching and priority scheduling are always on.

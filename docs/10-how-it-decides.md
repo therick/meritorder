@@ -632,7 +632,7 @@ stateDiagram-v2
 
 | Transition | Exactly when |
 |---|---|
-| **start** | Wanted ≥ 1 continuously for 10 min and not in a cooldown. At once when an admin pins replicas (ignoring any cooldown from before the pin) or `min_replicas > 0` (once any cooldown is over) |
+| **start** | Wanted ≥ 1 continuously for 10 min and not in a cooldown. At once when an admin pins replicas (ignoring any cooldown from before the pin), `min_replicas > 0`, or a `serve.schedule` window is open or opens within the expected cold start (once any cooldown is over). On SkyPilot with `use_spot`, the next replica goes on spot, on-demand or nowhere by the spot math ([05](05-gpu-autoscaling.md#spot-math)) |
 | **ready** | The replicas answer `/v1/models` |
 | **failed, timed out** | The start call fails, every replica's SkyPilot launch fails (or a cluster dies before vLLM was ever ready), Kubernetes refuses the pods for good (a quota or policy, an image that can't be pulled, a missing Secret, vLLM crashing three times, credentials the cluster rejects, the resource deleted outside Merit Order), or 45 min pass; the replicas are shut down and the deployment cools down for 30 min. A start whose teardown fails too stays tracked as starting (and billing), and the teardown is tried again every cycle. The reason is in the activity log |
 | **stopped** (while starting) | An admin stop, Stop all GPUs, the GPU budget, or a fleet cap: provisioning is cancelled at once |
@@ -640,7 +640,7 @@ stateDiagram-v2
 | **demand gone** | Wanted = 0 for 10 min, and the deployment has been warm at least 30 min |
 | **stop (drain)** | An admin stop with "drain first", the GPU budget, or a fleet cap. Skips the 30-minute hold |
 | **stop now** | An admin stop with "stop now", or Stop all GPUs (unless set to drain) |
-| **lost readiness** | Replicas stop answering (e.g. a spot preemption: the controller launches the SkyPilot cluster again, or Kubernetes replaces the pod); traffic goes to APIs until they're back |
+| **lost readiness** | Replicas stop answering (e.g. a spot preemption: the controller does the spot math again and launches the SkyPilot cluster elsewhere, on-demand, or not at all, or Kubernetes replaces the pod); traffic goes to APIs until they're back |
 | **demand returns** | Wanted ≥ 1 again while draining, unless it was stopped |
 | **drained** | 15 min after draining started |
 
@@ -716,7 +716,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | **A request's `reasoning` or `output_config` isn't an object** | Refused with a 400 naming the field, on chat completions, messages and responses |
 | **A request asks for `service_tier: priority`** (or another tier billed above the list price) | Refused with a 400: the gateway has no price for it. `auto`, `default`, `standard_only` and `flex` pass |
 | **Provisioning fails or takes > 45 min** | Shut down, 30-min cooldown, alert; traffic stays on APIs. On Kubernetes, waiting for a GPU node isn't a failure (a cluster autoscaler may be adding one) until the 45 min pass |
-| **A spot replica is preempted** | The controller launches its SkyPilot cluster again (or the Kubernetes Deployment replaces the pod); if no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile |
+| **A spot replica is preempted** | SkyPilot: the preemption is logged and counted in the deployment's preemption rate, its (cloud, region) is set aside for an hour, and the controller does the spot math again in the same cycle: the replica is launched again on spot elsewhere, on-demand when only that pays, or not at all (when no replica is left, the deployment stops). Kubernetes: the Deployment replaces the pod. If no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile ([05](05-gpu-autoscaling.md#spot-math)) |
 | **A SkyPilot launch fails** (no capacity in any allowed cloud or region) | Whatever it made is torn down; that replica is tried again after 10 min. When every wanted replica failed, it's a failed start: 30-min cooldown |
 | **A stop fails at the cloud** | The deployment stays marked running and the controller keeps retrying; the console shows it in red |
 | **The Kubernetes API stops answering** | A warm deployment whose replicas still answer stays warm; one that is starting keeps waiting (the 45-minute limit still applies) |
@@ -806,6 +806,9 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 | Cold start a new replica must pay back over `hold_minutes` (paid, not serving) | the average of the deployment's last 10 starts; 12 min before one is measured; 0 for `static` | `serve.cold_start_minutes` |
 | Target load per replica | 70% | `serve.target_utilization` |
 | Replicas | 0–4 | `serve.min_replicas`, `max_replicas` |
+| Replicas kept warm by the clock, from the expected cold start before each window | none | `serve.schedule`, `holidays`, `schedule_outside` |
+| Spot preemptions an hour expected (before this install has seen its own) | AWS 0.00095, Azure 0.05, GCP 1/24, others 0.05 | `serve.spot_interruption_per_hour` |
+| A transcription replica's capacity | 60 audio s/s of files, 32 streams | `backends.*.capacity_audio_seconds_per_second`, `capacity_streams` |
 | Requests one replica runs at once (live saturation) | not set (64 on the shipped GPU backends) | `backends.*.max_concurrency` |
 | Requests allowed to wait per replica when a saturated GPU is the only route | 32 | `backends.*.max_waiting` |
 | Gateways share in-flight counts | every 2 s | fixed |

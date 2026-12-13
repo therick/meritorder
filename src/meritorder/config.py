@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shlex
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -332,13 +333,46 @@ class KubernetesConfig(BaseModel):
     node_type_label: str = "node.kubernetes.io/instance-type"  # the node label node_type matches
 
 
+class ScheduleWindow(BaseModel):
+    """One window of ``serve.schedule``: on these weekdays, between these hours in this timezone, keep at least
+    ``min_replicas`` warm (schedule.py, docs/05-gpu-autoscaling.md#schedules)."""
+
+    model_config = ConfigDict(extra="forbid")
+    tz: str = "UTC"  # an IANA timezone (America/New_York): the window follows its daylight-saving changes
+    weekdays: str | list[str] = "mon-fri"  # mon-fri, sat-sun, mon,wed,fri, daily, or a list of day names
+    hours: str = "09:00-17:00"  # HH:MM-HH:MM; 24:00 is midnight; an end before the start runs past midnight
+    min_replicas: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def _readable(self) -> "ScheduleWindow":
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        from . import schedule
+
+        try:
+            ZoneInfo(self.tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"schedule: unknown timezone {self.tz!r} (an IANA name such as America/New_York)") from None
+        schedule.parse_days(self.weekdays)
+        schedule.parse_hours(self.hours)
+        return self
+
+
 class ServeConfig(BaseModel):
     """How to run a self-hosted model on GPUs (used by the capacity controller)."""
 
     provisioner: Literal["skypilot", "static", "kubernetes"] = "skypilot"
     model: str  # Merit Order model name whose hf_id gets served
     served_model_name: str | None = None  # name vLLM exposes; defaults to the route's model id
+    # One replica's GPUs ("H100:8"), or on SkyPilot a list of choices (["L4:1", "A10G:1", "L40S:1"]), each with the same
+    # GPU count: the first is the one capacity is measured on; the spot math picks among them, and after a preemption tries
+    # the others too (docs/05-gpu-autoscaling.md#other-gpu-types). Given as a list, this holds the first, and
+    # accelerator_choices all of them.
     accelerators: str = "H100:8"
+    accelerator_choices: list[str] = []
+    # Each choice's capacity as a multiple of the first's (capacity_tokens_per_second, capacity_audio_seconds_per_second,
+    # capacity_streams), by GPU name: {"A10G": 0.8, "L40S": 1.7}. A GPU not named counts 1. Measure them.
+    capacity_factors: dict[str, Annotated[float, Field(gt=0)]] = {}
     use_spot: bool = False
     clouds: list[str] = []  # empty: let SkyPilot choose the cheapest
     # Regions SkyPilot may use. Each one pairs only with the cloud it belongs to (catalog.region_clouds); empty: any.
@@ -388,6 +422,11 @@ class ServeConfig(BaseModel):
     # port can't be reached (clouds where SkyPilot opens none, such as Vast and Mithril; Lambda's us-south-1, which has no
     # firewall rules; a security group that doesn't let the controller in). never: such clouds can't be reached at all.
     ssh_tunnel: Literal["auto", "always", "never"] = "auto"
+    # The gateways reach this deployment's replicas over a private network only, never the internet: SkyPilot with
+    # aws.use_internal_ips in its config and the gateways in that VPC (checked before each launch); Kubernetes with the
+    # gateways in the cluster; static servers on your own network. A hipaa backend needs this, or (SkyPilot) ssh_tunnel:
+    # always, or (static) https URLs (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus).
+    private_network: bool = False
     # How long a start takes, from the launch until vLLM answers, until the controller has measured it (the average of
     # this deployment's last starts replaces it). A start pays for this time without serving, so the break-even counts
     # it: a replica that isn't running yet must pay for it over hold_minutes (docs/05-gpu-autoscaling.md#the-break-even-test).
@@ -405,6 +444,65 @@ class ServeConfig(BaseModel):
     weights_cache_infra: str | None = None
     weights_cache_gb: int | None = Field(default=None, ge=1)
     weights_cache_usd_per_gb_month: float | None = Field(default=None, ge=0)
+    # Keep replicas warm by the clock (docs/05-gpu-autoscaling.md#schedules): one window or a list. Inside a window, and
+    # for the expected cold start before it opens, at least its min_replicas run whatever the demand; holidays are dates
+    # (in each window's timezone) on which no window opens. Outside every window: demand decides (``demand``, the
+    # break-even test with min_replicas), or no GPU runs (``off``).
+    schedule: list[ScheduleWindow] = []
+    holidays: list[date] = []
+    schedule_outside: Literal["demand", "off"] = "demand"
+    # use_spot: spot interruptions an hour to expect, for the spot math (spot.py). None: the cloud's published rate
+    # (spot.SPOT_DEFAULTS), updated by the preemptions this install sees. on_demand_fallback: when spot doesn't pay (or was
+    # just preempted and the math says so), start on-demand instead if that pays; false: the APIs take the traffic.
+    spot_interruption_per_hour: float | None = Field(default=None, ge=0)
+    on_demand_fallback: bool = True
+
+    @field_validator("schedule", mode="before")
+    @classmethod
+    def _one_window_or_a_list(cls, v):
+        return [v] if isinstance(v, dict) else v
+
+    @field_validator("schedule_outside", mode="before")
+    @classmethod
+    def _yaml_off(cls, v):
+        return "off" if v is False else v  # YAML reads an unquoted `off` as false
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accelerator_list(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("accelerators"), list):
+            choices = [str(a) for a in data["accelerators"]]
+            if not choices:
+                raise ValueError("serve.accelerators is an empty list")
+            data = {**data, "accelerators": choices[0], "accelerator_choices": choices}
+        return data
+
+    @property
+    def choices(self) -> list[str]:
+        """The GPU types a replica may run on, the first first."""
+        return list(dict.fromkeys([self.accelerators, *self.accelerator_choices]))
+
+    def capacity_factor(self, accelerators: str | None) -> float:
+        return float(self.capacity_factors.get((accelerators or self.accelerators).partition(":")[0], 1.0))
+
+    @model_validator(mode="after")
+    def _choices_fit(self) -> "ServeConfig":
+        if len(self.choices) > 1:
+            if self.provisioner != "skypilot":
+                raise ValueError("serve.accelerators can list several GPU types on SkyPilot only (a cluster's nodes are what they are)")
+            counts = {a: (a.partition(":")[2] or "1") for a in self.choices}
+            if len(set(counts.values())) > 1:
+                raise ValueError(f"serve.accelerators: every choice needs the same GPU count (vLLM's tensor parallel size): {self.choices}")
+        return self
+
+    @model_validator(mode="after")
+    def _schedule_fits(self) -> "ServeConfig":
+        over = [w.min_replicas for w in self.schedule if w.min_replicas > self.max_replicas]
+        if over:
+            raise ValueError(f"serve.schedule keeps {max(over)} replica(s) warm, more than max_replicas ({self.max_replicas})")
+        if self.schedule_outside == "off" and self.min_replicas > 0:
+            raise ValueError("schedule_outside is off, but min_replicas keeps replicas running outside the schedule: set one or the other")
+        return self
 
     @model_validator(mode="after")
     def _weights_cache_where_skypilot_has_volumes(self) -> "ServeConfig":
@@ -578,6 +676,11 @@ class BackendConfig(BaseModel):
     # self-hosted economics
     gpu_cost_per_hour: float = 0.0  # per replica
     capacity_tokens_per_second: float = 2000.0  # per replica, measured at your latency target
+    # A replica serving a transcription model (docs/05-gpu-autoscaling.md#transcription-on-gpus): seconds of audio it
+    # transcribes per second of wall time from uploaded files (its real-time factor, measured on your audio), and how many
+    # live streams (/v1/realtime) it carries at once. The controller sizes such a deployment in these, not in tokens.
+    capacity_audio_seconds_per_second: float = Field(default=60.0, gt=0)
+    capacity_streams: int = Field(default=32, ge=1)
     # Requests one replica runs at once (vLLM --max-num-seqs, or what its KV cache fits). When set, gateways
     # count their in-flight requests and treat the backend as saturated at this many per replica, within
     # seconds, instead of waiting for the controller's next metrics sample.
@@ -2129,6 +2232,35 @@ class McpConfig(BaseModel):
         return next((s for s in self.servers if s.name == name and s.enabled), None)
 
 
+# The image a speech model's deployment gets when it names none: vLLM's CUDA 13 build, whose torchcodec loads (the
+# CUDA 12.9 build's needs libcudart.so.13, which that image lacks). Older drivers run it through NVIDIA's forward
+# compatibility libraries (the replica gate), on data-center GPUs such as the L4.
+SPEECH_IMAGE = "vllm/vllm-openai:v0.32.0"
+
+
+def hipaa_transport_problem(s: ServeConfig, base_url: str = "") -> str | None:
+    """Why the way the gateways reach a deployment's replicas could carry audio or prompts across the internet in plain
+    HTTP, for a hipaa backend; None when it can't. A SkyPilot replica's gate is plain HTTP on a public IP: only the
+    controller's SSH tunnel or private IPs (aws.use_internal_ips, checked before each launch) keep it off the internet.
+    A Kubernetes pod is addressed by its pod IP or Service: the gateways must run in the cluster. A static server: https,
+    or a network of your own."""
+    if s.provisioner == "skypilot":
+        if s.ssh_tunnel != "always" and not s.private_network:
+            return ("its SkyPilot replicas would be reached over plain HTTP on public IPs: set serve.ssh_tunnel: always, or "
+                    "serve.private_network: true with SkyPilot's aws.use_internal_ips and the gateways in that VPC")
+    elif s.provisioner == "kubernetes":
+        if not s.private_network:
+            return ("its pods are reached over plain HTTP: run the gateways in the cluster and set serve.private_network: true "
+                    "(with a NetworkPolicy that lets only them in)")
+    else:
+        urls = [u for u in [s.static_url, *s.static_urls, None if (s.static_url or s.static_urls) else base_url] if u]
+        plain = [u for u in urls if not u.lower().startswith("https://")]
+        if plain and not s.private_network:
+            return (f"its server is reached over plain HTTP ({', '.join(plain)}): use https URLs, or set serve.private_network: true "
+                    "if they're on a network of your own")
+    return None
+
+
 class Config(BaseModel):
     backends: list[BackendConfig]
     models: list[ModelConfig]
@@ -2184,6 +2316,41 @@ class Config(BaseModel):
                 raise ValueError(f"backend {b.name} runs GPUs on Kubernetes with no price: set gpu_cost_per_hour (per replica), or "
                                  "serve.kubernetes.node_type to a kubernetes.node_types entry with usd_per_hour. A GPU with no price "
                                  "can't be held by the GPU budget or the fleet caps, so it would never start")
+        return self
+
+    @model_validator(mode="after")
+    def _speech_models_get_an_image_that_decodes_audio(self) -> "Config":
+        """A speech model's deployment with no image of its own gets SPEECH_IMAGE: vLLM 0.32's images decode audio with
+        torchcodec only (vllm[audio]'s soundfile and PyAV aren't installed), and the CUDA 12.9 build's torchcodec can't
+        load, so the gate removes it (docs/05-gpu-autoscaling.md#transcription-on-gpus)."""
+        for b in self.backends:
+            s = b.serve
+            model = next((m for m in self.models if s is not None and m.name == s.model), None)
+            if s is None or model is None or model.kind == "chat" or "image" in s.model_fields_set:
+                continue
+            if "voxtral" in (model.hf_id or "").lower() and s.provisioner != "static":
+                raise ValueError(f"backend {b.name} serves {model.hf_id}, which needs mistral_common[audio]; vLLM's images don't "
+                                 f"have it. Build one (FROM {SPEECH_IMAGE}, then pip install 'mistral_common[audio]') and set "
+                                 "serve.image (docs/05-gpu-autoscaling.md#transcription-on-gpus)")
+            s.image = SPEECH_IMAGE
+        return self
+
+    @model_validator(mode="after")
+    def _hipaa_gpus_run_on_aws_only(self) -> "Config":
+        """A self-hosted backend marked ``hipaa`` (the data policy's flag) that SkyPilot launches must launch on AWS alone:
+        of the clouds SkyPilot reaches, AWS signs a BAA covering EC2 and EBS, and SkyPilot's ``any_of`` would otherwise
+        place a replica wherever is cheapest (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus). Kubernetes and static
+        deployments are yours to place; the docs list what they need."""
+        for b in self.backends:
+            s = b.serve
+            if not getattr(b, "hipaa", False) or b.kind != "self_hosted" or s is None:
+                continue
+            why = hipaa_transport_problem(s, b.base_url)
+            if why:
+                raise ValueError(f"backend {b.name} is marked hipaa, but {why} (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus)")
+            if s.provisioner == "skypilot" and [c.lower() for c in s.clouds] != ["aws"]:
+                raise ValueError(f"backend {b.name} is marked hipaa, so its SkyPilot replicas must run on AWS only, under your BAA: "
+                                 f"set serve.clouds: [aws] (it's {s.clouds or 'any cloud'})")
         return self
 
     def team(self, name: str) -> TeamConfig:
