@@ -3258,7 +3258,7 @@ reasoning: leave out what can't be priced, don't fail the turn; here it can be p
 settles whether the 20-minute session or the minute is the unit (charge by the minute if the reply says how long);
 OpenAI changes the prices or sizes (change the routes; a new size has no price and isn't sent until it gets one).
 
-## 111. GPUs for speech too, kept warm by the clock, and on spot only when the expected savings pay for the start
+## 9x. GPUs for speech too, kept warm by the clock, and on spot only when the expected savings pay for the start
 
 **Why:** a user self-hosts a speech-to-text model during business hours and overflows to paid HIPAA-eligible APIs. The
 controller knew one kind of demand (chat tokens), one reason to keep a replica (demand that pays), and spot was a
@@ -3289,16 +3289,28 @@ preempted before its 12-minute start pays back costs more than the API would hav
   preempted; its (cloud, region) is set aside for an hour and the replica is held until the controller has done the
   math again in the same cycle, which launches it on spot elsewhere, on-demand, or not at all. The math is in the
   record (`spot`), the start's reason, and the GPUs page.
+- **Other GPU types.** On SkyPilot, `accelerators` may list types with the same GPU count, with `capacity_factors`
+  against the first. The math runs per type; the launch gives SkyPilot `ordered` candidates, the chosen type first and
+  then the others that pay, so a preempted replica can come back on another type as well as another region.
+- **The image.** A speech model's deployment with no image gets `vllm/vllm-openai:v0.32.0`: in vLLM 0.32's images
+  torchcodec is the only audio decoder (soundfile and PyAV come with the `vllm[audio]` extra, which the Dockerfile
+  doesn't install), and the `-cu129` build's torchcodec can't load. Voxtral is refused without an image of your own
+  (it needs `mistral_common[audio]`).
 - **HIPAA.** A self-hosted deployment counts for the HIPAA policy only when its backend says `hipaa: true` (the data
-  policy's flag). A `hipaa` SkyPilot deployment must say `clouds: [aws]`; docs/05 lists what else it takes (the BAA,
-  encrypted disks, `ssh_tunnel: always` or private IPs, no request logging).
+  policy's flag), and such a backend is refused unless the path to its replicas stays off the internet in plain HTTP:
+  SkyPilot on AWS only with `ssh_tunnel: always` or `private_network: true`; Kubernetes with `private_network: true`
+  (gateways in the cluster); static servers over https or `private_network: true`. Before each SkyPilot launch, its own
+  config must set `aws.disk_encrypted` (and `aws.use_internal_ips` without the tunnel) for every allowed region; SkyPilot
+  doesn't let a task set either, so the launch is refused instead.
 
 **Not chosen:** min(H, 1/λ) as the expected life (it ignores that a replica preempted early serves less, and that one
 can be preempted during its start); a fixed spot discount (the price is the catalog's; the risk is λ); SkyPilot's
 managed jobs or SkyServe for spot recovery (decision 56 runs plain clusters, and their recovery relaunches without the
 math); cron syntax for schedules (business hours are what people write, and a cron line can't say "until 19:00");
-trying other GPU types after a preemption (`accelerators` names one; a list would need a capacity per type);
-launching HIPAA replicas on RunPod (it signs a BAA from $3,000 a month, on Secure Cloud, which Merit Order can't
+SkyPilot's `any_of` across GPU types (it takes the cheapest an hour, not the one that saves the most for its capacity);
+a capacity per type measured by the controller (none is measured yet; a factor you set can be checked); installing
+`vllm[audio]` at each start (a download on every cold start, from PyPI, on the machine); documenting the HIPAA transport
+instead of refusing it (a configuration that sends audio over plain HTTP is the mistake this is there to stop); launching HIPAA replicas on RunPod (it signs a BAA from $3,000 a month, on Secure Cloud, which Merit Order can't
 check a SkyPilot launch lands on) or Lambda (its own documents don't mention a BAA).
 
 **Revisit if:** a deployment runs on a real cloud and its preemptions differ from the published figures (the counts

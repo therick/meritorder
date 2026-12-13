@@ -28,7 +28,7 @@ function ScheduleLine({ d }: { d: Deployment }) {
 
 /** Spot, on-demand or API for the next replica, with the math: expected savings over its expected life against its start. */
 function SpotLine({ s }: { s: NonNullable<Deployment["spot"]> }) {
-  const label = { spot: "spot", on_demand: "on-demand", api: "API only" }[s.mode];
+  const label = { spot: "spot", on_demand: "on-demand", api: "API only" }[s.mode] + (s.mode !== "api" && (s.options?.length ?? 0) > 1 ? ` on ${s.accelerator}` : "");
   const pick = s.mode === "spot" ? s.spot : s.mode === "on_demand" ? s.on_demand : (s.spot ?? s.on_demand);
   const facts = pick ? ` · expected savings ${usd(pick.expected_savings_usd)} over ${mins(pick.expected_life_hours * 3600)}`
     + (pick.breakeven_minutes != null ? ` · breaks even after ${pick.breakeven_minutes} min` : " · never breaks even") : "";

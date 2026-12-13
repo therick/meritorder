@@ -318,7 +318,8 @@ export type Deployment = {
     /** Keep-warm windows (docs/05-gpu-autoscaling.md#schedules), holidays (ISO dates), and what happens outside them. */
     schedule?: { tz: string; weekdays: string | string[]; hours: string; min_replicas: number }[]; holidays?: string[];
     schedule_outside?: "demand" | "off"; spot_interruption_per_hour?: number | null; on_demand_fallback?: boolean;
-    kind?: string | null; capacity_audio_seconds_per_second?: number; capacity_streams?: number; hipaa?: boolean } | null;
+    kind?: string | null; capacity_audio_seconds_per_second?: number; capacity_streams?: number; hipaa?: boolean;
+    private_network?: boolean; ssh_tunnel?: string; image?: string; accelerator_choices?: string[]; capacity_factors?: Record<string, number> } | null;
   /** Transcription demand: audio seconds a second from files, and live streams open at once. */
   demand_audio_seconds_per_second?: number;
   demand_streams?: number;
@@ -332,6 +333,10 @@ export type Deployment = {
   /** The spot math for the next replica (docs/05-gpu-autoscaling.md#spot-math). */
   spot?: { mode: "spot" | "on_demand" | "api"; replica: number; api_usd_per_hour: number; horizon_hours: number; reason: string;
     required: boolean; usd_per_hour: number | null; avoided: string[][];
+    /** With several GPU types: the one chosen, the launch order, and each type's choice and expected savings. */
+    accelerator?: string; ranking?: string[]; capacity_factor?: number;
+    options?: { accelerator: string; mode: "spot" | "on_demand" | "api"; expected_savings_usd: number | null;
+      spot_usd_per_hour: number | null; on_demand_usd_per_hour: number | null; capacity_factor: number }[];
     hazard: { per_hour: number; prior_per_hour: number; source: string; observed_hours: number; observed_preemptions: number };
     spot: SpotEval | null; on_demand: SpotEval | null } | null;
   /** The last preemptions of its spot replicas. */

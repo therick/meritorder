@@ -12,7 +12,7 @@ import pytest
 from conftest import ADMIN_KEY, auth
 from test_skypilot import IDENT, fake_sky, replicas, settle  # noqa: F401
 
-from meritorder import controller, gpu, schedule, spot
+from meritorder import controller, gpu, schedule, skypilot, spot
 from meritorder.config import BackendConfig, Config, ModelConfig, Price, Route, ServeConfig
 from meritorder.controller import measure_demand, replica_value, tick
 from meritorder.gpu import API_ONLY, DRAINING, PROVISIONING, WARM, Demand, Deployment, Status, desired_replicas, load_in_replicas
@@ -182,6 +182,27 @@ def test_vllm_serves_speech_models_without_chat_only_flags():
     assert gpu.vllm_command(cfg.backends[0], cfg)[-2:] == ["--tokenizer-mode", "mistral"]
     cfg.backends[0].serve.vllm_args = "--tokenizer_mode mistral"
     assert "--tokenizer-mode" not in gpu.vllm_command(cfg.backends[0], cfg)  # set in vllm_args: left to it
+
+
+def test_a_speech_deployment_gets_an_image_that_decodes_audio():
+    from meritorder.config import SPEECH_IMAGE
+
+    cfg, _ = sky_stt()
+    cfg = Config.model_validate({**cfg.model_dump(), "backends": [{**cfg.backends[0].model_dump(exclude={"serve"}),
+                                 "serve": cfg.backends[0].serve.model_dump(exclude={"image"})}, *[x.model_dump() for x in cfg.backends[1:]]]})
+    assert SPEECH_IMAGE == "vllm/vllm-openai:v0.32.0" and cfg.backends[0].serve.image == SPEECH_IMAGE  # not the CUDA 12.9 build
+    assert ServeConfig(model="chat").image == "vllm/vllm-openai:v0.32.0-cu129"  # chat models keep theirs
+    raw = cfg.model_dump()
+    raw["backends"][0]["serve"]["image"] = "registry.example/whisper:1"
+    assert Config.model_validate(raw).backends[0].serve.image == "registry.example/whisper:1"  # an image of your own stays
+    # Voxtral needs mistral_common[audio], which vLLM's images don't have: an image of your own, or refused.
+    raw = cfg.model_dump()
+    raw["models"][0]["hf_id"] = "mistralai/Voxtral-Mini-3B-2507"
+    del raw["backends"][0]["serve"]["image"]
+    with pytest.raises(ValueError, match=r"mistral_common\[audio\]"):
+        Config.model_validate(raw)
+    raw["backends"][0]["serve"]["image"] = "registry.example/voxtral:1"
+    Config.model_validate(raw)
 
 
 # ------------------------------------------------------------------ the spot math
@@ -532,14 +553,97 @@ async def test_a_warm_gpu_takes_transcriptions_first_and_the_api_the_overflow(mo
     assert seen == ["api.example", "gpu.test", "api.example", "gpu.test"]
 
 
-def test_hipaa_gpus_launch_on_aws_only():
-    cfg, b = sky_stt()
-    b.serve = b.serve.model_copy(update={"clouds": ["aws", "lambda"]})
-    object.__setattr__(b, "hipaa", True)
+class HipaaBackend(BackendConfig):
+    """BackendConfig with the data policy's `hipaa` field, as #79 adds it: set from the configuration like any field."""
+
+    hipaa: bool = False
+
+
+def hipaa_config(**serve_kw) -> Config:
+    cfg = stt_config()
+    raw = cfg.backends[0].model_dump(exclude={"serve"})
+    serve_ = {"model": "stt", "provisioner": "skypilot", "accelerators": "L4:1", "clouds": ["aws"], **serve_kw}
+    b = HipaaBackend.model_validate({**raw, "hipaa": True, "serve": serve_})
+    return Config(backends=[b, *cfg.backends[1:]], models=cfg.models)
+
+
+def test_hipaa_gpus_run_on_aws_only_over_a_private_or_encrypted_path():
+    assert hipaa_config(ssh_tunnel="always").backends[0].hipaa is True
+    hipaa_config(private_network=True)  # SkyPilot's aws.use_internal_ips, checked before each launch
+    with pytest.raises(ValueError, match="plain HTTP on public IPs"):
+        hipaa_config()  # ssh_tunnel auto: the gate's port, over the internet
     with pytest.raises(ValueError, match="must run on AWS only"):
+        hipaa_config(ssh_tunnel="always", clouds=["aws", "lambda"])
+    # Kubernetes: only with the gateways in the cluster.
+    with pytest.raises(ValueError, match="run the gateways in the cluster"):
+        hipaa_config(provisioner="kubernetes", clouds=[], kubernetes={"cpu": "8", "memory": "32Gi"})
+    hipaa_config(provisioner="kubernetes", clouds=[], private_network=True, kubernetes={"cpu": "8", "memory": "32Gi"})
+    # A server you run: https, or a network of your own.
+    with pytest.raises(ValueError, match=r"plain HTTP \(http://gpu.test/v1\)"):
+        hipaa_config(provisioner="static", clouds=[], static_url="http://gpu.test/v1")
+    hipaa_config(provisioner="static", clouds=[], static_url="https://gpu.example/v1")
+    hipaa_config(provisioner="static", clouds=[], static_url="http://10.0.0.5:8000/v1", private_network=True)
+    # Not hipaa: no such rules.
+    cfg, _ = sky_stt()
+    assert cfg.backends[0].serve.ssh_tunnel == "auto"
+    # The flag read the way it is until #79's field lands (an attribute on the backend).
+    cfg, b = sky_stt()
+    object.__setattr__(b, "hipaa", True)
+    with pytest.raises(ValueError, match="plain HTTP"):
         Config.model_validate(cfg.model_dump() | {"backends": [b, *cfg.backends[1:]]})
-    b.serve = b.serve.model_copy(update={"clouds": ["aws"]})
-    Config.model_validate(cfg.model_dump() | {"backends": [b, *cfg.backends[1:]]})
+
+
+async def test_a_hipaa_launch_needs_skypilots_encrypted_disks_and_private_ips(fake_sky, replicas, monkeypatch):  # noqa: F811
+    cfg = hipaa_config(private_network=True, regions=["us-east-1"], use_spot=True)
+    monkeypatch.setattr(gpu, "catalog_placements", lambda *a: {"best": {"usd_per_hour": 0.35, "cloud": "AWS", "region": "us-east-1"},
+                                                               "pairs": [["aws", "us-east-1"]], "offers": []})
+    seen: dict = {"us-east-1": {"disk_encrypted": False, "use_internal_ips": True}}
+
+    async def fake_call(req, timeout=None):
+        if req["op"] == "aws_config":
+            assert req["regions"] == ["us-east-1"]
+            return seen
+        return await real_call(req, timeout=timeout or skypilot.SKY_TIMEOUT)
+
+    real_call = skypilot.sky_call
+    monkeypatch.setattr(skypilot, "sky_call", fake_call)
+    prov = SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT))
+    await prov.up(1)
+    await settle(prov)
+    assert fake_sky.calls("launch") == [] and "disk_encrypted" in prov._failed[prov.cluster(1)][1]
+    seen["us-east-1"] = {"disk_encrypted": True, "use_internal_ips": False}
+    with pytest.raises(skypilot.SkyError, match="use_internal_ips"):
+        await prov.hipaa_check()
+    seen["us-east-1"] = {"disk_encrypted": True, "use_internal_ips": True}
+    await prov.hipaa_check()
+    # Through the SSH tunnel, private IPs aren't needed; encrypted disks still are.
+    tunneled = hipaa_config(ssh_tunnel="always", regions=["us-east-1"])
+    seen["us-east-1"] = {"disk_encrypted": True, "use_internal_ips": False}
+    await SkyPilotProvisioner(tunneled.backends[0], tunneled, Fleet(IDENT)).hipaa_check()
+    # Not hipaa: SkyPilot isn't asked.
+    plain, _ = sky_stt()
+    seen.clear()
+    await SkyPilotProvisioner(plain.backends[0], plain, Fleet(IDENT)).hipaa_check()
+
+
+def test_skypilots_aws_settings_are_read_as_a_launch_reads_them(monkeypatch):
+    """The `aws_config` operation, run against a stand-in for SkyPilot's config module."""
+    import sys
+    import types
+
+    calls = []
+    mod = types.ModuleType("sky.skypilot_config")
+    mod.get_effective_region_config = lambda cloud, region, keys, default_value: calls.append((cloud, region, keys)) or region == "us-east-1"
+    pkg = types.ModuleType("sky")
+    pkg.skypilot_config = mod
+    monkeypatch.setitem(sys.modules, "sky", pkg)
+    monkeypatch.setitem(sys.modules, "sky.skypilot_config", mod)
+    ns: dict = {"__name__": "x"}
+    exec(skypilot._SKY_SCRIPT, ns)
+    out = ns["OPS"]["aws_config"]({"regions": ["us-east-1", "us-west-2"]})
+    assert out == {"us-east-1": {"disk_encrypted": True, "use_internal_ips": True}, "us-west-2": {"disk_encrypted": False, "use_internal_ips": False}}
+    assert ("aws", "us-east-1", ("disk_encrypted",)) in calls
+    assert ns["OPS"]["aws_config"]({}) == {"": {"disk_encrypted": False, "use_internal_ips": False}}
 
 
 async def test_the_gpus_page_gets_the_schedule_the_spot_math_and_the_units(client, gateway):
@@ -581,3 +685,92 @@ def test_the_docs_example_loads_and_means_what_it_says(monkeypatch):
     assert schedule.floor_at(s, ts("2026-12-14T06:55:00-05:00"), warmup_minutes=s.cold_start_minutes)[0] == 1
     assert schedule.floor_at(s, ts("2026-12-25T10:00:00-05:00"))[0] == 0
     assert gpu.overflow_price(cfg.model("whisper-turbo"), cfg) == (0.0001, "azure-openai-baa")
+    assert s.choices == ["L4:1", "A10G:1", "L40S:1"] and s.capacity_factor("L40S:1") == 2.0 and s.image == "vllm/vllm-openai:v0.32.0"
+
+
+# ------------------------------------------------------------------ several GPU types
+
+
+def test_accelerators_as_a_list_or_a_string():
+    s = ServeConfig(model="m", accelerators=["L4:1", "A10G:1"], capacity_factors={"A10G": 0.8})
+    assert s.accelerators == "L4:1" and s.choices == ["L4:1", "A10G:1"] and s.capacity_factor("A10G:1") == 0.8
+    assert s.capacity_factor("L4:1") == 1.0 and s.capacity_factor(None) == 1.0
+    assert ServeConfig.model_validate(s.model_dump()).choices == ["L4:1", "A10G:1"]  # what the console saves comes back the same
+    one = ServeConfig(model="m", accelerators="H100:8")
+    assert one.choices == ["H100:8"] and gpu.gpu_count(one.accelerators) == 8
+    with pytest.raises(ValueError, match="same GPU count"):
+        ServeConfig(model="m", accelerators=["L4:1", "L4:2"])
+    with pytest.raises(ValueError, match="SkyPilot only"):
+        ServeConfig(model="m", provisioner="static", accelerators=["L4:1", "A10G:1"])
+    with pytest.raises(ValueError, match="empty"):
+        ServeConfig(model="m", accelerators=[])
+
+
+class MultiProv(Prov):
+    def __init__(self, prices: dict):
+        super().__init__()
+        self.by = prices
+        self.accelerator = self.ranking = None
+
+    async def offers(self):
+        first = next(iter(self.by.values()))
+        return {"by_accelerator": self.by, **first, "avoided": []}
+
+
+def gpu_offer(usd, region="us-east-1"):
+    return {"usd_per_hour": usd, "cloud": "aws", "region": region, "instance_type": "x"}
+
+
+async def test_the_spot_math_picks_the_gpu_type_that_saves_the_most():
+    cfg, b = sky_stt(cold_start_minutes=12)
+    b.serve = b.serve.model_copy(update={"accelerator_choices": ["L4:1", "A10G:1", "L40S:1"], "capacity_factors": {"A10G": 0.8, "L40S": 2.0}})
+    store, state = MemoryStore(), MemoryState()
+    for _ in range(36 * 8):
+        await store.record(audio_row(1000))  # 80 audio s/s, $14.40/h: more than one L4 carries
+    prov = MultiProv({"L4:1": {"spot": gpu_offer(0.35), "on_demand": gpu_offer(0.80)},
+                      "A10G:1": {"spot": gpu_offer(0.45), "on_demand": gpu_offer(1.01)},
+                      "L40S:1": {"spot": gpu_offer(0.90), "on_demand": gpu_offer(1.86)}})
+    deps = [Deployment(backend=b, model=cfg.models[0], provisioner=prov)]
+    [rec] = await tick(cfg, store, state, deps, now=datetime.now(UTC).timestamp())
+    sd = rec["spot"]
+    # One L4 carries 50 audio s/s here; the L40S twice that. The load is 1.6 L4s, 0.8 L40S: at 70%, 2.3 and 1.1 replicas.
+    assert sd["accelerator"] == "L40S:1" and sd["mode"] == "spot" and prov.accelerator == "L40S:1"
+    assert sd["ranking"][0] == "L40S:1" and set(sd["ranking"]) == {"L4:1", "A10G:1", "L40S:1"}
+    gains = {o["accelerator"]: o["expected_savings_usd"] for o in sd["options"]}
+    assert gains["L40S:1"] > gains["L4:1"] > gains["A10G:1"] and sd["reason"].startswith("L40S:1: spot:")
+    assert rec["desired"] == 2 and prov.calls == [("up", 2)] and rec["gpu_usd_per_hour"] == 0.90  # sized in L40S
+    # Only the L4 has an offer now: it's chosen, and sized in L4s.
+    prov2 = MultiProv({"L4:1": {"spot": gpu_offer(0.35), "on_demand": gpu_offer(0.80)}, "A10G:1": {"spot": None, "on_demand": None}})
+    [rec] = await tick(cfg, store, MemoryState(), [Deployment(backend=b, model=cfg.models[0], provisioner=prov2)],
+                       now=datetime.now(UTC).timestamp())
+    assert rec["spot"]["accelerator"] == "L4:1" and rec["desired"] == 3  # 80 / (50 × 0.7) = 2.3
+
+
+async def test_after_a_preemption_skypilot_tries_the_other_gpu_types_in_order(fake_sky, replicas, monkeypatch):  # noqa: F811
+    prices = {"L4:1": [("us-east-1", 0.35), ("us-east-2", 0.41)], "A10G:1": [("us-east-1", 0.45)], "L40S:1": [("us-east-2", 0.90)]}
+
+    def placements(acc, clouds, regions, use_spot):
+        found = [{"usd_per_hour": p if use_spot else p * 2.3, "cloud": "AWS", "region": r, "instance_type": acc} for r, p in prices[acc]]
+        return {"best": min(found, key=lambda o: o["usd_per_hour"]), "pairs": sorted([["aws", o["region"]] for o in found]), "offers": found}
+
+    monkeypatch.setattr(gpu, "catalog_placements", placements)
+    cfg, b = sky_stt()
+    b.serve = b.serve.model_copy(update={"accelerators": "L4:1", "accelerator_choices": ["L4:1", "A10G:1", "L40S:1"]})
+    prov = SkyPilotProvisioner(b, cfg, Fleet(IDENT))
+    offers = await prov.offers()
+    assert set(offers["by_accelerator"]) == {"L4:1", "A10G:1", "L40S:1"} and offers["spot"]["usd_per_hour"] == 0.35
+    # Before any preemption: every type, each anywhere in the allowed clouds, in serve.accelerators' order.
+    ordered = await prov._ordered()
+    assert ordered == [{"accelerators": a, "infra": "aws", "ports": [8000]} for a in ("L4:1", "A10G:1", "L40S:1")]
+    # After one in us-east-1, with the math's ranking: each type's other places, cheapest first.
+    prov._avoid[("aws", "us-east-1")] = 1e12
+    prov.ranking, prov.accelerator = ["A10G:1", "L4:1"], "A10G:1"
+    ordered = await prov._ordered()
+    assert [(e["accelerators"], e.get("infra")) for e in ordered] == [("A10G:1", "aws/us-east-1"), ("L4:1", "aws/us-east-2")]
+    await prov.up(1)
+    await settle(prov)
+    res = fake_sky.calls("launch")[-1][6]["resources"]
+    assert res["accelerators"] == "A10G:1" and "any_of" not in res and res["ordered"][1] == {"accelerators": "L4:1", "infra": "aws/us-east-2", "ports": [8000]}
+    # A10G only offered in us-east-1, set aside: it keeps its one place rather than none. A single type: any_of, as before.
+    single, b1 = sky_stt()
+    assert await SkyPilotProvisioner(b1, single, Fleet(IDENT))._ordered() is None

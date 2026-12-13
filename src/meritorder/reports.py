@@ -413,7 +413,9 @@ def build_router(gateway) -> APIRouter:
                                  "kind": (gateway.cfg.model(serve.model).kind if gateway.cfg.model(serve.model) else None),
                                  "capacity_audio_seconds_per_second": b.capacity_audio_seconds_per_second,
                                  "capacity_streams": b.capacity_streams,
-                                 "hipaa": bool(getattr(b, "hipaa", False))} if serve else None,
+                                 "hipaa": bool(getattr(b, "hipaa", False)), "private_network": serve.private_network,
+                                 "ssh_tunnel": serve.ssh_tunnel, "image": serve.image,
+                                 "accelerator_choices": serve.choices, "capacity_factors": serve.capacity_factors} if serve else None,
                         **{k: v for k, v in rec.items() if k != "state"}})
         g = gateway.cfg.safeguards
         from .gpu import VOLUMES_SETTING

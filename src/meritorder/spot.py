@@ -138,13 +138,14 @@ def choose(spot: dict | None, on_demand: dict | None, required: bool) -> str:
         return max(paying)[1]
     if not required:
         return "api"
-    costs = []
-    if spot:
-        restarts = spot["hazard_per_hour"] * spot["start_cost_usd"]  # $/h of cold starts paid again after preemptions
-        costs.append((spot["usd_per_hour"] + restarts, "spot"))
-    if on_demand:
-        costs.append((on_demand["usd_per_hour"], "on_demand"))
+    costs = [(service_cost(o), name) for name, o in (("spot", spot), ("on_demand", on_demand)) if o]
     return min(costs)[1] if costs else "api"
+
+
+def service_cost(e: dict) -> float:
+    """What an hour of service costs on one option: its price, plus for spot the starts paid again after preemptions
+    (λ × the start cost)."""
+    return e["usd_per_hour"] + e["hazard_per_hour"] * e["start_cost_usd"]
 
 
 def reason(mode: str, spot: dict | None, on_demand: dict | None, horizon_hours: float, api_usd_per_hour: float) -> str:

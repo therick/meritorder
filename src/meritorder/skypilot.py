@@ -270,8 +270,19 @@ def volume_delete(req):
     return {}
 
 
+def aws_config(req):
+    """SkyPilot's own AWS settings for these regions (None: its default region), as a launch there would read them: the
+    two a HIPAA deployment depends on, which SkyPilot doesn't let a task override."""
+    from sky import skypilot_config
+    out = {}
+    for region in req.get("regions") or [None]:
+        out[region or ""] = {k: bool(skypilot_config.get_effective_region_config(cloud="aws", region=region, keys=(k,), default_value=False))
+                             for k in ("disk_encrypted", "use_internal_ips")}
+    return out
+
+
 OPS = {"clusters": clusters, "launch": launch, "down": down, "endpoint": endpoint, "autostop": autostop, "logs": logs,
-       "volumes": volumes, "volume_apply": volume_apply, "volume_delete": volume_delete}
+       "volumes": volumes, "volume_apply": volume_apply, "volume_delete": volume_delete, "aws_config": aws_config}
 
 if __name__ == "__main__":
     req = json.loads(sys.argv[1])
@@ -568,6 +579,9 @@ class SkyPilotProvisioner:
         # (cloud, region) -> until when it isn't launched in, after a preemption there; and the preemptions since the
         # controller last looked, whose replicas wait for its decision (scale()) before they're launched again.
         self.spot: bool | None = None
+        # With several GPU types (serve.accelerators as a list): the one the math chose, and its ranking of the types.
+        self.accelerator: str | None = None
+        self.ranking: list[str] | None = None
         self._avoid: dict[tuple[str, str], float] = {}
         self.preempted: list[dict] = []
         self._held: set[str] = set()
@@ -623,17 +637,25 @@ class SkyPilotProvisioner:
             del self._avoid[k]
         return set(self._avoid)
 
-    async def placements(self, use_spot: bool | None = None) -> dict | None:
-        """The cheapest catalog offer and where launches may go (cached for 6 hours), at spot or on-demand prices. The
-        (cloud, region) pairs set aside after a preemption are left out, unless that would leave none."""
+    @property
+    def current_accelerator(self) -> str:
+        """The GPU type the next launch asks for first: the controller's choice among serve.accelerators, else the first."""
+        return self.accelerator if self.accelerator in self.serve.choices else self.serve.accelerators
+
+    async def placements(self, use_spot: bool | None = None, accelerators: str | None = None) -> dict | None:
+        """The cheapest catalog offer and where launches may go (cached for 6 hours), at spot or on-demand prices, for one
+        of the GPU types (default: the current one). The (cloud, region) pairs set aside after a preemption are left out,
+        unless that would leave none."""
         spot_ = self.use_spot if use_spot is None else use_spot
-        hit = self._expected.get(spot_)
+        acc = accelerators or self.current_accelerator
+        key = (spot_, acc)
+        hit = self._expected.get(key)
         if hit and time.time() - hit[0] < PRICE_TTL:
             found = hit[1]
         else:
             s = self.serve
-            found = await asyncio.to_thread(gpu.catalog_placements, s.accelerators, s.clouds, s.regions, spot_)
-            self._expected[spot_] = (time.time(), found)
+            found = await asyncio.to_thread(gpu.catalog_placements, acc, s.clouds, s.regions, spot_)
+            self._expected[key] = (time.time(), found)
         avoid = self.avoided()
         if not found or not avoid:
             return found
@@ -650,17 +672,48 @@ class SkyPilotProvisioner:
         return (found or {}).get("best")
 
     async def offers(self) -> dict:
-        """The cheapest spot and on-demand offers where the next launch may go, for the controller's spot math: spot when
+        """The cheapest spot and on-demand offers where the next launch may go, for the controller's spot math, for each
+        GPU type in serve.accelerators (``by_accelerator``; ``spot`` and ``on_demand`` are the first type's): spot when
         serve.use_spot allows it, on-demand when spot isn't asked for or as its fallback (serve.on_demand_fallback)."""
         s = self.serve
-        out: dict = {"spot": None, "on_demand": None, "avoided": sorted([list(a) for a in self.avoided()])}
-        if s.use_spot:
-            out["spot"] = ((await self.placements(True)) or {}).get("best")
-        if not s.use_spot or s.on_demand_fallback:
-            out["on_demand"] = ((await self.placements(False)) or {}).get("best")
+        out: dict = {"by_accelerator": {}, "avoided": sorted([list(a) for a in self.avoided()])}
+        for acc in s.choices:
+            one = {"spot": None, "on_demand": None}
+            if s.use_spot:
+                one["spot"] = ((await self.placements(True, acc)) or {}).get("best")
+            if not s.use_spot or s.on_demand_fallback:
+                one["on_demand"] = ((await self.placements(False, acc)) or {}).get("best")
+            out["by_accelerator"][acc] = one
+        out.update(out["by_accelerator"][s.accelerators])
         return out
 
-    def task_config(self, name: str, pairs: list[list[str]] | None = None) -> dict:
+    async def _ordered(self) -> list[dict] | None:
+        """With several GPU types: SkyPilot's ``ordered`` candidates, tried in turn. The controller's ranking (the spot
+        math's best first, then the others that pay), else serve.accelerators' order with the current type first; within
+        a type, its places cheapest first (each (cloud, region) the catalog has, but those set aside after a preemption),
+        or each allowed cloud, or anywhere. None with one type: any_of as before."""
+        s = self.serve
+        if len(s.choices) < 2:
+            return None
+        ranking = [a for a in (self.ranking or [self.current_accelerator, *s.choices]) if a in s.choices]
+        out: list[dict] = []
+        for acc in dict.fromkeys(ranking):
+            found = await self.placements(None, acc) if (s.regions or self.avoided()) else None
+            offers = sorted((found or {}).get("offers") or [], key=lambda o: o["usd_per_hour"])
+            if offers:
+                places = [(str(o["cloud"]).lower(), f"{str(o['cloud']).lower()}/{o['region']}") for o in offers]
+            else:
+                places = [(c.lower(), c.lower()) for c in s.clouds] or [(None, None)]
+            for cloud, infra in places:
+                entry: dict = {"accelerators": acc}
+                if infra:
+                    entry["infra"] = infra
+                if cloud is None or sky_clouds.opens_ports(cloud):
+                    entry["ports"] = [s.port]
+                out.append(entry)
+        return out
+
+    def task_config(self, name: str, pairs: list[list[str]] | None = None, ordered: list[dict] | None = None) -> dict:
         """The SkyPilot task for one replica. ``pairs`` are the (cloud, region) pairs it may launch in (from the catalog,
         so each region goes only with its own cloud); without regions, the clouds alone; with neither, anywhere."""
         s = self.serve
@@ -675,7 +728,7 @@ class SkyPilotProvisioner:
                f"exec python3 /tmp/meritorder_gate.py -- {vllm}\n")
         ports = [s.port]  # the gate, and nothing else
         resources: dict = {
-            "accelerators": s.accelerators,
+            "accelerators": self.current_accelerator,
             "use_spot": self.use_spot,
             "disk_size": s.disk_size_gb,
             "image_id": f"docker:{s.image}",
@@ -693,7 +746,10 @@ class SkyPilotProvisioner:
             places = [(c, f"{c}/{r}") for c, r in pairs]
         else:
             places = [(c.lower(), c.lower()) for c in s.clouds]
-        if places:
+        if ordered:
+            # Several GPU types: SkyPilot tries each (type, place) in turn, the spot math's choice first.
+            resources["ordered"] = ordered
+        elif places:
             resources["any_of"] = [{"infra": infra, **({"ports": ports} if sky_clouds.opens_ports(c) else {})} for c, infra in places]
         else:
             resources["ports"] = ports
@@ -743,6 +799,21 @@ class SkyPilotProvisioner:
                      s.weights_cache_infra)
         self._events.append(("volume", detail))
 
+    async def hipaa_check(self) -> None:
+        """Before a hipaa deployment's launch: SkyPilot's config must encrypt the disks it makes (aws.disk_encrypted), and,
+        when the replicas aren't reached through the SSH tunnel, give them private IPs only (aws.use_internal_ips), in
+        every region the launch may use. Neither can be set per task, so they're read from SkyPilot's own config as a
+        launch would; a launch that would break either is refused, and says why."""
+        s = self.serve
+        if not getattr(self.backend, "hipaa", False):
+            return
+        found = await sky_call({"op": "aws_config", "regions": s.regions}, timeout=STATUS_TIMEOUT) or {}
+        bad = [f"{r or 'the default region'}: {k}" for r, v in found.items()
+               for k in ("disk_encrypted",) + (("use_internal_ips",) if s.ssh_tunnel != "always" else ()) if not (v or {}).get(k)]
+        if bad or not found:
+            raise SkyError("HIPAA: not launched, SkyPilot's config doesn't set aws " + ("; ".join(bad) or "disk_encrypted")
+                           + " to true where the controller runs (~/.sky/config.yaml, docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus)")
+
     async def _pairs(self) -> list[list[str]] | None:
         """The (cloud, region) pairs a launch may go to: with serve.regions, or after a preemption set some aside (so the
         next launch goes elsewhere). None: the clouds alone, SkyPilot's choice among their regions."""
@@ -753,7 +824,7 @@ class SkyPilotProvisioner:
             return None  # the catalog knows no other place: the clouds alone, as before the preemption
         pairs = (found or {}).get("pairs")
         if not pairs:
-            why = gpu.catalog_error() or f"no {self.serve.accelerators} offer in regions {', '.join(self.serve.regions)}"
+            why = gpu.catalog_error() or f"no {self.current_accelerator} offer in regions {', '.join(self.serve.regions)}"
             raise SkyError(f"can't tell which cloud each region belongs to: {why}")
         return pairs
 
@@ -778,8 +849,11 @@ class SkyPilotProvisioner:
         async def go() -> None:
             log.info("%s: launching %s", self.backend.name, name)
             try:
+                await self.hipaa_check()
                 await self._ensure_volume()
-                await sky_call({"op": "launch", "cluster": name, "task": task_cfg, "autostop_minutes": self.serve.autostop_minutes,
+                ordered = await self._ordered()
+                cfg = self.task_config(name, pairs, ordered) if ordered else task_cfg
+                await sky_call({"op": "launch", "cluster": name, "task": cfg, "autostop_minutes": self.serve.autostop_minutes,
                                 "secrets": launch_secrets()}, timeout=timeout)
                 marks["cluster_up"] = round(time.time(), 1)
                 log.info("%s: %s launched (%.0fs)", self.backend.name, name, marks["cluster_up"] - marks["launch_requested"])
@@ -876,7 +950,7 @@ class SkyPilotProvisioner:
         tunnels, and what it was asked for."""
         for attr in ("want", "_launching", "_failed", "_removing", "_draining", "_timeouts", "_tunnels", "_listed_before", "_ever_ready", "_prices",
                      "_endpoints", "_autodown", "_urls", "_diagnosed", "_events", "_marks", "_crashes", "renewed_at", "renewed_before",
-                     "spot", "_avoid", "preempted", "_held", "_seen"):
+                     "spot", "accelerator", "ranking", "_avoid", "preempted", "_held", "_seen"):
             setattr(self, attr, getattr(old, attr))
 
     def restore(self, rec: dict) -> None:

@@ -420,22 +420,53 @@ async def spot_decision(dep: Deployment, rec: dict, demand: Demand, load: float,
     except Exception as e:  # noqa: BLE001 (decided without the math this cycle: serve.use_spot as configured)
         log.warning("%s: no catalog prices for the spot math: %s", dep.backend.name, e)
         return None
-    s_offer, o_offer = offers.get("spot"), offers.get("on_demand")
-    if not s_offer and not o_offer:
-        return None
+    by = offers.get("by_accelerator") or {serve.accelerators: {"spot": offers.get("spot"), "on_demand": offers.get("on_demand")}}
     k = live + 1 if desired > live or live == 0 else live
-    value = replica_value(demand, load, serve.target_utilization, k)
-    h = spot.hazard((s_offer or {}).get("cloud"), serve.spot_interruption_per_hour, rec.get("spot_exposure"), now)
-    ev_s = spot.evaluate(s_offer["usd_per_hour"], value, h["per_hour"], horizon_hours, cold, serve.margin) if s_offer else None
-    ev_o = spot.evaluate(o_offer["usd_per_hour"], value, 0.0, horizon_hours, cold, serve.margin) if o_offer else None
-    mode = spot.choose(ev_s, ev_o, required=k <= floor)
-    where = {"spot": s_offer, "on_demand": o_offer}.get(mode)
-    return {"mode": mode, "replica": k, "api_usd_per_hour": round(value, 4), "horizon_hours": round(horizon_hours, 3),
-            "spot": {**ev_s, "cloud": s_offer.get("cloud"), "region": s_offer.get("region"), "instance_type": s_offer.get("instance_type")} if ev_s else None,
-            "on_demand": {**ev_o, "cloud": o_offer.get("cloud"), "region": o_offer.get("region"), "instance_type": o_offer.get("instance_type")} if ev_o else None,
-            "hazard": {k2: (round(v, 6) if isinstance(v, float) else v) for k2, v in h.items()},
-            "usd_per_hour": where["usd_per_hour"] if where else None, "avoided": offers.get("avoided") or [],
-            "required": k <= floor, "reason": spot.reason(mode, ev_s, ev_o, horizon_hours, value)}
+    required = k <= floor
+    options = []
+    for acc, o in by.items():
+        s_offer, o_offer = (o or {}).get("spot"), (o or {}).get("on_demand")
+        if not s_offer and not o_offer:
+            continue
+        # A GPU type with capacity_factor f carries f times the first type's traffic: its share of the demand is valued so.
+        factor = serve.capacity_factor(acc)
+        value = replica_value(demand, load / factor, serve.target_utilization, k)
+        h = spot.hazard((s_offer or {}).get("cloud"), serve.spot_interruption_per_hour, rec.get("spot_exposure"), now)
+        ev_s = spot.evaluate(s_offer["usd_per_hour"], value, h["per_hour"], horizon_hours, cold, serve.margin) if s_offer else None
+        ev_o = spot.evaluate(o_offer["usd_per_hour"], value, 0.0, horizon_hours, cold, serve.margin) if o_offer else None
+        mode = spot.choose(ev_s, ev_o, required=required)
+        pick = {"spot": ev_s, "on_demand": ev_o}.get(mode)
+        options.append({"accelerator": acc, "capacity_factor": factor, "mode": mode, "value": value, "hazard": h,
+                        "gain": pick["expected_savings_usd"] if pick and pick["pays"] else None,
+                        # A required replica that pays nowhere: the cheapest hour of service per unit of capacity.
+                        "service_cost": (spot.service_cost(pick) / factor) if pick else float("inf"),
+                        "spot": {**ev_s, **{x: s_offer.get(x) for x in ("cloud", "region", "instance_type")}} if ev_s else None,
+                        "on_demand": {**ev_o, **{x: o_offer.get(x) for x in ("cloud", "region", "instance_type")}} if ev_o else None,
+                        "usd_per_hour": pick["usd_per_hour"] if pick else None})
+    if not options:
+        return None
+    paying = [o for o in options if o["gain"] is not None]
+    if paying:
+        best = max(paying, key=lambda o: o["gain"])
+    elif required and any(o["mode"] != "api" for o in options):
+        best = min((o for o in options if o["mode"] != "api"), key=lambda o: o["service_cost"])
+    else:
+        best = {**options[0], "mode": "api", "usd_per_hour": None}
+    ranking = [best["accelerator"]] + [o["accelerator"] for o in sorted(paying, key=lambda o: -o["gain"]) if o is not best]
+    mode = best["mode"]
+    line = spot.reason(mode, best["spot"], best["on_demand"], horizon_hours, best["value"])
+    if len(options) > 1:
+        line = f"{best['accelerator']}: {line}; " + "; ".join(
+            f"{o['accelerator']}: " + ("saves $%.2f" % o["gain"] if o["gain"] is not None else "doesn't pay") for o in options if o is not best)
+    return {"mode": mode, "accelerator": best["accelerator"], "ranking": ranking if mode != "api" else [], "replica": k,
+            "api_usd_per_hour": round(best["value"], 4), "horizon_hours": round(horizon_hours, 3),
+            "spot": best["spot"], "on_demand": best["on_demand"],
+            "hazard": {k2: (round(v, 6) if isinstance(v, float) else v) for k2, v in best["hazard"].items()},
+            "usd_per_hour": best["usd_per_hour"], "capacity_factor": best["capacity_factor"], "avoided": offers.get("avoided") or [],
+            "options": [{"accelerator": o["accelerator"], "mode": o["mode"], "expected_savings_usd": o["gain"],
+                         "spot_usd_per_hour": (o["spot"] or {}).get("usd_per_hour"), "on_demand_usd_per_hour": (o["on_demand"] or {}).get("usd_per_hour"),
+                         "capacity_factor": o["capacity_factor"]} for o in options],
+            "required": required, "reason": line}
 
 
 def note_spot_hours(rec: dict, elapsed: float, now: float) -> None:
@@ -539,10 +570,14 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
                 desired = min(desired, running)  # nothing more is started; what runs is judged the usual way
             else:
                 prov.spot = sd["mode"] == "spot"
-                if sd["usd_per_hour"] is not None and sd["usd_per_hour"] != price["usd_per_hour"]:
-                    price = {**price, "usd_per_hour": sd["usd_per_hour"], "spot": sd["mode"] == "spot"}
-                    desired = desired_replicas(serve, price["usd_per_hour"], b.capacity_tokens_per_second, demand, running=running,
-                                               cold_start_minutes=cold, load=load if demand.kind != "chat" else None, floor=floor)
+                prov.accelerator, prov.ranking = sd["accelerator"], sd["ranking"]
+                f = sd.get("capacity_factor") or 1.0
+                if (sd["usd_per_hour"] is not None and sd["usd_per_hour"] != price["usd_per_hour"]) or f != 1.0:
+                    if sd["usd_per_hour"] is not None:
+                        price = {**price, "usd_per_hour": sd["usd_per_hour"], "spot": sd["mode"] == "spot", "accelerators": sd["accelerator"]}
+                    # Sized in replicas of the chosen GPU type (capacity_factors).
+                    desired = desired_replicas(serve, price["usd_per_hour"], b.capacity_tokens_per_second * f, demand, running=running,
+                                               cold_start_minutes=cold, load=load / f if demand.kind != "chat" else None, floor=floor)
         # What one more replica needs to start: its price and the margin, with its cold start paid back over hold_minutes.
         rec["start_needs"] = {"usd_per_hour": round(price["usd_per_hour"] * (1 + serve.margin) * start_factor(serve, cold), 4),
                               "cold_start_minutes": round(cold, 1), "basis": basis, "hold_minutes": serve.hold_minutes}
