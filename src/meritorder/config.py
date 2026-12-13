@@ -1907,6 +1907,9 @@ class BatchesConfig(BaseModel):
     # the objects in Bedrock's and Vertex AI's buckets, what it holds for GPU work. Also how long an uploaded input file no
     # batch used is kept.
     retention_days: float = Field(default=7.0, gt=0)
+    # A batch made under HIPAA (docs/06-auth-and-spend.md#hipaa), and an upload made under it: deleted this long after the
+    # batch ends (or, unused, after the upload), at the gateway and the providers, if it's shorter than retention_days.
+    hipaa_retention_days: float = Field(default=1.0, gt=0)
     # The most requests in one batch, and the largest input file a batch is made from. Planning a batch (routing and
     # estimating every request) is work in the gateway process, so both are bounded. Defaults: the client APIs' own
     # limits. max_requests None: 50,000 for an OpenAI batch, 100,000 for an Anthropic message batch (a message batch's

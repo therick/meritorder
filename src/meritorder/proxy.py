@@ -50,7 +50,7 @@ from .formats.sse import SSEEvent, event
 from .failover import CutOff, Reader, _started, check_body, error_in, start_stream
 from .guards import server_cut
 from .classifier import _recent_user_text, parse_floor
-from .learned import KEY_ENV, KEY_SETTING, LearnedRouter, Model, new_key
+from .learned import KEY_ENV, KEY_SETTING, LearnedRouter, Model, key_seed, new_key
 from .judged import JUDGED_TAG, JudgedLabels, Sample, reply_text
 from .formats.assemble import anthropic_message, openai_completion
 from .gpu import active_control
@@ -346,7 +346,7 @@ def parse_tags(value: str) -> dict[str, str]:
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
                  "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "provider_options", "image_edit", "chat_image", "screen_redacted", "screen_blocked", "screen_response",
-                 "moderation", "untrusted_route", *worktypes.TAGS)
+                 "moderation", "untrusted_route", "data_policy", *worktypes.TAGS)
 
 
 # Claude Code's own labels (its LLM-gateway headers; the last two with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1, which `meritorder
@@ -535,6 +535,7 @@ class Gateway:
         self.tokens = router.tokens if router is not None else Calibration()
         # The learned router's model and feature key (learned.py): kept across reloads, reloaded when a new one is trained.
         self.learned = router.learned if router is not None else LearnedRouter()
+        self._content_key: bytes | None = None  # content_key(), made once
         self.judged = JudgedLabels(self)  # judged labels for the learned router: samples, replays and judging (judged.py)
         self.audit = Audit(self)  # a sample of untrusted content checked for injections afterwards (audit.py, decision 83)
         self.work = worktypes.WorkClassifier(self)  # what each task asks for, for reports (work.py, decision 78)
@@ -700,6 +701,17 @@ class Gateway:
         doc = self.tokens.merged(await self.store.get_setting(TOKENS_SETTING))
         self.tokens.dirty.clear()
         await self.store.set_setting(TOKENS_SETTING, doc)
+
+    async def content_key(self) -> bytes:
+        """The key HIPAA requests' content-derived hashes are made with (session fingerprints, prefix hashes): the learned
+        router's feature key (MERITORDER_FEATURE_KEY, else the one kept in the store, made once), as keyed BLAKE2b."""
+        if self._content_key is None:
+            key = os.environ.get(KEY_ENV) or await self.store.get_setting(KEY_SETTING)
+            if not key:
+                await self.store.add_setting(KEY_SETTING, new_key())  # the first gateway to get here makes it; the rest read it
+                key = await self.store.get_setting(KEY_SETTING)
+            self._content_key = key_seed(key)[0]
+        return self._content_key
 
     def set_learned(self, learned: LearnedRouter) -> None:
         self.learned = learned
@@ -1280,7 +1292,11 @@ class Gateway:
             body, redacted = self.redact_secrets(body, team)
             tool_tags = {**tool_tags, **redacted}
         stream = bool(body.get("stream"))
-        sid, _ = session_id(headers, body, client_fmt, principal.user_id)
+        # HIPAA: nothing derived from the content is kept, and the hashes that must be (a session's fingerprint, its
+        # prefix) are keyed, so a guessed text can't be checked against them.
+        no_content = datapolicy.no_content_kept(datapolicy.from_headers(headers))
+        hash_key = await self.content_key() if no_content else None
+        sid, _ = session_id(headers, body, client_fmt, principal.user_id, hash_key)
         thread = sid + thread_suffix(headers)  # the conversation within the session (a subagent, a side request)
         est = estimate(body)  # once per request: each model then gets it in its own tokens (Router, tokens.Calibration)
         prompt_tokens = est.tokens
@@ -1297,7 +1313,7 @@ class Gateway:
         is_new = session.turns == 0
         if not is_new and session.last_seen:
             self.router.pauses.observe(team.name, now - session.last_seen, now)  # how long people pause between turns
-        compacted = session.compacted(body)
+        compacted = session.compacted(body, hash_key)
         if compacted:
             session.warm_until, session.placement = {}, {}
             boundary = True
@@ -1526,7 +1542,6 @@ class Gateway:
         # background. The body isn't changed by what follows (translations and cache markers make copies).
         # HIPAA: no judged-label sample (a replay and a judge are two more recipients) and no model compression (its
         # service isn't a backend the policy can check).
-        no_content = datapolicy.no_content_kept(datapolicy.from_headers(headers))
         sample = (await self.judged.pick(principal, team, decision, est, headers, tags, client_fmt, body)
                   if decision.learned and not no_content else None)
 
@@ -2840,7 +2855,7 @@ class Gateway:
         s.turns += 1
         s.last_seen = now
         s.msg_count = len(msgs)
-        s.prefix_hash = prefix_hash(ctx.body, len(msgs))
+        s.prefix_hash = prefix_hash(ctx.body, len(msgs), self._content_key if ctx.no_content else None)
         s.prefix_tokens = ctx.prompt_tokens
         caches = backend.format == "openai" or ctx.proxy_cache or has_cache_control(ctx.body)
         if caches:

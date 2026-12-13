@@ -408,13 +408,32 @@ Give the application its own key on that team.
 and backend names, tags (what callers send in `X-MeritOrder-Tags`: don't put PHI there), the error and the routing
 reason, which names rules, not words. Logs and metrics carry no content.
 
-**What's still kept, and where.** With no session header, a session's id is a hash of the person's id, the system prompt
-and the first message. It's kept on the ledger and in Redis, so send `X-Session-Id` (or Claude Code's or Codex's own)
-to avoid even that. Redaction markers are short hashes of the secret they replace. Batches need the gateway to hold
-the uploaded file until it's submitted, and results until they're read. It keeps them encrypted
-(`MERITORDER_BATCH_KEY`) in Postgres or your bucket, within `batches.retention_days`, so that storage must be covered
-too. Bedrock's and Vertex AI's batch input and output sit in the bucket you name. Without batches, a HIPAA request
-leaves no copy of its content in the gateway.
+**Hashes of the content.** Two hashes of a request's text are kept to route its session:
+- the session's id, when the request sends no session header: a hash of the person's id, the system prompt and the first
+  message, kept on the ledger and in Redis;
+- its prefix hash, kept in Redis, which shows when a client rewrote its history.
+
+For a HIPAA request both are keyed BLAKE2b, so nobody without the key can check a guessed text against them. The key is
+the learned router's feature key: `MERITORDER_FEATURE_KEY`, else one the gateway makes once and keeps in Postgres. Keep
+it out of the database by setting the variable. Other requests keep their plain hashes, so their sessions carry on
+across an upgrade. Sending `X-Session-Id` (or Claude Code's or Codex's own) avoids the session hash altogether.
+Model compression is skipped under HIPAA, so its cache keys (hashes of tool results) aren't made. Redaction markers are
+short hashes of the secret they replace.
+
+**Batches under HIPAA.** A batch can't work without the gateway holding some of its content for a while:
+- the uploaded file, until it's submitted, when it's deleted;
+- results of work on your own GPUs, until they're read.
+
+The gateway keeps these encrypted (`MERITORDER_BATCH_KEY`) in Postgres or your bucket, so that storage must be covered
+by your BAA too. Bedrock's and Vertex AI's input and output sit in the bucket you name, and the other providers keep
+results until they're deleted.
+
+A batch made under HIPAA is tagged `data_policy: hipaa`. It and everything it left (at the gateway, in the buckets, at
+the providers) is deleted `batches.hipaa_retention_days` after it ends: 1 day by default, if that's shorter than
+`batches.retention_days`. An upload made under HIPAA and never used goes after the same time. The worker deletes them
+on its hourly pass, so collect the results within the day.
+
+Without batches, a HIPAA request leaves no copy of its content in the gateway.
 
 `GET /v1/routes` shows `hipaa` on every route, and `GET /v1/capabilities` lists the covered routes by model under
 `hipaa.eligible_routes`. In the console, **Backends** shows each backend's provider and HIPAA status, **Models**

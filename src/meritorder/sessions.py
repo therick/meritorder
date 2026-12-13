@@ -50,8 +50,14 @@ def safe_id(value: str, limit: int = 128) -> str:
     return _UNSAFE_SESSION.sub("_", value[:limit])
 
 
-def session_id(headers: dict[str, str], body: dict, fmt: str, user_id: str) -> tuple[str, str]:
-    """Returns (session_id, source)."""
+def _digest(data: bytes, key: bytes | None) -> str:
+    """sha256, or with ``key`` keyed BLAKE2b (HIPAA, datapolicy.no_content_kept): a hash nobody without the key can check a
+    guessed text against."""
+    return hashlib.blake2b(data, key=key, digest_size=32).hexdigest() if key else hashlib.sha256(data).hexdigest()
+
+
+def session_id(headers: dict[str, str], body: dict, fmt: str, user_id: str, key: bytes | None = None) -> tuple[str, str]:
+    """Returns (session_id, source). ``key``: hash the fingerprint with it (HIPAA requests)."""
     for h in SESSION_HEADERS:
         if headers.get(h):
             return safe_id(headers[h]), "header"
@@ -62,7 +68,7 @@ def session_id(headers: dict[str, str], body: dict, fmt: str, user_id: str) -> t
     system = body.get("system") if fmt == "anthropic" else [
         x.get("content") for x in body.get("messages") or [] if x.get("role") in ("system", "developer")
     ]
-    digest = hashlib.sha256(_canon([user_id, system, _first_user_text(body)])).hexdigest()[:24]
+    digest = _digest(_canon([user_id, system, _first_user_text(body)]), key)[:24]
     return f"fp-{digest}", "fingerprint"
 
 
@@ -89,12 +95,12 @@ def _messages(body: dict) -> list:
     return body.get("messages") or []
 
 
-def prefix_hash(body: dict, upto: int) -> str:
-    """Hash of everything that forms the cacheable prefix up to message ``upto``.
+def prefix_hash(body: dict, upto: int, key: bytes | None = None) -> str:
+    """Hash of everything that forms the cacheable prefix up to message ``upto`` (keyed with ``key``, for HIPAA requests).
 
     One serialization call for the whole prefix: per-message calls cost milliseconds on long agent sessions.
     """
-    return hashlib.sha256(_canon([body.get("tools"), body.get("system"), _messages(body)[:upto]])).hexdigest()
+    return _digest(_canon([body.get("tools"), body.get("system"), _messages(body)[:upto]]), key)
 
 
 def is_task_boundary(body: dict) -> bool:
@@ -178,13 +184,13 @@ class Session:
         known["id"], known["thread"] = sid, thread
         return cls(**known)
 
-    def compacted(self, body: dict) -> bool:
-        """True when the harness rewrote history (so every cache for it is dead)."""
+    def compacted(self, body: dict, key: bytes | None = None) -> bool:
+        """True when the harness rewrote history (so every cache for it is dead). ``key``: as prefix_hash's."""
         if not self.prefix_hash or not self.msg_count:
             return False
         if len(_messages(body)) < self.msg_count:
             return True
-        return prefix_hash(body, self.msg_count) != self.prefix_hash
+        return prefix_hash(body, self.msg_count, key) != self.prefix_hash
 
     def warm(self, backend: str, now: float, model: str | None = None) -> bool:
         """Whether the session's prompt cache is still alive on this backend: for ``model`` (the route's upstream

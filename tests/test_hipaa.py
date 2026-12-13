@@ -119,6 +119,33 @@ def test_provider_side_tools():
     assert provider_side_tool({"tools": [{"type": "mcp", "server_url": "https://x"}]}, "openai", "responses")
 
 
+def test_hashes_of_content_are_keyed_under_hipaa():
+    from meritorder.sessions import Session, prefix_hash, session_id
+
+    body = {"messages": [{"role": "user", "content": "Patient reports tooth pain"}]}
+    plain, _ = session_id({}, body, "openai", "dee")
+    keyed, _ = session_id({}, body, "openai", "dee", b"k" * 16)
+    assert keyed.startswith("fp-") and keyed != plain and session_id({}, body, "openai", "dee", b"k" * 16)[0] == keyed
+    assert session_id({}, body, "openai", "dee", b"j" * 16)[0] != keyed  # without the key, a guess can't be checked
+    assert prefix_hash(body, 1, b"k" * 16) != prefix_hash(body, 1) and len(prefix_hash(body, 1, b"k" * 16)) == 64
+    s = Session(id="s", msg_count=1, prefix_hash=prefix_hash(body, 1, b"k" * 16))
+    assert not s.compacted(body, b"k" * 16) and s.compacted(body)
+
+
+async def test_a_hipaa_requests_session_fingerprint_is_keyed(client, gateway, monkeypatch):
+    from meritorder.sessions import session_id
+
+    monkeypatch.delenv("MERITORDER_FEATURE_KEY", raising=False)
+    r = await client.post("/v1/chat/completions", headers=clinic(), json={**CHAT, "model": "big"})
+    assert r.status_code == 200
+    key = await gateway.content_key()
+    assert key == await gateway.content_key() and await gateway.store.get_setting("learned_router_key")  # made once, kept
+    sid = (await last_row(gateway))["session_id"]
+    assert sid == session_id({}, CHAT, "openai", "dee", key)[0] != session_id({}, CHAT, "openai", "dee")[0]
+    r = await client.post("/v1/chat/completions", headers=auth(), json={**CHAT, "model": "big"})
+    assert (await last_row(gateway))["session_id"] == session_id({}, CHAT, "openai", "alice")[0]  # others: as before
+
+
 # --------------------------------------------------------------- chat, team enforcement
 
 async def test_a_hipaa_team_reaches_only_covered_backends(client, gateway):

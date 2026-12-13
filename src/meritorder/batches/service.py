@@ -357,7 +357,14 @@ class Batches:
 
     # ------------------------------------------------------------ files
 
-    async def upload(self, p: Principal, filename: str, purpose: str, data: bytes) -> dict:
+    def retention(self, team, headers: dict | None) -> float:
+        """Days what a batch (or an upload) leaves behind is kept: the shorter HIPAA retention when it's made under HIPAA."""
+        days = self.settings.retention_days
+        if datapolicy.no_content_kept(datapolicy.policy_for(team, headers)):
+            days = min(days, self.settings.hipaa_retention_days)
+        return days
+
+    async def upload(self, p: Principal, filename: str, purpose: str, data: bytes, headers: dict | None = None) -> dict:
         if purpose != "batch":
             raise BatchError(400, f"purpose must be batch (the gateway takes files for batches only), not {purpose!r}")
         if not self.settings.enabled:
@@ -370,7 +377,8 @@ class Batches:
         fid = new_id("file-")
         now = datetime.now(UTC)
         meta = {"id": fid, "created_at": now, "user_id": p.user_id, "team": p.team, "purpose": "batch", "filename": filename[:200],
-                "bytes": len(data), "kind": "input", "expires_at": now + timedelta(days=self.settings.retention_days)}
+                "bytes": len(data), "kind": "input",
+                "expires_at": now + timedelta(days=self.retention(self.gw.cfg.team(p.team), headers))}
         try:
             return await content.put_file(meta, data)
         except BackendError as e:
@@ -638,6 +646,8 @@ class Batches:
         routed = sum(1 for ln in lines if ln.error is None)
         await self._check_budgets(p, team, planned, routed)
         tags = request_tags(headers, p)  # as a live request's: without the tags only the gateway sets (screen, judged...)
+        if datapolicy.no_content_kept(datapolicy.from_headers(headers)):
+            tags["data_policy"] = "hipaa"  # the poller deletes it after batches.hipaa_retention_days, not retention_days
         b = {"id": bid, "created_at": now, "user_id": p.user_id, "team": p.team, "key_id": p.key_id, "tags": tags, "client_format": client_fmt,
              "endpoint": endpoint, "status": "in_progress", "expires_at": now + WINDOW, "metadata": metadata or {},
              "input_file_id": input_file["id"] if input_file else None, "request_count": len(lines), "estimated_cost": planned,
