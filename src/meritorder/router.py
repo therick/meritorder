@@ -903,7 +903,7 @@ class Router:
             # task moves, at its level, as when it outgrows the model's window (if any model the team may use reads it).
             blind = kept is not None and not modalities.reads(kept, need) and any(
                 m.kind == "chat" and team.allows_model(m.name) and modalities.reads(m, need)
-                and self._runs(m, team, now, datapolicy.from_headers(headers)) for m in self.cfg.models)  # else: sent anyway, below
+                and self._runs(m, team, now, datapolicy.policy_for(team, headers)) for m in self.cfg.models)  # else: sent anyway, below
             # The level the session's task was given, and why (the task keeps it until the next human prompt).
             kept_floor = parse_floor(session.floor or "", session.floor_reason or "the task's level") if session else None
             if kept_floor is not None and (session.floor_explicit or tier is not None):
@@ -950,7 +950,7 @@ class Router:
                 models = [m for m in pool if m.q(floor.task) >= floor.level]
                 # Mocks are for trying things out: a level only mocks meet, while a real model the team may use can run,
                 # is a level no model meets (a mock rated above every real model would otherwise take that tier).
-                policy_now = datapolicy.from_headers(headers)
+                policy_now = datapolicy.policy_for(team, headers)
                 real = [m for m in pool if not self._mock_only(m) and self._runs(m, team, now, policy_now)]
                 if real and all(self._mock_only(m) for m in models):
                     pool, models = real, []
@@ -1010,7 +1010,7 @@ class Router:
         # use that does is taken, as when nothing meets the floor.
         # Decided over the models that can run (``_runs``): one at the level that reads them but has nowhere to run
         # doesn't keep the one that can from being looked for past the level.
-        policy = datapolicy.from_headers(headers)  # the caller's data policy (decision 72)
+        policy = datapolicy.policy_for(team, headers)  # the team's and the caller's data policy (decision 72)
         unable = [m for m in models if not modalities.reads(m, need)]
         if unable and auto:
             kinds = " and ".join(sorted(need))
@@ -1086,7 +1086,7 @@ class Router:
                 backend = self.backends.get(route.backend)
                 if backend is None or not team.allows_backend(route.backend):
                     continue
-                if policy is not None and (no := policy.refuses(backend.cfg)):
+                if policy is not None and (no := policy.refuses(backend.cfg, batch=batch)):
                     policy_why[route.backend] = no
                     continue
                 if not backend.available or not backend.healthy(now):

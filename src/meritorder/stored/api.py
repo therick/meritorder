@@ -18,6 +18,7 @@ import secrets
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from .. import datapolicy
 from ..auth import AuthError, Principal
 from .service import StoredError, normalize_input
 
@@ -60,11 +61,17 @@ def build_router(gw) -> APIRouter:
                 return _error(e)
         return inner
 
-    async def who(request: Request) -> Principal:
+    async def who(request: Request, writes: bool = False) -> Principal:
+        """The caller. ``writes``: the call stores content, which a request under HIPAA may not have the gateway do."""
+        headers = {k.lower(): v for k, v in request.headers.items()}
         try:
-            return await gw.authn.authenticate({k.lower(): v for k, v in request.headers.items()})
+            p = await gw.authn.authenticate(headers)
         except AuthError as e:
             raise StoredError(e.status, e.message, "authentication_error")
+        if writes and datapolicy.no_content_kept(datapolicy.policy_for(gw.cfg.team(p.team), headers)):
+            raise StoredError(403, "data_policy: HIPAA is required for this request, and the gateway keeps no copy of its content: "
+                                   "a conversation's items can't be stored.", "permission_error")
+        return p
 
     async def json_body(request: Request) -> dict:
         try:
@@ -122,7 +129,7 @@ def build_router(gw) -> APIRouter:
     @router.post("/v1/conversations")
     @guarded
     async def create_conversation(request: Request):
-        p = await who(request)
+        p = await who(request, writes=True)
         body = await json_body(request)
         s.require_on(gw.cfg.team(p.team), "a conversation")
         cid = f"conv_{secrets.token_hex(24)}"
@@ -141,7 +148,7 @@ def build_router(gw) -> APIRouter:
     @router.post("/v1/conversations/{conversation_id}")
     @guarded
     async def update_conversation(request: Request, conversation_id: str):
-        p = await who(request)
+        p = await who(request, writes=True)
         conv = await s.conversation_row(p, conversation_id, owner=True)
         body = await json_body(request)
         blob, kid = s.seal({"metadata": metadata_of(body.get("metadata"))}, s.conversation_aad(conv))
@@ -173,7 +180,7 @@ def build_router(gw) -> APIRouter:
     @router.post("/v1/conversations/{conversation_id}/items")
     @guarded
     async def add_items(request: Request, conversation_id: str):
-        p = await who(request)
+        p = await who(request, writes=True)
         conv = await s.conversation_row(p, conversation_id, owner=True)
         body = await json_body(request)
         if not isinstance(body.get("items"), list) or not body["items"]:

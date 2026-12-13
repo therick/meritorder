@@ -350,6 +350,7 @@ def build_router(gateway) -> APIRouter:
             return ocr_features(m, gateway.backends) if m.kind == "ocr" else capabilities.model_features(m.kind, m, gateway.backends)
 
         formats = {b.name: b.format for b in gateway.cfg.backends}
+        hipaa = {b.name: b.hipaa for b in gateway.cfg.backends}  # the operator's word only (datapolicy.py); None: unknown
         return {m.name: {"name": m.name, "kind": m.kind, "quality": m.quality, "quality_sources": m.quality_sources,
                          "chances": m.chances, "context_window": m.context_window, "hf_id": m.hf_id,
                          "max_output_tokens": m.max_output_tokens, "effort_levels": m.effort_levels, "inputs": m.inputs,
@@ -357,6 +358,7 @@ def build_router(gateway) -> APIRouter:
                          **({"features": features_of(m)} if m.kind not in ("chat", "embedding") else {}),
                          "routes": [{"backend": r.backend, "model": r.model, "format": formats.get(r.backend),
                                      "live": r.backend in gateway.backends and gateway.backends[r.backend].available,
+                                     "hipaa": hipaa.get(r.backend),
                                      "price": resolved_price(r.price) if r.price else None} for r in m.routes]}
                 for m in gateway.cfg.models}
 

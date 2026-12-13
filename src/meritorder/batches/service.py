@@ -357,7 +357,14 @@ class Batches:
 
     # ------------------------------------------------------------ files
 
-    async def upload(self, p: Principal, filename: str, purpose: str, data: bytes) -> dict:
+    def retention(self, team, headers: dict | None) -> float:
+        """Days what a batch (or an upload) leaves behind is kept: the shorter HIPAA retention when it's made under HIPAA."""
+        days = self.settings.retention_days
+        if datapolicy.no_content_kept(datapolicy.policy_for(team, headers)):
+            days = min(days, self.settings.hipaa_retention_days)
+        return days
+
+    async def upload(self, p: Principal, filename: str, purpose: str, data: bytes, headers: dict | None = None) -> dict:
         if purpose != "batch":
             raise BatchError(400, f"purpose must be batch (the gateway takes files for batches only), not {purpose!r}")
         if not self.settings.enabled:
@@ -370,7 +377,8 @@ class Batches:
         fid = new_id("file-")
         now = datetime.now(UTC)
         meta = {"id": fid, "created_at": now, "user_id": p.user_id, "team": p.team, "purpose": "batch", "filename": filename[:200],
-                "bytes": len(data), "kind": "input", "expires_at": now + timedelta(days=self.settings.retention_days)}
+                "bytes": len(data), "kind": "input",
+                "expires_at": now + timedelta(days=self.retention(self.gw.cfg.team(p.team), headers))}
         try:
             return await content.put_file(meta, data)
         except BackendError as e:
@@ -454,7 +462,7 @@ class Batches:
             line.error = (403, "permission_error", f"model '{m.name}' is not allowed for team '{team.name}'")
             return
         tokens = count(line.body.get("input"))
-        policy = datapolicy.from_headers(headers or {})  # the caller's data policy, as a live embedding has it (decision 72)
+        policy = datapolicy.policy_for(team, headers)  # the team's and the caller's data policy, as a live embedding has it
         refused: dict[str, str] = {}
         cands = []
         for r in m.routes:
@@ -462,7 +470,7 @@ class Batches:
             if (b is None or not getattr(APIS.get(b.batch_api or ""), "embeddings", False) or not team.allows_backend(r.backend)
                     or not b.healthy(0)):
                 continue
-            if policy is not None and (no := policy.refuses(b.cfg)):
+            if policy is not None and (no := policy.refuses(b.cfg, batch=True)):
                 refused[r.backend] = no
                 continue
             cands.append(Candidate(model=m, route=r, backend=b, cost=tokens * r.batch_price(b.cfg).input / 1e6, warm=False, quality=0,
@@ -608,6 +616,7 @@ class Batches:
         if not self.settings.enabled:
             raise BatchError(403, "batches are turned off (batches.enabled)", "permission_error")
         team = gw.cfg.team(p.team)
+        headers = datapolicy.effective_headers(team, headers)  # every line routes under the team's data policy too
         if len(lines) > self.max_requests(client_fmt):
             raise too_many(self.max_requests(client_fmt))
         bid = new_id("msgbatch_" if client_fmt == "anthropic" else "batch_")
@@ -637,6 +646,8 @@ class Batches:
         routed = sum(1 for ln in lines if ln.error is None)
         await self._check_budgets(p, team, planned, routed)
         tags = request_tags(headers, p)  # as a live request's: without the tags only the gateway sets (screen, judged...)
+        if datapolicy.no_content_kept(datapolicy.from_headers(headers)):
+            tags["data_policy"] = "hipaa"  # the poller deletes it after batches.hipaa_retention_days, not retention_days
         b = {"id": bid, "created_at": now, "user_id": p.user_id, "team": p.team, "key_id": p.key_id, "tags": tags, "client_format": client_fmt,
              "endpoint": endpoint, "status": "in_progress", "expires_at": now + WINDOW, "metadata": metadata or {},
              "input_file_id": input_file["id"] if input_file else None, "request_count": len(lines), "estimated_cost": planned,

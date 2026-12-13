@@ -53,6 +53,17 @@ from .service import OUTCOME_STATUS, month_key, spend_keys
 
 log = logging.getLogger("meritorder.batches")
 
+
+def hipaa_batch(b: dict) -> bool:
+    """A batch made under HIPAA (batches/service.py tags it): kept only batches.hipaa_retention_days after it ends."""
+    tags = b.get("tags") or {}
+    if isinstance(tags, str):
+        import json
+
+        tags = json.loads(tags)
+    return tags.get("data_policy") == "hipaa"
+
+
 SETTLE_CHUNK = 500
 LEASE_SECONDS = 900
 # A job still "submitting" this long after its submission started: the gateway stopped part way (it gives a provider
@@ -597,14 +608,22 @@ class BatchPoller:
         GPU work, and unused uploads."""
         store = self.ctx.store
         self.content = await self.contents.get(self.ctx.cfg, store)
-        before = datetime.now(UTC) - timedelta(days=self.settings.retention_days)
+        now = datetime.now(UTC)
+        before = now - timedelta(days=self.settings.retention_days)
         n = 0
-        for f in await store.stale_batch_files(before):
+        stale = {f["id"]: f for f in await store.stale_batch_files(before)}
+        # An upload made under HIPAA expires sooner (batches.hipaa_retention_days): its expires_at says when.
+        stale.update({f["id"]: f for f in await store.held_batch_files() if f.get("expires_at") and f["expires_at"] < now})
+        for f in stale.values():
             try:
                 await self.content.drop_file(f)
             except Exception as e:  # noqa: BLE001 (a bucket that's unreachable now is tried again next time)
                 log.warning("couldn't delete uploaded batch file %s (tried again later): %s", f["id"], e)
-        for b in await store.batches_to_purge(before):
+        due = {b["id"]: b for b in await store.batches_to_purge(before)}
+        if self.settings.hipaa_retention_days < self.settings.retention_days:
+            soon = now - timedelta(days=self.settings.hipaa_retention_days)
+            due.update({b["id"]: b for b in await store.batches_to_purge(soon) if hipaa_batch(b)})
+        for b in due.values():
             ok = True
             for j in await store.batch_jobs(b["id"]):
                 if j.get("purged_at"):

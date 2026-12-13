@@ -301,12 +301,13 @@ class WorkClassifier:
         session.work = {"task": secrets.token_hex(6), "type": rules, "by": "rules", "did": []}
         self.gw.metrics.inc("meritorder_work_tasks_total", {"team": team.name, "work": rules, "by": f"rules:{why}"})
         pending = Pending(team.name, session.work["task"], rules,
-                          policy={k: headers[k] for k in (datapolicy.PROVIDERS_HEADER, datapolicy.ZERO_RETENTION_HEADER) if k in headers})
+                          policy=datapolicy.carried(headers))
         if mode == "embeddings" and text and why not in ("subagent", "command"):
             pending.model = self.model_for(team)
             pending.future = asyncio.ensure_future(self._embed_label(team, pending.model, text, pending.policy))
         s = team.classification.labels
-        if (s.enabled and text and self.rng.random() < s.sample_rate
+        # HIPAA: no sample to label, since a label adds the prompt's embedding to its work type's stored centroid.
+        if (s.enabled and text and not datapolicy.no_content_kept(datapolicy.from_headers(headers)) and self.rng.random() < s.sample_rate
                 and (headers.get("x-claude-code-request-class") or "").lower() not in s.skip_classes):
             pending.sample = text  # in memory only, and only until it's labeled (or the request fails)
         if pending.future is None and pending.sample is None:

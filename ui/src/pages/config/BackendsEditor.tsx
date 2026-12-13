@@ -103,6 +103,18 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
           description="Only for teams with stored responses on. The provider then also holds their content, for its own retention (OpenAI: 30 days)."
           onChange={(e) => set(["responses_store"], e.currentTarget.checked || undefined)} />
       )}
+      <Divider />
+      <SectionTitle title="Data policy" intro="What your agreement with the provider says. Never guessed: unknown keeps requests that require it away." />
+      <SimpleGrid cols={2}>
+        <Txt label="Provider" value={b.provider} onChange={(v) => set(["provider"], v)} placeholder="from the address" help={H.provider} />
+        {([["hipaa", "HIPAA-eligible (covered by your BAA)"], ["zero_retention", "Zero retention"], ["trains_on_data", "Trains on what's sent"]] as const).map(([k, label]) => (
+          <Select key={k} {...lbl(label, H[k])} allowDeselect={false} value={b[k] === true ? "yes" : b[k] === false ? "no" : "unknown"}
+            onChange={(v) => set([k], v === "yes" ? true : v === "no" ? false : undefined)} data={["unknown", "yes", "no"]} />
+        ))}
+        {kind === "api" && <Select {...lbl("Its batch API is covered by your BAA too", H.batch_hipaa)} allowDeselect={false}
+          value={b.batch?.hipaa === true ? "yes" : b.batch?.hipaa === false ? "no" : "unknown"}
+          onChange={(v) => set(["batch", "hipaa"], v === "yes" ? true : v === "no" ? false : undefined)} data={["unknown", "yes", "no"]} />}
+      </SimpleGrid>
       {kind === "self_hosted" && (
         <>
           <Divider />

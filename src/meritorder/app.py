@@ -325,8 +325,13 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                 m = cfg.tier_model(name)
                 row["candidates"] = {"any": [model_row(m)] if m is not None and team.allows_model(m.name) else []}
             out[name] = row
+        own = datapolicy.of_team(team)  # applied to every request of the team; a header can only add to it
         return {"routes": out, "auto_model": cfg.routing.auto_model,
-                "policy_headers": {"allowed_providers": datapolicy.PROVIDERS_HEADER, "zero_retention": datapolicy.ZERO_RETENTION_HEADER}}
+                "policy_headers": {"allowed_providers": datapolicy.PROVIDERS_HEADER, "zero_retention": datapolicy.ZERO_RETENTION_HEADER,
+                                   "hipaa": datapolicy.HIPAA_HEADER},
+                "team_data_policy": None if own is None else {
+                    "allowed_providers": sorted(own.providers) if own.providers is not None else None,
+                    "zero_retention": "required" if own.zero_retention else "optional", "hipaa": "required" if own.hipaa else "optional"}}
 
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):
@@ -382,7 +387,14 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                                                  and m.structured_output and any(r.backend in gw.backends for r in m.routes)}},
                 "provider_options": "a provider's own options, in `provider_options`, are passed to it as they are",
                 "data_policy_enforcement": {"allowed_providers_header": datapolicy.PROVIDERS_HEADER,
-                                            "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER, "refusal": "403 data_policy"},
+                                            "zero_retention_header": datapolicy.ZERO_RETENTION_HEADER,
+                                            "hipaa_header": datapolicy.HIPAA_HEADER, "team_policy": "teams.<name>.data_policy",
+                                            "refusal": "403 data_policy"},
+                # Routes whose backend the operator states is covered by a BAA (backend hipaa: true), by model.
+                "hipaa": {"header": datapolicy.HIPAA_HEADER, "keeps_no_content": True,
+                          "eligible_routes": {m.name: names for m in gw.cfg.models
+                                              if (names := [r.backend for r in m.routes if r.backend in gw.backends
+                                                            and gw.backends[r.backend].cfg.hipaa is True])}},
                 "mcp_gateway": {"path": "/mcp/<server>", "servers": "/v1/mcp/servers", "transport": "streamable_http",
                                 "servers_registered": len([s for s in gw.cfg.mcp.servers if s.enabled])},
                 "health": "/readyz",

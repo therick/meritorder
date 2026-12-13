@@ -427,6 +427,8 @@ export type FeedEvent = { ts: string; user: string; team: string; kind: string; 
   latency_ms: number | null; error: string | null; pages?: number; units?: number };
 export type BackendStatus = { name: string; kind: string; format: string; api?: string; host: string | null; enabled: boolean; live: boolean; reason: string | null;
   circuit_open: boolean; draining: boolean; effort_format: string; models: string[]; requests: number; errors: number; error_rate: number;
+  /** Who receives what's sent and what the operator states of it (null: not stated). */
+  data?: { provider: string; zero_retention: boolean | null; trains_on_data: boolean | null; hipaa: boolean | null; source: string };
   /** The provider's batch API, or why the backend has none (batches go only where there's one). */
   batch?: { api: string | null; why: string };
   avg_latency_ms: number | null; avg_ttft_ms: number | null;
@@ -629,7 +631,8 @@ export type AdminConfig = {
     features?: string[];
     /** Per task type, the chance of solving work at each level 1–5, used when routing by cost per success. */
     chances?: Record<string, Record<string, number>>;
-    routes: { backend: string; model: string; live: boolean; price: Price | null }[] }[];
+    /** hipaa: the operator states the backend is covered by a BAA (backend `hipaa: true`); null: not stated. */
+    routes: { backend: string; model: string; live: boolean; hipaa?: boolean | null; price: Price | null }[] }[];
   teams: { name: string; budget_usd_month: number | null; user_budget_usd_month: number | null; baseline_model: string | null;
     allowed_models: string[]; allowed_backends: string[] }[];
 };
