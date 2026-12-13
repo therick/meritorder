@@ -340,7 +340,7 @@ export type Placement = { id: string; session: string | null; thread: string | n
   model: string | null; replica: string | number | null; at: number; tokens: number | null; expected: number | null; share: number;
   source: "events" | "estimate" | "ttl" | "cold"; replica_status: string | null };
 export type GpuControlState = { mode: "off" | "on"; replicas?: number | null; drain?: boolean; until?: number | null; reason?: string | null;
-  by?: string | null; at?: number | null; fleet?: boolean };
+  by?: string | null; /** What to call who set it (their name or email when they set it; else show `by` through the people list). */ by_name?: string | null; at?: number | null; fleet?: boolean };
 export type ControllerStatus = { alive: boolean; at: string | null; host: string | null; interval: number };
 export type GpuReport = {
   deployments: Deployment[]; paused: GpuControlState | null; controller: ControllerStatus;
@@ -350,7 +350,8 @@ export type GpuReport = {
   daily: { day: string; backend: string; replica_hours: number; cost: number }[];
   volumes?: GpuVolume[];
 };
-export type GpuEvent = { id: number; ts: string; backend: string | null; kind: string; actor: string | null; detail: Record<string, unknown> };
+export type GpuEvent = { id: number; ts: string; backend: string | null; kind: string; actor: string | null;
+  /** The actor by name or email, looked up when the log is read (the id if they are not on record). */ actor_name?: string | null; detail: Record<string, unknown> };
 export type Safeguards = { org_budget_usd_month: number | null; gpu_budget_usd_month: number | null; max_gpu_usd_per_hour: number | null;
   max_gpu_replicas: number | null; max_request_usd: number | null; alert_at: number[] };
 export type SpendLine = { spent: number; projected: number; budget: number | null };
@@ -359,7 +360,7 @@ export type Controls = {
   /** org: the ledger plus GPU time no request paid for (gpu_idle), split into APIs and GPUs. */
   spend: { org: SpendLine & { api: number; gpu: number; gpu_idle: number; reserved: number }; gpu: SpendLine & { by_backend: Record<string, number> } };
   fleet: { replicas: number; usd_per_hour: number; deployments: string[] };
-  gpu_controls: { paused?: boolean; paused_by?: string; reason?: string };
+  gpu_controls: { paused?: boolean; paused_by?: string; paused_by_name?: string | null; reason?: string };
   controller: ControllerStatus;
   teams: { name: string; spent: number; projected: number; budget_usd_month?: number | null; user_budget_usd_month?: number | null;
     max_session_usd?: number | null; rate_limits?: Record<string, number | null>; unconfigured?: boolean;

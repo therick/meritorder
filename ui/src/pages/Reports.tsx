@@ -54,7 +54,7 @@ function TopTable({ rows, what, onMore }: { rows: Row[]; what: "team" | "user"; 
   const top = [...rows].sort((a, b) => b.actual_cost - a.actual_cost).slice(0, 8);
   const max = top[0]?.actual_cost || 1;
   return (
-    <Panel title={what === "team" ? "Top teams" : "Top users"} flush
+    <Panel h="100%" title={what === "team" ? "Top teams" : "Top users"} flush
       footer={<><span>{rows.length > top.length ? `top ${top.length} of ${rows.length}` : `${rows.length} ${what}${rows.length === 1 ? "" : "s"}`}</span>
         <Anchor size="xs" onClick={onMore}>Breakdown by {what}</Anchor></>}>
       {!rows.length ? <Text size="sm" c="dimmed" p="md">No requests in this period.</Text> : (
@@ -132,13 +132,13 @@ function Overview({ api, range, me, onBreakdown }: { api: Api; range: Range; me:
       </Panel>
       <Grid gap="md">
         <Grid.Col span={{ base: 12, md: 7 }}>
-          <Panel title="Savings by cause" footer={<span>Only caching Merit Order added counts; caching the client set up itself would have happened anyway.
+          <Panel h="100%" title="Savings by cause" footer={<span>Only caching Merit Order added counts; caching the client set up itself would have happened anyway.
             Self-hosting is the API cost of the requests GPUs served, less what the GPUs cost{me.role === "admin" || me.role === "finance" ? ", idle and starting time included" : " (your requests' shares)"}: below zero when they cost more.</span>}>
             {t && (causes.length ? <StackedBars days={causeDays} series={causes} /> : <Text c="dimmed" size="sm">Nothing saved in this period yet.</Text>)}
           </Panel>
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 5 }}>
-          <Panel title="Spend by model" right={<Text size="xs" c="dimmed">requests after the amount</Text>}>
+          <Panel h="100%" title="Spend by model" right={<Text size="xs" c="dimmed">requests after the amount</Text>}>
             <Loading loading={byModel.loading} error={byModel.error} />
             {byModel.data && <HBars items={[...byModel.data.rows].sort((a, b) => b.actual_cost - a.actual_cost).slice(0, 10)
               .map((r) => ({ label: String(r.key), value: r.actual_cost, note: `${num(r.requests)}` }))} />}

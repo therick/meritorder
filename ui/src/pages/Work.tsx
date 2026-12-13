@@ -109,12 +109,12 @@ export function Work({ api, range }: { api: Api; me: Me; range: Range }) {
           </SimpleGrid>
           <Grid gap="md">
             <Grid.Col span={{ base: 12, md: 6 }}>
-              <Panel title="Spend by work type" right={<Text size="xs" c="dimmed">tasks after the amount</Text>}>
+              <Panel h="100%" title="Spend by work type" right={<Text size="xs" c="dimmed">tasks after the amount</Text>}>
                 <HBars items={rep.types.map((r) => ({ label: r.work, value: r.cost, note: num(r.tasks) }))} />
               </Panel>
             </Grid.Col>
             <Grid.Col span={{ base: 12, md: 6 }}>
-              <Panel title="How well it classifies">
+              <Panel h="100%" title="How well it classifies">
                 <Agreement rep={rep} />
               </Panel>
             </Grid.Col>

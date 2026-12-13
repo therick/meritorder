@@ -2827,10 +2827,10 @@ async def refresh_deployments(backends: dict[str, Backend], state, store=None) -
         backend.unavailable_reason = None if live else ("GPUs are starting" if rec.get("state") == "provisioning"
                                                         else "GPUs are not running (demand doesn't pay for them right now)")
         # An admin stop applies to routing at once, before the controller acts on it.
-        control = ({"mode": "off", "drain": controls.get("drain", False), "by": controls.get("paused_by"), "reason": controls.get("reason")}
+        control = ({"mode": "off", "drain": controls.get("drain", False), "by": controls.get("paused_by_name") or controls.get("paused_by"), "reason": controls.get("reason")}
                    if controls.get("paused") else active_control(controls, backend.name, time.time()))
         if control and control.get("mode") == "off":
-            who = f"stopped by {control.get('by') or 'an admin'}" + (f": {control['reason']}" if control.get("reason") else "")
+            who = f"stopped by {control.get('by_name') or control.get('by') or 'an admin'}" + (f": {control['reason']}" if control.get("reason") else "")
             if control.get("drain", True):
                 backend.draining = True
             else:

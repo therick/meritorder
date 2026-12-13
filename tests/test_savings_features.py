@@ -124,10 +124,12 @@ async def test_alerts(gateway):
         await gateway.store.record({"id": uuid.uuid4(), "tags": {}, "ts": now, "user_id": "alice", "team": "default", "actual_cost": 1.0, "baseline_cost": 2.0,
                                     "savings_routing": 1.0, "status": 200})
     await gateway.store.rollup()  # the worker refreshes the rollup before checking budgets
+    # A person on record is named by their display name (else email), not their id: an IdP's id is a GUID
+    await gateway.store.upsert_user("alice", "default", "user", email="alice@example.test", display_name="Alice A")
     budget = await check_budgets(gateway.cfg, gateway.store, gateway.state)
-    assert any("alice" in m and "120%" in m for m in budget)  # $12 of a $10 user budget
+    assert any(m.startswith("Alice A (default)") and "120%" in m for m in budget)  # $12 of a $10 user budget
     assert await check_budgets(gateway.cfg, gateway.store, gateway.state) == []  # deduped
     spikes = await check_spikes(gateway.store, gateway.state)
-    assert spikes and "alice" in spikes[0]
+    assert spikes and spikes[0].startswith("Spend spike: Alice A spent")
     digest = await weekly_digest(gateway.cfg, gateway.store, gateway.state, force=True)
     assert "Saved $12.00" in digest[0]
