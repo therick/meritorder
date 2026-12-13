@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Medical and dental visit transcription: HIPAA-only routing, live speech to text, and GPUs for speech on a schedule
+  (#79–#81):
+  - **HIPAA** (decision 111).
+    - Backends say `hipaa: true` (and `batch.hipaa`) only under a BAA you signed; never inferred.
+    - `teams.<name>.data_policy` applies `hipaa`, `zero_retention` and `allowed_providers` to every request of a team.
+      `X-MeritOrder-HIPAA: required` adds it to one request, and a header can only tighten a team's policy.
+    - Under HIPAA nothing is kept: no response cache, no stored responses or conversations, no samples, no provider
+      error text in logs or alerts. Provider-run tools are refused. Content hashes are keyed. Batches are deleted
+      after 1 day.
+  - **Live speech to text** (decision 113).
+    - `stream=true` on `/v1/audio/transcriptions`.
+    - `/v1/realtime?intent=transcription` speaks OpenAI's Realtime transcription protocol. Backends: OpenAI, Azure
+      OpenAI, self-hosted vLLM, Amazon Transcribe Medical (off unless `MERITORDER_TRANSCRIBE_MEDICAL=true`) and
+      Deepgram.
+    - A failing backend is replaced without closing the client's socket: untranscribed turns are replayed, and lost
+      audio is reported as a gap event. A session returns to the GPU when it has room.
+    - Each backend is billed for its own seconds.
+  - **GPUs for speech** (decision 112).
+    - Transcription models on self-hosted GPUs, sized by audio seconds and streams.
+    - `serve.schedule` keeps replicas warm in business hours.
+    - Spot replicas start only when expected savings, after the chance of preemption, beat the start. A preemption
+      reruns the math on other regions and GPU types, then on-demand, then the API.
+    - A HIPAA GPU deployment must be on AWS over a private path with encrypted disks.
 - Console: Dispatch's main column (merit order, live dispatch) and its sidebar (needs attention, GPU fleet, backends)
   stack on their own, so a long alert list no longer leaves a gap above "Live dispatch". Repeated alerts of one kind
   show as one line with a count ("Prices changed (9)"), five at a time with "Show all"; switched-off backends are one

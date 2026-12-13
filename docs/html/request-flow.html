@@ -140,7 +140,7 @@ figure { margin: 1.4em 0 1.8em; }
 <header class="hero">
   <div class="eyebrow">Merit Order docs · 02</div>
   <h1>Request flow</h1>
-  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#while-a-stream-hasnt-started">While a stream hasn&#x27;t started</a></li><li><a href="#hot-path-budget">Hot-path budget</a></li><li><a href="#what-the-harness-sees">What the harness sees</a></li><li><a href="#a-chained-responses-api-turn-stored-mode">A chained Responses API turn (stored mode)</a></li><li><a href="#a-responses-api-turn-over-websocket">A Responses API turn over WebSocket</a></li><li><a href="#responses-api-tools-on-any-backend">Responses API tools on any backend</a></li><li><a href="#translating-between-api-formats">Translating between API formats</a></li><li><a href="#batches-work-that-can-wait">Batches: work that can wait</a></li></ol></details></div>
+  <div class="lede"><p class="also"><a href="index.html">All docs on one page</a> · <a href="how-it-all-works.html">How it all works</a></p><details class="contents"><summary>On this page</summary><ol><li><a href="#while-a-stream-hasnt-started">While a stream hasn&#x27;t started</a></li><li><a href="#hot-path-budget">Hot-path budget</a></li><li><a href="#what-the-harness-sees">What the harness sees</a></li><li><a href="#a-chained-responses-api-turn-stored-mode">A chained Responses API turn (stored mode)</a></li><li><a href="#a-responses-api-turn-over-websocket">A Responses API turn over WebSocket</a></li><li><a href="#a-live-transcription-session">A live transcription session</a></li><li><a href="#responses-api-tools-on-any-backend">Responses API tools on any backend</a></li><li><a href="#translating-between-api-formats">Translating between API formats</a></li><li><a href="#batches-work-that-can-wait">Batches: work that can wait</a></li></ol></details></div>
 </header>
 
 <div class="layout">
@@ -387,6 +387,43 @@ amounts to, so the pipeline above runs on it unchanged.</p>
 <p>A <code>previous_response_id</code> that isn't this stream's latest gets <code>previous_response_not_found</code>, and Codex sends
 everything. In stored mode a stored response chains as in the section above, from any connection. Closing the
 connection drops what it held and stops a running turn (ledger status 499).</p>
+<h2 id="a-live-transcription-session">A live transcription session</h2>
+<p>An app streams a visit's audio to <code>/v1/realtime?intent=transcription</code> (<a href="routing.html#live-sessions">03</a>, decision
+9x) and gets each turn's text back while the visit goes on. The client speaks OpenAI's Realtime API in transcription
+mode; the gateway finds the turns, picks a backend like any media request, and keeps the client's socket when the
+backend changes.</p>
+<figure class="diagram"><pre class="mermaid">sequenceDiagram
+    autonumber
+    participant C as Client (the app)
+    participant G as Gateway
+    participant A as Self-hosted vLLM (GPU)
+    participant B as Transcription API
+
+    C-&gt;&gt;G: Handshake: GET /v1/realtime?intent=transcription, Authorization, X-MeritOrder-Session
+    G-&gt;&gt;G: Key, budgets (401, 429 refused here)
+    G--&gt;&gt;C: session.created
+    C-&gt;&gt;G: session.update (model or tier, language, domain, turn_detection)
+    G-&gt;&gt;G: Routes: team, declared features, data policy, prices, a GPU with room first
+    G-&gt;&gt;A: Connect, configure
+    G--&gt;&gt;C: session.updated, meritorder.transcription.backend (gpu, max_audio_seconds)
+    loop the visit
+        C-&gt;&gt;G: input_audio_buffer.append (24 kHz PCM16)
+        G-&gt;&gt;G: Voice detection: speech_started, speech_stopped, committed (the gateway&#x27;s item ids)
+        G-&gt;&gt;A: The turn&#x27;s audio (16 kHz), its commit
+        A--&gt;&gt;G: Deltas, done
+        G--&gt;&gt;C: ...transcription.delta, ...transcription.completed
+        G-)G: Every minute: a ledger row for the seconds sent, key and budgets again
+    end
+    A--xG: The spot GPU is taken back
+    G-)G: Ledger row for A (its error), A&#x27;s breaker counts it
+    G-&gt;&gt;B: Connect, replay every untranscribed turn&#x27;s audio
+    G--&gt;&gt;C: meritorder.transcription.backend (failover), a gap event only for audio no longer held
+    B--&gt;&gt;G: The replayed turn&#x27;s transcript
+    G--&gt;&gt;C: ...completed (same item id)
+    C-&gt;&gt;G: Close
+    G-)G: Last ledger row for B</pre></figure>
+<p>No text is kept: the ledger has the seconds each backend was sent, the session id and the cost. The session's
+untranscribed audio is held in the gateway's memory only (<code>realtime.buffer_seconds</code>), for replay.</p>
 <h2 id="responses-api-tools-on-any-backend">Responses API tools on any backend</h2>
 <p>A Responses API turn becomes a Chat Completions request inside the gateway, and from there goes to any backend. Plain
 function tools carry over as they are. The other kinds, which Codex CLI sends, are translated both ways

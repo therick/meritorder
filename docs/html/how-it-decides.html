@@ -1143,7 +1143,7 @@ control. It needs Postgres, and only one is active at a time (a Postgres advisor
 <tbody>
 <tr>
 <td><strong>start</strong></td>
-<td>Wanted ≥ 1 continuously for 10 min and not in a cooldown. At once when an admin pins replicas (ignoring any cooldown from before the pin) or <code>min_replicas &gt; 0</code> (once any cooldown is over)</td>
+<td>Wanted ≥ 1 continuously for 10 min and not in a cooldown. At once when an admin pins replicas (ignoring any cooldown from before the pin), <code>min_replicas &gt; 0</code>, or a <code>serve.schedule</code> window is open or opens within the expected cold start (once any cooldown is over). On SkyPilot with <code>use_spot</code>, the next replica goes on spot, on-demand or nowhere by the spot math (<a href="gpu-autoscaling.html#spot-math">05</a>)</td>
 </tr>
 <tr>
 <td><strong>ready</strong></td>
@@ -1175,7 +1175,7 @@ control. It needs Postgres, and only one is active at a time (a Postgres advisor
 </tr>
 <tr>
 <td><strong>lost readiness</strong></td>
-<td>Replicas stop answering (e.g. a spot preemption: the controller launches the SkyPilot cluster again, or Kubernetes replaces the pod); traffic goes to APIs until they're back</td>
+<td>Replicas stop answering (e.g. a spot preemption: the controller does the spot math again and launches the SkyPilot cluster elsewhere, on-demand, or not at all, or Kubernetes replaces the pod); traffic goes to APIs until they're back</td>
 </tr>
 <tr>
 <td><strong>demand returns</strong></td>
@@ -1379,7 +1379,7 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 </tr>
 <tr>
 <td><strong>A spot replica is preempted</strong></td>
-<td>The controller launches its SkyPilot cluster again (or the Kubernetes Deployment replaces the pod); if no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile</td>
+<td>SkyPilot: the preemption is logged and counted in the deployment's preemption rate, its (cloud, region) is set aside for an hour, and the controller does the spot math again in the same cycle: the replica is launched again on spot elsewhere, on-demand when only that pays, or not at all (when no replica is left, the deployment stops). Kubernetes: the Deployment replaces the pod. If no replica is ready, the deployment shows "starting" and traffic goes to APIs meanwhile (<a href="gpu-autoscaling.html#spot-math">05</a>)</td>
 </tr>
 <tr>
 <td><strong>A SkyPilot launch fails</strong> (no capacity in any allowed cloud or region)</td>
@@ -1790,6 +1790,21 @@ really full. Meanwhile the controller sees the demand and adds replicas (after
 <td>Replicas</td>
 <td>0–4</td>
 <td><code>serve.min_replicas</code>, <code>max_replicas</code></td>
+</tr>
+<tr>
+<td>Replicas kept warm by the clock, from the expected cold start before each window</td>
+<td>none</td>
+<td><code>serve.schedule</code>, <code>holidays</code>, <code>schedule_outside</code></td>
+</tr>
+<tr>
+<td>Spot preemptions an hour expected (before this install has seen its own)</td>
+<td>AWS 0.00095, Azure 0.05, GCP 1/24, others 0.05</td>
+<td><code>serve.spot_interruption_per_hour</code></td>
+</tr>
+<tr>
+<td>A transcription replica's capacity</td>
+<td>60 audio s/s of files, 32 streams</td>
+<td><code>backends.*.capacity_audio_seconds_per_second</code>, <code>capacity_streams</code></td>
 </tr>
 <tr>
 <td>Requests one replica runs at once (live saturation)</td>

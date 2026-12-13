@@ -226,7 +226,7 @@ sequenceDiagram
     G->>G: Key, budgets (401, 429 refused here)
     G-->>C: session.created
     C->>G: session.update (model or tier, language, domain, turn_detection)
-    G->>G: Routes: team, declared features, data policy, prices; a GPU with room first
+    G->>G: Routes: team, declared features, data policy, prices, a GPU with room first
     G->>A: Connect, configure
     G-->>C: session.updated, meritorder.transcription.backend (gpu, max_audio_seconds)
     loop the visit
@@ -239,8 +239,8 @@ sequenceDiagram
     end
     A--xG: The spot GPU is taken back
     G-)G: Ledger row for A (its error), A's breaker counts it
-    G->>B: Connect; replay every untranscribed turn's audio
-    G-->>C: meritorder.transcription.backend (failover); a gap event only for audio no longer held
+    G->>B: Connect, replay every untranscribed turn's audio
+    G-->>C: meritorder.transcription.backend (failover), a gap event only for audio no longer held
     B-->>G: The replayed turn's transcript
     G-->>C: ...completed (same item id)
     C->>G: Close

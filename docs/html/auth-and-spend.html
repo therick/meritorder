@@ -534,13 +534,18 @@ some data away from some providers (<a href="decisions.html#72-named-tiers-a-rou
 <td><code>trains_on_data</code></td>
 <td>Whether the provider may train on what's sent; unset is unknown</td>
 </tr>
+<tr>
+<td><code>hipaa</code></td>
+<td>Whether a BAA you signed covers this backend (<a href="#hipaa">HIPAA</a>); unset is unknown, and not eligible</td>
+</tr>
 </tbody>
 </table></div>
 <p>Merit Order never guesses these: retention depends on your contract, not on the provider's name. Your own GPUs keep
 nothing and train on nothing.</p>
-<p>A request can carry the caller's policy:</p>
+<p>A request can carry the caller's policy, and a team can carry its own (<a href="#a-teams-data-policy">below</a>):</p>
 <pre><code>X-MeritOrder-Allowed-Providers: anthropic, bedrock
 X-MeritOrder-Zero-Retention: required
+X-MeritOrder-HIPAA: required
 </code></pre>
 <p>Routes to other providers, or (with zero retention required) to providers not stated as zero-retention, are left out
 of the choice, as a team's <code>allowed_backends</code> would be. If the policy refused every route, the request is refused with
@@ -555,6 +560,160 @@ the request's text: <code>/v1/messages/count_tokens</code> (counted by the gatew
 sampled tool results. Where no allowed route exists, the call isn't made. <code>GET /v1/routes</code>
 shows each tier's candidates with their provider, price and these facts (with <code>source</code>: <code>config</code>, <code>self_hosted</code> or
 <code>unknown</code>), so a caller can check its policy before sending; <code>GET /v1/capabilities</code> says both are offered.</p>
+<h3 id="a-teams-data-policy">A team's data policy</h3>
+<p>A team can carry a policy of its own, applied to every request of the team whatever its headers say:</p>
+<pre><code class="language-yaml">teams:
+  clinic:
+    data_policy:
+      allowed_providers: [bedrock, azure_openai]   # default: any provider
+      zero_retention: required                     # default: optional
+      hipaa: required                              # default: optional (see HIPAA, below)
+</code></pre>
+<p>A request's headers can tighten it and never loosen it. The providers allowed are those both the team and the header
+allow, and a requirement either one sets applies. A header saying <code>optional</code>, or naming more providers, changes nothing.
+The policy is written into the request's headers once it's authenticated, so every gateway call made about the request
+carries it too: count_tokens, moderation, the work classifier, the security audit and judged labels. Refusals name the
+team (<code>data_policy: no route for this request meets team 'clinic' (with the caller's) data policy (...)</code>).
+<code>GET /v1/routes</code> shows the caller's team's policy as <code>team_data_policy</code>.</p>
+<h3 id="hipaa">HIPAA</h3>
+<p>When an application sends protected health information (PHI), for example transcripts of medical or dental visits,
+every call that carries it must go only to services covered by a Business Associate Agreement (BAA) you have signed,
+and nothing may keep a copy you didn't agree to. Merit Order enforces the routing and keeps no copy of the content
+itself. Signing the agreements and configuring the providers is your part; Merit Order can't check either.</p>
+<p><strong>Backends.</strong> A backend is HIPAA-eligible only when you say so:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Backend setting</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hipaa</code></td>
+<td><code>true</code> when a BAA you signed covers this backend's account <strong>and</strong> the service is on the provider's HIPAA-eligible list. <code>false</code> if not. Unset is unknown, and unknown isn't eligible</td>
+</tr>
+<tr>
+<td><code>batch.hipaa</code></td>
+<td><code>true</code> when the BAA covers the provider's batch API as well (and, for Bedrock and Vertex AI, the batch bucket is in the covered account). Batches that require HIPAA go only where this is true. Your own GPUs' batch work runs on the deployment, under the backend's <code>hipaa</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Merit Order never infers eligibility from the provider's name: one account can be covered and another not, and
+providers cover named services, not everything they offer. Your own GPUs are no exception. They keep nothing, but the
+machines, disks and network under them must be covered too (by your cloud provider's BAA, or your own controls), so a
+self-hosted backend is eligible only when you set <code>hipaa: true</code>.</p>
+<p><strong>What you do for each provider</strong> (read each page yourself; coverage changes):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Provider</th>
+<th>What to do</th>
+<th>Official page</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenAI (<code>openai</code>)</td>
+<td>An organization admin accepts OpenAI's BAA in the API Platform settings (Settings → Organization → General, HIPAA compliance support; self-serve needs some API usage history). Check OpenAI's list of HIPAA-eligible products and functionality for which endpoints are covered, and agree zero data retention for them where it requires it; then set <code>zero_retention: true</code> too</td>
+<td><a href="https://help.openai.com/en/articles/8660679-how-can-i-get-a-business-associate-agreement-baa-with-openai">How can I get a BAA with OpenAI?</a></td>
+</tr>
+<tr>
+<td>Azure OpenAI, Azure AI Speech (<code>azure_openai</code>, <code>foundry</code>)</td>
+<td>Microsoft's BAA is part of the Product Terms / Data Protection Addendum for Azure; confirm the service you use (Azure OpenAI in Foundry, Azure AI Speech) is in scope for HIPAA</td>
+<td><a href="https://learn.microsoft.com/en-us/compliance/regulatory/offering-hipaa-hitech">Microsoft: HIPAA and HITECH</a></td>
+</tr>
+<tr>
+<td>AWS Bedrock, Amazon Transcribe (<code>bedrock</code>)</td>
+<td>Accept the AWS BAA in AWS Artifact for the account, and use only services on AWS's HIPAA-eligible list (Bedrock and Transcribe are on it)</td>
+<td><a href="https://aws.amazon.com/compliance/hipaa-compliance/">AWS HIPAA compliance</a>, <a href="https://aws.amazon.com/compliance/hipaa-eligible-services-reference/">HIPAA eligible services</a></td>
+</tr>
+<tr>
+<td>Google Vertex AI, Speech-to-Text (<code>vertex</code>, <code>gemini</code>)</td>
+<td>Accept Google Cloud's BAA for the project's account, and check the product is on Google's covered list (Speech-to-Text is; Google lists its generative AI under its current Agent Platform names). Don't opt into Speech-to-Text data logging. The Gemini Developer API (<code>generativelanguage.googleapis.com</code>) isn't Google Cloud: check it separately</td>
+<td><a href="https://docs.cloud.google.com/docs/security/compliance/hipaa">Google Cloud: HIPAA</a></td>
+</tr>
+<tr>
+<td>Anthropic (<code>anthropic</code>)</td>
+<td>The organization's Primary Owner signs Anthropic's BAA, then asks Anthropic's sales team to turn it on for the API. Covered models keep data for 30 days, not zero, so leave <code>zero_retention</code> unset (a team that requires both reaches no Anthropic backend). Anthropic's BAA leaves out its Batch, Files and Skills APIs, code execution and web fetch: don't set <code>batch.hipaa</code> on an Anthropic backend</td>
+<td><a href="https://privacy.claude.com/en/articles/8114513-business-associate-agreements-baa-for-commercial-customers">Anthropic: BAAs for commercial customers</a></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Requiring it.</strong> The header <code>X-MeritOrder-HIPAA: required</code> requires HIPAA for one request. For an application that
+handles PHI, set it on the team instead, so a key on that team can't reach an uncovered backend through a missing
+header:</p>
+<pre><code class="language-yaml">teams:
+  clinic-transcription:
+    data_policy:
+      hipaa: required
+backends:
+  bedrock-us:
+    hipaa: true          # your AWS BAA covers this account
+  azure-speech:
+    hipaa: true          # Microsoft's BAA, Azure AI Speech
+</code></pre>
+<p>Give the application its own key on that team.</p>
+<p><strong>What happens when HIPAA is required:</strong></p>
+<ul>
+<li><strong>Routing.</strong> Every endpoint sends the request only to backends with <code>hipaa: true</code>: chat in every format
+  (<code>/v1/messages</code>, <code>/v1/chat/completions</code>, <code>/v1/responses</code> and its WebSocket), <code>/v1/messages/count_tokens</code>,
+  embeddings, OCR, transcription, speech, images, rerank and batches. With none, the request is refused with
+  <code>403 data_policy:</code>, naming each backend and why. If a covered backend is only down, the answer is a <code>503</code>, as for any
+  data policy.</li>
+<li><strong>Tools the provider runs.</strong> A request with a tool the provider runs on its side is refused with <code>403 data_policy</code>,
+  since BAAs often leave these services out. That covers Anthropic's web search, web fetch and code execution, <code>mcp_servers</code>
+  and <code>container</code>, OpenAI's hosted tools (web search, file search, code interpreter, remote MCP and others), and
+  <code>web_search_options</code>. Tools your client runs itself (functions, custom tools, Codex's shell, Claude Code's tools) are
+  fine.</li>
+<li><strong>Nothing kept by the gateway:</strong></li>
+<li><a href="caching-and-sessions.html">response cache</a>: not read or written.</li>
+<li>stored responses: <code>store: true</code>, <code>background</code>, <code>previous_response_id</code>, <code>conversation</code> and <code>item_reference</code> are
+    refused with <code>403 data_policy</code>. A <code>/v1/responses</code> turn that doesn't say <code>store</code> isn't stored: the gateway sends
+    <code>store: false</code>, so the provider keeps nothing either.</li>
+<li>conversations: <code>/v1/conversations</code> refuses to create or add items.</li>
+<li>judged labels: no sample is taken.</li>
+<li>work labels: no sample is taken, since a label adds the prompt's embedding to a stored centroid.</li>
+<li>model compression: not used, since its service isn't a backend the policy can check. Rule-based compression runs
+    in the gateway and still applies.</li>
+<li>learned router: its row keeps no hashed words of the prompt and no hash of its working directory.</li>
+</ul>
+<p>A team with <code>hipaa: required</code> can't also turn on the response cache, stored responses or judged labels: the
+  configuration doesn't load. Its settings say what happens.
+- <strong>The gateway's own calls</strong> go only to covered backends, or aren't made: moderation (its backend must be covered, or
+  the check is skipped, or refused in <code>refuse</code> mode), the work classifier's embedding, the security audit's check,
+  count_tokens.
+- <strong>Errors.</strong> Providers' error messages can quote the request. For a HIPAA request, or any request to a backend with
+  <code>hipaa: true</code>, the ledger's <code>error</code>, log lines, outage alerts and the outage message other callers see say
+  <code>(the provider's message is withheld: HIPAA)</code> in place of the provider's words. The caller still gets the provider's
+  message in its own response.</p>
+<p><strong>What the gateway never keeps, HIPAA or not:</strong> the ledger has no request or response text: token counts, costs, model
+and backend names, tags (what callers send in <code>X-MeritOrder-Tags</code>: don't put PHI there), the error and the routing
+reason, which names rules, not words. Logs and metrics carry no content.</p>
+<p><strong>Hashes of the content.</strong> Two hashes of a request's text are kept to route its session:
+- the session's id, when the request sends no session header: a hash of the person's id, the system prompt and the first
+  message, kept on the ledger and in Redis;
+- its prefix hash, kept in Redis, which shows when a client rewrote its history.</p>
+<p>For a HIPAA request both are keyed BLAKE2b, so nobody without the key can check a guessed text against them. The key is
+the learned router's feature key: <code>MERITORDER_FEATURE_KEY</code>, else one the gateway makes once and keeps in Postgres. Keep
+it out of the database by setting the variable. Other requests keep their plain hashes, so their sessions carry on
+across an upgrade. Sending <code>X-Session-Id</code> (or Claude Code's or Codex's own) avoids the session hash altogether.
+Model compression is skipped under HIPAA, so its cache keys (hashes of tool results) aren't made. Redaction markers are
+short hashes of the secret they replace.</p>
+<p><strong>Batches under HIPAA.</strong> A batch can't work without the gateway holding some of its content for a while:
+- the uploaded file, until it's submitted, when it's deleted;
+- results of work on your own GPUs, until they're read.</p>
+<p>The gateway keeps these encrypted (<code>MERITORDER_BATCH_KEY</code>) in Postgres or your bucket, so that storage must be covered
+by your BAA too. Bedrock's and Vertex AI's input and output sit in the bucket you name, and the other providers keep
+results until they're deleted.</p>
+<p>A batch made under HIPAA is tagged <code>data_policy: hipaa</code>. It and everything it left (at the gateway, in the buckets, at
+the providers) is deleted <code>batches.hipaa_retention_days</code> after it ends: 1 day by default, if that's shorter than
+<code>batches.retention_days</code>. An upload made under HIPAA and never used goes after the same time. The worker deletes them
+on its hourly pass, so collect the results within the day.</p>
+<p>Without batches, a HIPAA request leaves no copy of its content in the gateway.</p>
+<p><code>GET /v1/routes</code> shows <code>hipaa</code> on every route, and <code>GET /v1/capabilities</code> lists the covered routes by model under
+<code>hipaa.eligible_routes</code>. In the console, <strong>Backends</strong> shows each backend's provider and HIPAA status, <strong>Models</strong>
+marks covered routes, and the configuration editor has both settings, plus the team's data policy.</p>
 <h2 id="request-screening">Request screening</h2>
 <p>Agents read web pages, run commands and edit files on someone's machine, and the gateway sees every tool call they
 make and every result they send back. Request screening reads those and records what a security team would want to
