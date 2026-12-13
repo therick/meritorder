@@ -3311,7 +3311,7 @@ session affinity; a keyed hash keeps it and can't be checked against a guess).
 **Revisit if:** providers publish machine-readable BAA coverage per service; a provider's hosted tool becomes covered
 (allow it by name); batches need to run without the gateway holding the file.
 
-## 9x. GPUs for speech too, kept warm by the clock, and on spot only when the expected savings pay for the start
+## 112. GPUs for speech too, kept warm by the clock, and on spot only when the expected savings pay for the start
 
 **Why:** a user self-hosts a speech-to-text model during business hours and overflows to paid HIPAA-eligible APIs. The
 controller knew one kind of demand (chat tokens), one reason to keep a replica (demand that pays), and spot was a
