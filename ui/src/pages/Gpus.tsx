@@ -14,6 +14,29 @@ const when = (unix: number | null | undefined) => (unix ? new Date(unix * 1000).
 const mins = (seconds: number | null | undefined) => (seconds == null ? "–" : seconds < 90 ? `${Math.round(seconds)}s` : `${(seconds / 60).toFixed(1)} min`);
 const phases = (ps: StartPhase[] | null | undefined) => (ps ?? []).map((p) => `${p.phase} ${mins(p.seconds)}`).join(" · ");
 
+/** The keep-warm schedule: what it says now, and when that changes next (the controller's record). */
+function ScheduleLine({ d }: { d: Deployment }) {
+  const s = d.schedule!;
+  const windows = (d.spec?.schedule ?? []).map((w) => `${Array.isArray(w.weekdays) ? w.weekdays.join(",") : w.weekdays} ${w.hours} ${w.tz}: ${w.min_replicas}`).join("; ");
+  const tip = `${windows || "no windows"}. Replicas start ${s.warmup_minutes} min (the expected cold start) before a window opens. `
+    + (s.outside === "off" ? "Outside the windows no GPU runs." : "Outside the windows, demand decides.")
+    + (d.spec?.holidays?.length ? ` Holidays: ${d.spec.holidays.join(", ")}.` : "");
+  const now = s.min_replicas > 0 ? `${s.warming ? "warming up" : "in window"}: ${s.min_replicas} kept warm` : `outside: ${s.outside === "off" ? "no GPU" : "demand decides"}`;
+  const next = s.next_change ? ` · next: ${s.next_change.min_replicas > 0 ? `${s.next_change.min_replicas} warm` : "window closes"} ${when(s.next_change.at)}` : "";
+  return <span data-tip={tip} style={{ textDecoration: "underline dotted" }}>{now}{next}</span>;
+}
+
+/** Spot, on-demand or API for the next replica, with the math: expected savings over its expected life against its start. */
+function SpotLine({ s }: { s: NonNullable<Deployment["spot"]> }) {
+  const label = { spot: "spot", on_demand: "on-demand", api: "API only" }[s.mode];
+  const pick = s.mode === "spot" ? s.spot : s.mode === "on_demand" ? s.on_demand : (s.spot ?? s.on_demand);
+  const facts = pick ? ` · expected savings ${usd(pick.expected_savings_usd)} over ${mins(pick.expected_life_hours * 3600)}`
+    + (pick.breakeven_minutes != null ? ` · breaks even after ${pick.breakeven_minutes} min` : " · never breaks even") : "";
+  const tip = `${s.reason}. Hazard ${s.hazard.per_hour.toFixed(4)}/h (${s.hazard.source}; ${s.hazard.observed_preemptions} preemptions in `
+    + `${s.hazard.observed_hours} spot hours seen here).` + (s.avoided.length ? ` Set aside after a preemption: ${s.avoided.map((a) => a.join("/")).join(", ")}.` : "");
+  return <span data-tip={tip} style={{ textDecoration: "underline dotted" }}><Status kind={s.mode === "api" ? "warn" : "good"}>{label}</Status>{facts}</span>;
+}
+
 function shown(r: ControlResult, title: string) {
   notifications.show({ color: r.warning ? "yellow" : "green", title, message: r.warning ?? "The controller is acting on it now.", autoClose: r.warning ? false : 4000 });
 }
@@ -262,7 +285,14 @@ function DeploymentCard({ d, admin, act, onAuto }: { d: Deployment; admin: boole
         {running && row("This run so far", usd(d.run_cost ?? 0))}
         {row("This month", usd(d.month_cost ?? 0))}
         {row("Replicas", `${running ? d.replicas ?? 0 : 0} running · ${d.desired ?? 0} demand wants${d.planned != null && d.planned !== d.desired ? ` · ${d.planned} allowed` : ""}`)}
-        {row("Demand at API prices", `${usd(d.demand_usd_per_hour ?? 0)}/h · ${num(d.demand_tokens_per_second ?? 0)} tok/s`)}
+        {row("Demand at API prices", d.demand?.kind === "transcription"
+          ? <span data-tip={`Valued at ${d.demand.basis}. One replica carries ${num(d.capacity?.audio_seconds_per_second ?? 0)} audio s/s of files or ${d.capacity?.streams ?? "?"} streams.`}
+              style={{ textDecoration: "underline dotted" }}>
+              {usd(d.demand_usd_per_hour ?? 0)}/h · {num(d.demand_audio_seconds_per_second ?? 0)} audio s/s · {num(d.demand_streams ?? 0)} streams
+            </span>
+          : `${usd(d.demand_usd_per_hour ?? 0)}/h · ${num(d.demand_tokens_per_second ?? 0)} tok/s`)}
+        {d.schedule && row("Schedule", <ScheduleLine d={d} />)}
+        {d.spot && row("Spot math", <SpotLine s={d.spot} />)}
         {covered != null && row("Demand covers", <Status kind={covered >= 1 ? "good" : "warn"}>{pct(covered)} of GPU cost</Status>)}
         {running && d.utilization != null && row("Utilization", pct(d.utilization) + (d.waiting ? ` · ${d.waiting} waiting` : ""))}
         {d.managed && d.start_needs && row("A start needs", (() => {

@@ -50,7 +50,7 @@ from pathlib import Path
 
 import httpx
 
-from . import gpu, replica_gate, sky_clouds
+from . import gpu, replica_gate, sky_clouds, spot
 from .billing.sources import GPU_LABEL, label_value
 from .config import BackendConfig, Config
 
@@ -563,7 +563,15 @@ class SkyPilotProvisioner:
         self._draining: dict[str, float] = {}
         self._timeouts: dict[str, int] = {}  # cluster -> cycles in a row its port timed out from here
         self._tunnels: dict[str, Tunnel] = {}
-        self._expected: tuple[float, dict | None] | None = None
+        self._expected: dict[bool, tuple[float, dict | None]] = {}  # spot or not -> (when, the catalog's placements)
+        # Spot (docs/05-gpu-autoscaling.md#spot-math): what the controller chose for the next launches (None: serve.use_spot);
+        # (cloud, region) -> until when it isn't launched in, after a preemption there; and the preemptions since the
+        # controller last looked, whose replicas wait for its decision (scale()) before they're launched again.
+        self.spot: bool | None = None
+        self._avoid: dict[tuple[str, str], float] = {}
+        self.preempted: list[dict] = []
+        self._held: set[str] = set()
+        self._seen: dict[str, dict] = {}  # cluster -> how it was last listed (where it ran, spot or not)
         self._prices: dict[tuple, tuple[float, float | None]] = {}
         self._listed_before: set[str] = set()
         self._ever_ready: set[str] = set()
@@ -603,19 +611,54 @@ class SkyPilotProvisioner:
     def headers(self) -> dict:
         return {"authorization": f"Bearer {self.fleet.identity.api_key(self.backend.name)}"}
 
-    async def placements(self) -> dict | None:
-        """The cheapest catalog offer and where launches may go (cached for 6 hours)."""
-        if self._expected and time.time() - self._expected[0] < PRICE_TTL:
-            return self._expected[1]
-        s = self.serve
-        found = await asyncio.to_thread(gpu.catalog_placements, s.accelerators, s.clouds, s.regions, s.use_spot)
-        self._expected = (time.time(), found)
-        return found
+    @property
+    def use_spot(self) -> bool:
+        """Whether the next launch asks for spot: the controller's choice (the spot math), else serve.use_spot."""
+        return self.serve.use_spot if self.spot is None or not self.serve.use_spot else self.spot
+
+    def avoided(self, now: float | None = None) -> set[tuple[str, str]]:
+        """The (cloud, region) pairs set aside after a preemption there, for spot.AVOID_MINUTES."""
+        now = now or time.time()
+        for k in [k for k, until in self._avoid.items() if until <= now]:
+            del self._avoid[k]
+        return set(self._avoid)
+
+    async def placements(self, use_spot: bool | None = None) -> dict | None:
+        """The cheapest catalog offer and where launches may go (cached for 6 hours), at spot or on-demand prices. The
+        (cloud, region) pairs set aside after a preemption are left out, unless that would leave none."""
+        spot_ = self.use_spot if use_spot is None else use_spot
+        hit = self._expected.get(spot_)
+        if hit and time.time() - hit[0] < PRICE_TTL:
+            found = hit[1]
+        else:
+            s = self.serve
+            found = await asyncio.to_thread(gpu.catalog_placements, s.accelerators, s.clouds, s.regions, spot_)
+            self._expected[spot_] = (time.time(), found)
+        avoid = self.avoided()
+        if not found or not avoid:
+            return found
+        pairs = [p for p in found.get("pairs") or [] if (p[0], p[1]) not in avoid]
+        if not pairs:
+            return found  # nowhere else to go: the same places, rather than none
+        offers = [o for o in found.get("offers") or [] if (str(o.get("cloud")).lower(), o.get("region")) not in avoid]
+        best = min(offers, key=lambda o: o["usd_per_hour"]) if offers else found.get("best")
+        return {**found, "best": best, "pairs": pairs, "offers": offers, "avoided": sorted([list(a) for a in avoid])}
 
     async def expected_price(self) -> dict | None:
         """The cheapest catalog price for one replica where this deployment may run: the same places a launch may go."""
         found = await self.placements()
         return (found or {}).get("best")
+
+    async def offers(self) -> dict:
+        """The cheapest spot and on-demand offers where the next launch may go, for the controller's spot math: spot when
+        serve.use_spot allows it, on-demand when spot isn't asked for or as its fallback (serve.on_demand_fallback)."""
+        s = self.serve
+        out: dict = {"spot": None, "on_demand": None, "avoided": sorted([list(a) for a in self.avoided()])}
+        if s.use_spot:
+            out["spot"] = ((await self.placements(True)) or {}).get("best")
+        if not s.use_spot or s.on_demand_fallback:
+            out["on_demand"] = ((await self.placements(False)) or {}).get("best")
+        return out
 
     def task_config(self, name: str, pairs: list[list[str]] | None = None) -> dict:
         """The SkyPilot task for one replica. ``pairs`` are the (cloud, region) pairs it may launch in (from the catalog,
@@ -633,7 +676,7 @@ class SkyPilotProvisioner:
         ports = [s.port]  # the gate, and nothing else
         resources: dict = {
             "accelerators": s.accelerators,
-            "use_spot": s.use_spot,
+            "use_spot": self.use_spot,
             "disk_size": s.disk_size_gb,
             "image_id": f"docker:{s.image}",
             # AWS tags and GCP labels on every instance: bills are matched to the deployment (billing/), and the install
@@ -646,7 +689,7 @@ class SkyPilotProvisioner:
         # The ports go with each cloud that can open them: asking for ports where SkyPilot can't open any (Vast, Mithril)
         # would rule that cloud out, and its replicas are reached over SSH instead. With no clouds named, SkyPilot picks
         # among those that can.
-        if s.regions and pairs:
+        if pairs:
             places = [(c, f"{c}/{r}") for c, r in pairs]
         else:
             places = [(c.lower(), c.lower()) for c in s.clouds]
@@ -701,9 +744,13 @@ class SkyPilotProvisioner:
         self._events.append(("volume", detail))
 
     async def _pairs(self) -> list[list[str]] | None:
-        if not self.serve.regions:
+        """The (cloud, region) pairs a launch may go to: with serve.regions, or after a preemption set some aside (so the
+        next launch goes elsewhere). None: the clouds alone, SkyPilot's choice among their regions."""
+        if not self.serve.regions and not self.avoided():
             return None
         found = await self.placements()
+        if not self.serve.regions and not (found or {}).get("avoided"):
+            return None  # the catalog knows no other place: the clouds alone, as before the preemption
         pairs = (found or {}).get("pairs")
         if not pairs:
             why = gpu.catalog_error() or f"no {self.serve.accelerators} offer in regions {', '.join(self.serve.regions)}"
@@ -787,6 +834,7 @@ class SkyPilotProvisioner:
             raise SkyError("SkyPilot isn't installed where the controller runs (the -gpu image has it in /opt/skypilot)")
         pairs = await self._pairs()
         self.want = replicas
+        self._held.clear()  # the controller has decided after the preemptions: the replicas it still wants launch now
         found = {c["name"]: c for c in await self.fleet.clusters()}
         for i in range(1, replicas + 1):
             name = self.cluster(i)
@@ -827,7 +875,8 @@ class SkyPilotProvisioner:
         """Take over from this deployment's provisioner under the previous config: its launches, teardowns, failures and
         tunnels, and what it was asked for."""
         for attr in ("want", "_launching", "_failed", "_removing", "_draining", "_timeouts", "_tunnels", "_listed_before", "_ever_ready", "_prices",
-                     "_endpoints", "_autodown", "_urls", "_diagnosed", "_events", "_marks", "_crashes", "renewed_at", "renewed_before"):
+                     "_endpoints", "_autodown", "_urls", "_diagnosed", "_events", "_marks", "_crashes", "renewed_at", "renewed_before",
+                     "spot", "_avoid", "preempted", "_held", "_seen"):
             setattr(self, attr, getattr(old, attr))
 
     def restore(self, rec: dict) -> None:
@@ -1089,6 +1138,30 @@ class SkyPilotProvisioner:
                  ", ".join(f"{p['phase']} {_minutes(p['seconds'])}" for p in s["phases"]) or "no phases known")
         self._events.append(("replica_ready", {"cluster": c["name"], "where": where or None, **s}))
 
+    def _note_preemptions(self, mine: dict[str, dict]) -> None:
+        """A spot replica that was serving and is gone without us taking it down (deleted: AWS, GCP), or is stopped or
+        back in INIT (Azure, Nebius, a SkyPilot refresh mid-recovery), was preempted. Its (cloud, region) is set aside
+        for spot.AVOID_MINUTES, it's logged, and it isn't launched again until the controller has done the spot math
+        again with what it now knows (``preempted``, then scale())."""
+        now = time.time()
+        for name, last in list(self._seen.items()):
+            c = mine.get(name)
+            gone = c is None or c.get("status") in ("STOPPED", "INIT")
+            if (not gone or not last.get("spot") or name not in self._ever_ready or name in self._removing
+                    or self._launch_running(name) or (self.index_of(name) or 0) > (self.want or 0)):
+                continue
+            where = (str(last.get("cloud") or "").lower(), str(last.get("region") or ""))
+            self._avoid[where] = now + spot.AVOID_MINUTES * 60
+            self._ever_ready.discard(name)
+            self._held.add(name)
+            detail = {"cluster": name, "cloud": where[0] or None, "region": where[1] or None, "zone": last.get("zone"),
+                      "instance_type": last.get("instance_type"), "status": c.get("status") if c else "gone",
+                      "avoid_minutes": spot.AVOID_MINUTES}
+            self.preempted.append({**detail, "at": now})
+            self._events.append(("preempted", detail))
+            log.warning("%s: spot replica %s was preempted on %s: setting %s aside for %d min", self.backend.name, name,
+                        "/".join(x for x in where if x) or "?", "/".join(x for x in where if x) or "it", spot.AVOID_MINUTES)
+
     async def status(self) -> gpu.Status:
         self.renewed_before = self.renewed_at
         try:
@@ -1102,7 +1175,11 @@ class SkyPilotProvisioner:
         for name in self._listed_before - set(mine):
             if name not in self._ever_ready and name not in self._removing and not self._launch_running(name):
                 self._failed.setdefault(name, (time.time(), "it stopped before vLLM was ready (`sky logs` shows its last run)"))
+        self._note_preemptions(mine)
         self._listed_before = set(mine)
+        self._seen.update(mine)
+        for name in [n for n in self._seen if n not in mine]:
+            del self._seen[name]
         want = self.want or 0
         now = time.time()
         # Bring what runs in line with what's wanted: launch what's missing (a failed launch after a pause), and tear down
@@ -1114,6 +1191,8 @@ class SkyPilotProvisioner:
             failed = self._failed.get(name)
             if not self.relaunch:
                 continue  # draining: a replica that went away (a crash, a preemption) is not launched again
+            if name in self._held:
+                continue  # preempted: launched again (or not) once the controller has done the spot math again (scale())
             if (name not in mine or mine[name].get("status") == "INIT") and not launching and (not failed or now - failed[0] >= LAUNCH_RETRY_SECONDS):
                 try:
                     pairs = pairs if pairs is not None else await self._pairs()
@@ -1141,6 +1220,9 @@ class SkyPilotProvisioner:
             failed = self._failed.get(name)
             if self._launch_running(name):
                 reps.append({"id": i, "cluster": name, "status": "PROVISIONING", "endpoint": None, "message": "SkyPilot is launching it"})
+            elif name in self._held:
+                reps.append({"id": i, "cluster": name, "status": "PREEMPTED", "endpoint": None,
+                             "message": "spot replica preempted: the controller decides where, and whether, to launch it again"})
             elif failed:
                 reps.append({"id": i, "cluster": name, "status": "FAILED", "endpoint": None, "message": failed[1]})
         reps.sort(key=lambda r: r["id"] or 0)
@@ -1152,7 +1234,7 @@ class SkyPilotProvisioner:
         expected = await self.expected_price() if any(r.get("usd_per_hour") is None for r in reps) else None
         cost = 0.0
         for r in reps:
-            if r["status"] == "FAILED":
+            if r["status"] in ("FAILED", "PREEMPTED"):  # no machine: nothing bills
                 continue
             price = r.get("usd_per_hour")
             cost += price if price is not None else float((expected or {}).get("usd_per_hour") or self.backend.gpu_cost_per_hour)

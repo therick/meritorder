@@ -230,8 +230,18 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
         usable = within
     # A model in its own cool-down on a backend (rate limited there, a Retry-After) is skipped like the backend's own; when
     # every route is over capacity, the one that frees up first is tried rather than refuse (the embeddings rule).
+    def on_gpu(r) -> bool:
+        """A self-hosted replica that's up (a backend is available only while its deployment is warm) and not full: the
+        GPU is already paid for, so it goes first, and the APIs take the overflow (docs/05-gpu-autoscaling.md#overflow).
+        Full: max_concurrency requests in flight per replica, counted by this gateway."""
+        b = gw.backends[r.backend]
+        if b.kind != "self_hosted":
+            return False
+        cap, inflight = b.cfg.max_concurrency, getattr(gw, "inflight", None)
+        return not (cap and inflight is not None and inflight.count(b.name) >= cap * max(1, getattr(b, "replicas", 1) or 1))
+
     routes = sorted((r for r in usable if gw.backends[r.backend].healthy(now, r.model)),
-                    key=lambda r: (not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
+                    key=lambda r: (not on_gpu(r), not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
     if not routes:
         busy = [(o.until, r) for r in usable if (o := gw.backends[r.backend].skipped(now, r.model)) and o.capacity]
         routes = [r for _, r in sorted(busy, key=lambda x: x[0])]
@@ -268,8 +278,15 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
     refused: MediaError | None = None  # a backend that can't take this request as asked: another may
     for route in routes[: gw.cfg.routing.max_attempts]:
         backend = gw.backends[route.backend]
+        inflight = getattr(gw, "inflight", None)
+        # A GPU's requests in flight are counted, so on_gpu sees it full and the next request goes to an API.
+        release = inflight.acquire(backend.name, backend.cfg.timeout_seconds + 60) if inflight is not None and backend.kind == "self_hosted" else None
         try:
-            answer = await job.send(backend, route)
+            try:
+                answer = await job.send(backend, route)
+            finally:
+                if release is not None:
+                    release()
         except MediaError as e:
             refused = e
             continue

@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shlex
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -332,6 +333,31 @@ class KubernetesConfig(BaseModel):
     node_type_label: str = "node.kubernetes.io/instance-type"  # the node label node_type matches
 
 
+class ScheduleWindow(BaseModel):
+    """One window of ``serve.schedule``: on these weekdays, between these hours in this timezone, keep at least
+    ``min_replicas`` warm (schedule.py, docs/05-gpu-autoscaling.md#schedules)."""
+
+    model_config = ConfigDict(extra="forbid")
+    tz: str = "UTC"  # an IANA timezone (America/New_York): the window follows its daylight-saving changes
+    weekdays: str | list[str] = "mon-fri"  # mon-fri, sat-sun, mon,wed,fri, daily, or a list of day names
+    hours: str = "09:00-17:00"  # HH:MM-HH:MM; 24:00 is midnight; an end before the start runs past midnight
+    min_replicas: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def _readable(self) -> "ScheduleWindow":
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        from . import schedule
+
+        try:
+            ZoneInfo(self.tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"schedule: unknown timezone {self.tz!r} (an IANA name such as America/New_York)") from None
+        schedule.parse_days(self.weekdays)
+        schedule.parse_hours(self.hours)
+        return self
+
+
 class ServeConfig(BaseModel):
     """How to run a self-hosted model on GPUs (used by the capacity controller)."""
 
@@ -405,6 +431,37 @@ class ServeConfig(BaseModel):
     weights_cache_infra: str | None = None
     weights_cache_gb: int | None = Field(default=None, ge=1)
     weights_cache_usd_per_gb_month: float | None = Field(default=None, ge=0)
+    # Keep replicas warm by the clock (docs/05-gpu-autoscaling.md#schedules): one window or a list. Inside a window, and
+    # for the expected cold start before it opens, at least its min_replicas run whatever the demand; holidays are dates
+    # (in each window's timezone) on which no window opens. Outside every window: demand decides (``demand``, the
+    # break-even test with min_replicas), or no GPU runs (``off``).
+    schedule: list[ScheduleWindow] = []
+    holidays: list[date] = []
+    schedule_outside: Literal["demand", "off"] = "demand"
+    # use_spot: spot interruptions an hour to expect, for the spot math (spot.py). None: the cloud's published rate
+    # (spot.SPOT_DEFAULTS), updated by the preemptions this install sees. on_demand_fallback: when spot doesn't pay (or was
+    # just preempted and the math says so), start on-demand instead if that pays; false: the APIs take the traffic.
+    spot_interruption_per_hour: float | None = Field(default=None, ge=0)
+    on_demand_fallback: bool = True
+
+    @field_validator("schedule", mode="before")
+    @classmethod
+    def _one_window_or_a_list(cls, v):
+        return [v] if isinstance(v, dict) else v
+
+    @field_validator("schedule_outside", mode="before")
+    @classmethod
+    def _yaml_off(cls, v):
+        return "off" if v is False else v  # YAML reads an unquoted `off` as false
+
+    @model_validator(mode="after")
+    def _schedule_fits(self) -> "ServeConfig":
+        over = [w.min_replicas for w in self.schedule if w.min_replicas > self.max_replicas]
+        if over:
+            raise ValueError(f"serve.schedule keeps {max(over)} replica(s) warm, more than max_replicas ({self.max_replicas})")
+        if self.schedule_outside == "off" and self.min_replicas > 0:
+            raise ValueError("schedule_outside is off, but min_replicas keeps replicas running outside the schedule: set one or the other")
+        return self
 
     @model_validator(mode="after")
     def _weights_cache_where_skypilot_has_volumes(self) -> "ServeConfig":
@@ -571,6 +628,11 @@ class BackendConfig(BaseModel):
     # self-hosted economics
     gpu_cost_per_hour: float = 0.0  # per replica
     capacity_tokens_per_second: float = 2000.0  # per replica, measured at your latency target
+    # A replica serving a transcription model (docs/05-gpu-autoscaling.md#transcription-on-gpus): seconds of audio it
+    # transcribes per second of wall time from uploaded files (its real-time factor, measured on your audio), and how many
+    # live streams (/v1/realtime) it carries at once. The controller sizes such a deployment in these, not in tokens.
+    capacity_audio_seconds_per_second: float = Field(default=60.0, gt=0)
+    capacity_streams: int = Field(default=32, ge=1)
     # Requests one replica runs at once (vLLM --max-num-seqs, or what its KV cache fits). When set, gateways
     # count their in-flight requests and treat the backend as saturated at this many per replica, within
     # seconds, instead of waiting for the controller's next metrics sample.
@@ -2148,6 +2210,21 @@ class Config(BaseModel):
                 raise ValueError(f"backend {b.name} runs GPUs on Kubernetes with no price: set gpu_cost_per_hour (per replica), or "
                                  "serve.kubernetes.node_type to a kubernetes.node_types entry with usd_per_hour. A GPU with no price "
                                  "can't be held by the GPU budget or the fleet caps, so it would never start")
+        return self
+
+    @model_validator(mode="after")
+    def _hipaa_gpus_run_on_aws_only(self) -> "Config":
+        """A self-hosted backend marked ``hipaa`` (the data policy's flag) that SkyPilot launches must launch on AWS alone:
+        of the clouds SkyPilot reaches, AWS signs a BAA covering EC2 and EBS, and SkyPilot's ``any_of`` would otherwise
+        place a replica wherever is cheapest (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus). Kubernetes and static
+        deployments are yours to place; the docs list what they need."""
+        for b in self.backends:
+            s = b.serve
+            if not getattr(b, "hipaa", False) or b.kind != "self_hosted" or s is None or s.provisioner != "skypilot":
+                continue
+            if [c.lower() for c in s.clouds] != ["aws"]:
+                raise ValueError(f"backend {b.name} is marked hipaa, so its SkyPilot replicas must run on AWS only, under your BAA: "
+                                 f"set serve.clouds: [aws] (it's {s.clouds or 'any cloud'})")
         return self
 
     def team(self, name: str) -> TeamConfig:

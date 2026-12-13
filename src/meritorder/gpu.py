@@ -35,8 +35,36 @@ API_ONLY, PROVISIONING, WARM, DRAINING = "api_only", "provisioning", "warm", "dr
 
 @dataclass
 class Demand:
+    """What a deployment's addressable traffic costs at API prices, and how much of it there is, in the unit its model's
+    kind is served in: tokens for chat; for transcription, seconds of audio a second from uploaded files and live
+    streams at once (each a peak of the 1 h and 15 min windows)."""
+
     usd_per_hour: float  # what addressable traffic costs today, per hour
-    tokens_per_second: float  # its throughput (peak of the 1h and 15m windows)
+    tokens_per_second: float = 0.0  # chat: its throughput
+    audio_seconds_per_second: float = 0.0  # transcription of files: audio seconds heard per second
+    streams: float = 0.0  # transcription of live audio (/v1/realtime): streams open at once, on average
+    kind: str = "chat"
+
+    @property
+    def any(self) -> bool:
+        return self.usd_per_hour > 0 or self.tokens_per_second > 0 or self.audio_seconds_per_second > 0 or self.streams > 0
+
+
+def load_in_replicas(demand: Demand, backend: BackendConfig) -> float:
+    """How many replicas, each at full capacity, the demand fills: tokens over capacity_tokens_per_second for chat; for
+    transcription, audio seconds over capacity_audio_seconds_per_second plus streams over capacity_streams (a replica's
+    time is shared between files and streams)."""
+    if demand.kind == "transcription":
+        return (demand.audio_seconds_per_second / max(backend.capacity_audio_seconds_per_second, 1e-9)
+                + demand.streams / max(backend.capacity_streams, 1))
+    return demand.tokens_per_second / max(backend.capacity_tokens_per_second, 1e-9)
+
+
+def capacity_line(backend: BackendConfig, kind: str) -> dict:
+    """One replica's capacity in its kind's units, for the deployment's record and the console."""
+    if kind == "transcription":
+        return {"audio_seconds_per_second": backend.capacity_audio_seconds_per_second, "streams": backend.capacity_streams}
+    return {"tokens_per_second": backend.capacity_tokens_per_second}
 
 
 def could_serve(model: ModelConfig, row: dict, cfg: Config) -> bool:
@@ -52,6 +80,30 @@ def addressable(model: ModelConfig, rows: list[dict], cfg: Config) -> tuple[floa
     """Spend and tokens of traffic this model could have served (its quality meets the floor)."""
     mine = [r for r in rows if could_serve(model, r, cfg)]
     return sum(r["cost"] for r in mine), sum(r["tokens"] for r in mine)
+
+
+def overflow_price(model: ModelConfig, cfg: Config, hipaa: bool = False) -> tuple[float | None, str | None]:
+    """A transcription model's price a second of audio on the API it overflows to: the cheapest of its API routes with a
+    per-second price (a mock stands in for one), and when the deployment is HIPAA-eligible, only routes whose backend is
+    too (the same traffic can't overflow anywhere else). (None, None) when it has none."""
+    best: tuple[float, str] | None = None
+    for r in model.routes:
+        b = cfg.backend(r.backend)
+        if b is None or b.kind == "self_hosted" or not b.enabled or r.price is None or r.price.per_second is None:
+            continue
+        if hipaa and not getattr(b, "hipaa", False):
+            continue
+        if best is None or r.price.per_second < best[0]:
+            best = (r.price.per_second, r.backend)
+    return (best[0], best[1]) if best else (None, None)
+
+
+def addressable_audio(model: ModelConfig, rows: list[dict], cfg: Config) -> tuple[float, float]:
+    """Seconds of audio this transcription model was asked for: from uploaded files, and from live streams (a ledger
+    row of a realtime session has ``stream`` set and its audio seconds in ``units``; ``stream_units`` in demand_rows)."""
+    mine = [r for r in rows if could_serve(model, r, cfg)]
+    streams = sum(float(r.get("stream_units") or 0) for r in mine)
+    return sum(float(r.get("units") or 0) for r in mine) - streams, streams
 
 
 # ------------------------------------------------------------------ decisions
@@ -111,14 +163,21 @@ def record_cold_start(rec: dict, seconds: float, detail: dict | None = None, now
 
 
 def desired_replicas(serve: ServeConfig, gpu_cost_per_hour: float, capacity_tps: float, demand: Demand, running: int = 0,
-                     cold_start_minutes: float = 0.0) -> int:
+                     cold_start_minutes: float = 0.0, load: float | None = None, floor: int | None = None) -> int:
     """Replicas worth running: enough for throughput, but each one must pay for itself. The ``running`` ones (warm or
     starting: their cold start is paid) must cover their price plus the margin; each one more must also pay back its
     cold start over hold_minutes (start_factor), so a burst too short to cover a start doesn't start one. With no demand
-    at all, none (min_replicas aside), whatever the price: a free replica is worth running only while someone asks."""
-    if demand.usd_per_hour <= 0 and demand.tokens_per_second <= 0:
-        return max(serve.min_replicas, 0)
-    by_load = math.ceil(demand.tokens_per_second / max(capacity_tps * serve.target_utilization, 1e-9)) if demand.tokens_per_second else 0
+    at all, none (min_replicas aside), whatever the price: a free replica is worth running only while someone asks.
+
+    ``load``: the demand in replicas at full capacity (load_in_replicas), for a kind not sized in tokens; None: tokens
+    over ``capacity_tps``. ``floor``: the least to run now, when a schedule keeps more than min_replicas warm."""
+    least = max(serve.min_replicas, floor or 0, 0)
+    if not demand.any:
+        return least
+    if load is None:
+        by_load = math.ceil(demand.tokens_per_second / max(capacity_tps * serve.target_utilization, 1e-9)) if demand.tokens_per_second else 0
+    else:
+        by_load = math.ceil(load / max(serve.target_utilization, 1e-9)) if load > 0 else 0
     per = gpu_cost_per_hour * (1 + serve.margin)
     if per > 0:
         kept = min(running, math.floor(demand.usd_per_hour / per))
@@ -127,11 +186,12 @@ def desired_replicas(serve: ServeConfig, gpu_cost_per_hour: float, capacity_tps:
     else:
         affordable = serve.max_replicas
     want = min(max(by_load, 1 if affordable >= 1 else 0), affordable)
-    return max(serve.min_replicas, min(serve.max_replicas, want))
+    return max(least, min(serve.max_replicas, want))
 
 
 def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: float,
-           force: str | None = None, drain: bool = True, why: str | None = None, urgent: bool = False) -> tuple[dict, Action | None]:
+           force: str | None = None, drain: bool = True, why: str | None = None, urgent: bool = False,
+           floor: int = 0) -> tuple[dict, Action | None]:
     """Advance one deployment's state. Returns (new record, action to take).
 
     ``force="on"`` runs ``desired`` replicas now, skipping the demand timers and any cooldown.
@@ -141,6 +201,8 @@ def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: flo
     and the deployment been warm for ``hold_minutes``, so demand that dips for a cycle doesn't give up a replica that
     would be launched again (a cold start, paid twice) a few minutes later. A pin (``force="on"``) or a fleet limit
     (``urgent``) takes them away without waiting. More replicas are asked for at once.
+
+    ``floor``: replicas a schedule keeps warm now; like min_replicas, they start without the wait for demand.
     """
     rec = dict(rec or {})
     state = rec.setdefault("state", API_ONLY)
@@ -180,7 +242,7 @@ def decide(rec: dict, serve: ServeConfig, desired: int, status: Status, now: flo
         if desired >= 1 and (force == "on" or now >= rec.get("cooldown_until", 0)):
             if rec.get("over_since") is None:  # a cycle without enough demand leaves it None, not absent
                 rec["over_since"] = now
-            if force == "on" or serve.min_replicas > 0 or now - rec["over_since"] >= serve.scale_up_after_minutes * 60:
+            if force == "on" or serve.min_replicas > 0 or floor > 0 or now - rec["over_since"] >= serve.scale_up_after_minutes * 60:
                 action = Action("up", desired)
                 rec.update(replicas=desired, over_since=None)
                 move(PROVISIONING, why or f"break-even for {desired} replica(s)")
@@ -342,11 +404,15 @@ def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: st
         "--host", host, "--port", str(port),
         "--served-model-name", served_name(backend, cfg),
         "--tensor-parallel-size", str(gpu_count(serve.accelerators)),
-        "--enable-prefix-caching",
-        "--scheduling-policy", "priority",
-        # Replies say how many prompt tokens came from the cache, so the console can check the warm-cache estimates.
-        "--enable-prompt-tokens-details",
     ]
+    if model.kind == "chat":
+        args += ["--enable-prefix-caching", "--scheduling-policy", "priority",
+                 # Replies say how many prompt tokens came from the cache, so the console can check the warm-cache estimates.
+                 "--enable-prompt-tokens-details"]
+    else:
+        # A speech model (Whisper, Voxtral, ...): one audio clip per request, no shared prompt to cache, and no free
+        # upgrades to send at a lower priority. vLLM picks the transcription task from the model's config.
+        args += speech_args(model.hf_id, serve)
     if serve.load_format != "auto":
         args += ["--load-format", serve.load_format]  # docs/05, "Faster starts": not every model loads every way
     if serve.kv_events:
@@ -356,6 +422,22 @@ def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: st
         args += ["--kv-events-config", json.dumps({"enable_kv_cache_events": True, "publisher": "zmq",
                                                     "endpoint": kv_endpoint or f"tcp://*:{serve.kv_events_port}"}, separators=(",", ":"))]
     return args
+
+
+def speech_args(hf_id: str, serve: ServeConfig) -> list[str]:
+    """What vLLM needs to serve a speech model, per its model docs (docs/05-gpu-autoscaling.md#transcription-on-gpus):
+    Mistral's Voxtral in Mistral's own format (the model card's `--tokenizer_mode mistral --config_format mistral
+    --load_format mistral`; the realtime model only the tokenizer mode). Whisper needs nothing. Anything set in vllm_args
+    is left to it (Qwen3-ASR's realtime architecture, which vLLM doesn't detect, goes there: `--hf-overrides`)."""
+    name = hf_id.lower()
+    given = serve.vllm_args.replace("_", "-")
+    out: list[str] = []
+    if "voxtral" in name:
+        flags = [("--tokenizer-mode", "mistral")]
+        if "realtime" not in name:
+            flags += [("--config-format", "mistral")] + ([("--load-format", "mistral")] if serve.load_format == "auto" else [])
+        out += [x for flag, value in flags if flag not in given for x in (flag, value)]
+    return out
 
 
 def gpu_count(accelerators: str) -> int:
@@ -441,7 +523,7 @@ def lookup(req):
     name, _, count = req["accelerators"].partition(":")
     found = catalog.list_accelerators(name_filter=name, quantity_filter=int(count or 1),
                                       clouds=[c.lower() for c in req["clouds"]] or None, all_regions=True, case_sensitive=False)
-    best, pairs = None, []
+    best, pairs, each = None, [], {}
     for offers in found.values():
         for o in offers:
             if req["regions"] and o.region not in req["regions"]:
@@ -449,12 +531,16 @@ def lookup(req):
             p = o.spot_price if req["spot"] else o.price
             if p is None or (isinstance(p, float) and math.isnan(p)) or p <= 0:
                 continue
-            if [str(o.cloud).lower(), o.region] not in pairs:
-                pairs.append([str(o.cloud).lower(), o.region])
+            key = (str(o.cloud).lower(), o.region)
+            if [key[0], key[1]] not in pairs:
+                pairs.append([key[0], key[1]])
+            if key not in each or p < each[key]["usd_per_hour"]:
+                each[key] = {"usd_per_hour": float(p), "cloud": str(o.cloud), "region": o.region, "instance_type": o.instance_type, "spot": req["spot"]}
             if best is None or p < best["usd_per_hour"]:
                 best = {"usd_per_hour": float(p), "cloud": str(o.cloud), "region": o.region, "instance_type": o.instance_type, "spot": req["spot"]}
-    # Where a launch may go: the (cloud, region) pairs the price comes from, so each region goes only with its own cloud.
-    return {"best": best, "pairs": sorted(pairs)} if req["op"] == "placements" else best
+    # Where a launch may go: the (cloud, region) pairs the price comes from, so each region goes only with its own cloud;
+    # and the cheapest offer in each, so a pair can be set aside (a preemption there) and the price is still known.
+    return {"best": best, "pairs": sorted(pairs), "offers": [each[k] for k in sorted(each)]} if req["op"] == "placements" else best
 
 
 def offers(req):

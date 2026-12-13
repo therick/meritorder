@@ -2,11 +2,14 @@
 
 Every interval, for each self-hosted backend with a ``serve:`` section:
 
-1. Measure addressable demand: what traffic this model could serve costs per hour
-   at API prices, and its token throughput. Free upgrades are excluded, so idle
-   capacity can't keep GPUs alive by attracting traffic.
-2. Size replicas: enough for throughput, but each replica must pay for itself.
-   Then apply admin controls (stop, pin, stop all) and safeguards (GPU budget, fleet caps).
+1. Measure addressable demand in the model's kind: what traffic this model could serve costs per hour at API prices,
+   and how much of it there is (tokens for chat; for transcription, seconds of audio from files and live streams,
+   valued at the overflow API's per-second price). Free upgrades are excluded, so idle capacity can't keep GPUs alive
+   by attracting traffic.
+2. Size replicas: enough for the load, but each replica must pay for itself, and at least what a schedule keeps warm
+   (schedule.py). On SkyPilot with spot, the next replica goes on spot, on-demand or nowhere by its expected savings over
+   its expected life (spot.py), done again at once after a preemption. Then apply admin controls (stop, pin, stop all)
+   and safeguards (GPU budget, fleet caps).
 3. Advance the state machine (gpu.decide) and act through the provisioner.
 4. Publish state, endpoint, where replicas run, and vLLM utilization to Redis for the gateways: per replica when
    their addresses are known, with the KV-cache figures gateways estimate warm caches from (affinity.py), and
@@ -38,13 +41,13 @@ import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
-from . import kv_events
+from . import kv_events, schedule, spot
 from .alerts import notify
 from .config import Config
 from .configstore import ConfigFollower
 from .gpu import (API_ONLY, DRAINING, PROVISIONING, VOLUMES_SETTING, WARM, Deployment, Demand, Plan, Status, active_control,
-                  addressable, decide, desired_replicas, expected_cold_start, fetch_load, make_provisioner, plan_fleet,
-                  record_cold_start, replica_url, start_factor)
+                  addressable, addressable_audio, capacity_line, decide, desired_replicas, expected_cold_start, fetch_load,
+                  load_in_replicas, make_provisioner, overflow_price, plan_fleet, record_cold_start, replica_url, start_factor)
 from .state import make_state
 from .store import make_store, month_start
 
@@ -362,6 +365,89 @@ def billed_seconds(dep: Deployment, rec: dict, last: float, now: float) -> float
     return elapsed
 
 
+def measure_demand(dep: Deployment, cfg: Config, rows_1h: list[dict], rows_15m: list[dict]) -> tuple[Demand, dict]:
+    """A deployment's addressable demand in its model's kind (the peak of the 1 h window and 4 × the 15 min one), and how
+    it was valued, for the record.
+
+    Chat: what the traffic cost at API prices, and its tokens. Transcription: seconds of audio a second from files, and
+    streams open at once (a stream's audio seconds over the window, Little's law), valued at the per-second price of the
+    API the model overflows to (gpu.overflow_price; only HIPAA-eligible APIs when the deployment is): the same audio
+    costs that much whether or not the GPU took it, so the value doesn't drop when the GPU starts serving."""
+    model = dep.model
+    if model.kind != "transcription":
+        cost_1h, tok_1h = addressable(model, rows_1h, cfg)
+        cost_15, tok_15 = addressable(model, rows_15m, cfg)
+        d = Demand(usd_per_hour=max(cost_1h, cost_15 * 4), tokens_per_second=max(tok_1h / 3600, tok_15 / 900))
+        return d, {"kind": "chat", "unit": "tokens", "tokens_per_second": round(d.tokens_per_second, 1), "basis": "API prices of the traffic"}
+    files_1h, streams_1h = addressable_audio(model, rows_1h, cfg)
+    files_15, streams_15 = addressable_audio(model, rows_15m, cfg)
+    audio, streams = max(files_1h / 3600, files_15 / 900), max(streams_1h / 3600, streams_15 / 900)
+    hipaa = bool(getattr(dep.backend, "hipaa", False))
+    per_second, route = overflow_price(model, cfg, hipaa)
+    if per_second is not None:
+        usd, basis = (audio + streams) * 3600 * per_second, f"${per_second * 60:.4f}/min of audio on {route}" + (" (HIPAA-eligible)" if hipaa else "")
+    else:
+        cost_1h, _ = addressable(model, rows_1h, cfg)
+        cost_15, _ = addressable(model, rows_15m, cfg)
+        usd, basis = max(cost_1h, cost_15 * 4), "what the requests cost (no API route with a per-second price" + (" that's HIPAA-eligible)" if hipaa else ")")
+    d = Demand(usd_per_hour=usd, audio_seconds_per_second=audio, streams=streams, kind="transcription")
+    return d, {"kind": "transcription", "unit": "audio seconds", "audio_seconds_per_second": round(audio, 3), "streams": round(streams, 2),
+               "usd_per_audio_second": per_second, "overflow_backend": route, "hipaa": hipaa, "basis": basis}
+
+
+def replica_value(demand: Demand, load: float, utilization: float, k: int) -> float:
+    """What the traffic the k-th replica would take costs at API prices an hour: its share of the demand, capped by what
+    one replica carries at the target utilization. ``load``: the demand in replicas at full capacity."""
+    if demand.usd_per_hour <= 0 or k < 1:
+        return 0.0
+    needed = load / max(utilization, 1e-9)
+    if needed <= 1:
+        return demand.usd_per_hour if k == 1 else 0.0
+    return demand.usd_per_hour * min(1.0, max(0.0, needed - (k - 1))) / needed
+
+
+async def spot_decision(dep: Deployment, rec: dict, demand: Demand, load: float, live: int, desired: int, floor: int, cold: float,
+                        horizon_hours: float, now: float) -> dict | None:
+    """Spot, on-demand or the APIs for the next replica of a SkyPilot deployment that may use spot (spot.py): its expected
+    savings over its expected life against its start cost. None where there's no choice to make (no spot asked for, not
+    SkyPilot), or the catalog has no offer."""
+    serve = dep.backend.serve
+    offers_of = getattr(dep.provisioner, "offers", None)
+    if not serve.use_spot or offers_of is None:
+        return None
+    try:
+        offers = await offers_of()
+    except Exception as e:  # noqa: BLE001 (decided without the math this cycle: serve.use_spot as configured)
+        log.warning("%s: no catalog prices for the spot math: %s", dep.backend.name, e)
+        return None
+    s_offer, o_offer = offers.get("spot"), offers.get("on_demand")
+    if not s_offer and not o_offer:
+        return None
+    k = live + 1 if desired > live or live == 0 else live
+    value = replica_value(demand, load, serve.target_utilization, k)
+    h = spot.hazard((s_offer or {}).get("cloud"), serve.spot_interruption_per_hour, rec.get("spot_exposure"), now)
+    ev_s = spot.evaluate(s_offer["usd_per_hour"], value, h["per_hour"], horizon_hours, cold, serve.margin) if s_offer else None
+    ev_o = spot.evaluate(o_offer["usd_per_hour"], value, 0.0, horizon_hours, cold, serve.margin) if o_offer else None
+    mode = spot.choose(ev_s, ev_o, required=k <= floor)
+    where = {"spot": s_offer, "on_demand": o_offer}.get(mode)
+    return {"mode": mode, "replica": k, "api_usd_per_hour": round(value, 4), "horizon_hours": round(horizon_hours, 3),
+            "spot": {**ev_s, "cloud": s_offer.get("cloud"), "region": s_offer.get("region"), "instance_type": s_offer.get("instance_type")} if ev_s else None,
+            "on_demand": {**ev_o, "cloud": o_offer.get("cloud"), "region": o_offer.get("region"), "instance_type": o_offer.get("instance_type")} if ev_o else None,
+            "hazard": {k2: (round(v, 6) if isinstance(v, float) else v) for k2, v in h.items()},
+            "usd_per_hour": where["usd_per_hour"] if where else None, "avoided": offers.get("avoided") or [],
+            "required": k <= floor, "reason": spot.reason(mode, ev_s, ev_o, horizon_hours, value)}
+
+
+def note_spot_hours(rec: dict, elapsed: float, now: float) -> None:
+    """Count the spot hours this deployment's replicas ran since the last cycle, per cloud: the exposure the observed
+    preemption rate is measured against (spot.hazard)."""
+    if elapsed <= 0 or rec.get("state", API_ONLY) == API_ONLY:
+        return
+    for r in rec.get("replicas_info") or []:
+        if r.get("spot") and r.get("status") in ("READY", "STARTING", "DRAINING", "PROVISIONING"):
+            rec["spot_exposure"] = spot.add_hours(rec.get("spot_exposure") or {}, r.get("cloud") or "unknown", elapsed / 3600, now)
+
+
 async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | None = None,
                kv: kv_events.Subscriber | None = None, fleet=None, ksweep=None) -> list[dict]:
     """One cycle for every deployment. ``ksweep`` (kube.Sweeper): after it, delete this install's Kubernetes resources
@@ -415,25 +501,53 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             cost = burn * elapsed / 3600
             await store.add_gpu_usage(b.name, wall, rec["replicas"] * elapsed, cost)
             rec["run_cost"] = (rec.get("run_cost") or 0) + cost
+        note_spot_hours(rec, elapsed, now)
         rec["accrued_at"] = now
         recs[b.name] = rec
     await accrue_volumes(store, state, now)
     gpu_spent = sum((await store.gpu_spend_since(month_start(wall))).values())
 
     sized = []
+    extra: dict[str, dict] = {}  # per deployment: what the cycle worked out beyond the count (schedule, spot, demand's units)
     for dep in deps:
         b, serve = dep.backend, dep.backend.serve
-        cost_1h, tok_1h = addressable(dep.model, rows_1h, cfg)
-        cost_15, tok_15 = addressable(dep.model, rows_15m, cfg)
-        demand = Demand(usd_per_hour=max(cost_1h, cost_15 * 4), tokens_per_second=max(tok_1h / 3600, tok_15 / 900))
+        demand, valued = measure_demand(dep, cfg, rows_1h, rows_15m)
+        load = load_in_replicas(demand, b)
         price = await replica_price(dep)
         rec = recs[b.name]
         running = (rec.get("replicas") or 0) if rec.get("state", API_ONLY) != API_ONLY else 0
         cold, basis = expected_cold_start(serve, rec)
-        desired = desired_replicas(serve, price["usd_per_hour"], b.capacity_tokens_per_second, demand, running=running, cold_start_minutes=cold)
+        # The schedule: replicas kept warm now (from the expected cold start before a window opens), and how long the
+        # windows open now stay open, the horizon a start is judged over when it's longer than hold_minutes.
+        floor, _ = schedule.floor_at(serve, now, cold)
+        sched = schedule.describe(serve, now, cold)
+        horizon = max(serve.hold_minutes * 60, schedule.remaining_seconds(serve, now)) / 3600
+        # Spot: preemptions since the last cycle count first, so the math right after one uses them.
+        prov = dep.provisioner
+        for p in list(getattr(prov, "preempted", None) or []):
+            rec["spot_exposure"] = spot.add_preemption(rec.get("spot_exposure") or {}, p.get("cloud") or "unknown", now)
+            rec["preemptions"] = ([*(rec.get("preemptions") or []), {k: p.get(k) for k in ("at", "cluster", "cloud", "region", "instance_type")}])[-20:]
+        if getattr(prov, "preempted", None):
+            prov.preempted.clear()
+        held = len(getattr(prov, "_held", ()) or ())
+        live = max(running - held, 0)
+        desired = desired_replicas(serve, price["usd_per_hour"], b.capacity_tokens_per_second, demand, running=running,
+                                   cold_start_minutes=cold, load=load if demand.kind != "chat" else None, floor=floor)
+        sd = await spot_decision(dep, rec, demand, load, live, desired, max(floor, serve.min_replicas), cold, horizon, now)
+        if sd is not None:
+            if sd["mode"] == "api":
+                desired = min(desired, running)  # nothing more is started; what runs is judged the usual way
+            else:
+                prov.spot = sd["mode"] == "spot"
+                if sd["usd_per_hour"] is not None and sd["usd_per_hour"] != price["usd_per_hour"]:
+                    price = {**price, "usd_per_hour": sd["usd_per_hour"], "spot": sd["mode"] == "spot"}
+                    desired = desired_replicas(serve, price["usd_per_hour"], b.capacity_tokens_per_second, demand, running=running,
+                                               cold_start_minutes=cold, load=load if demand.kind != "chat" else None, floor=floor)
         # What one more replica needs to start: its price and the margin, with its cold start paid back over hold_minutes.
         rec["start_needs"] = {"usd_per_hour": round(price["usd_per_hour"] * (1 + serve.margin) * start_factor(serve, cold), 4),
                               "cold_start_minutes": round(cold, 1), "basis": basis, "hold_minutes": serve.hold_minutes}
+        extra[b.name] = {"floor": floor, "schedule": sched, "spot": sd, "held": held, "live": live,
+                         "demand": {**valued, "usd_per_hour": round(demand.usd_per_hour, 4), "load_replicas": round(load, 3)}}
         sized.append((dep, demand, desired, price))
     plans = plan_fleet([{"name": d.backend.name, "desired": want, "price": cap_price(recs[d.backend.name], price["usd_per_hour"]),
                          "max_replicas": d.backend.serve.max_replicas, "value": dem.usd_per_hour,
@@ -447,6 +561,15 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
         rec = recs[b.name]
         before = rec.get("state", API_ONLY)
         pin = active_control(controls, b.name, now)
+        x = extra[b.name]
+        if serve.schedule and serve.schedule_outside == "off" and not x["floor"] and plan.force is None:
+            nxt = (x["schedule"] or {}).get("next_change") or {}
+            plan = Plan(0, "off", True, "outside the schedule" + (f" (next window from {nxt['iso']})" if nxt.get("iso") else ""))
+        sd = x["spot"]
+        if (sd is not None and sd["mode"] == "api" and x["held"] and not x["live"] and plan.force is None
+                and before != API_ONLY):
+            # Every replica was preempted, and starting one again doesn't pay (spot or on-demand): the APIs take it.
+            plan = Plan(0, "off", False, f"preempted; not started again: {sd['reason']}"[:500])
         if (plan.force == "on" and before == API_ONLY and now < rec.get("cooldown_until", 0)
                 and (pin or {}).get("at", 0) < rec.get("since", 0)):
             # Pinned before the start that failed (a missing Secret, an image that isn't there): starting again every other
@@ -466,7 +589,23 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
         else:
             status = await dep.provisioner.status()
         new, action = decide(rec, serve, plan.desired, status, now, force=plan.force, drain=plan.drain, why=plan.note,
-                             urgent=plan.urgent)
+                             urgent=plan.urgent, floor=x["floor"])
+        if action is not None and action.kind == "up" and sd is not None:
+            new["reason"] = f"{new.get('reason') or 'starting'}; {sd['reason']}"[:600]
+        if action is None and x["held"] and new.get("state", API_ONLY) != API_ONLY and (sd is None or sd["mode"] != "api"):
+            # A spot replica was preempted: launch it again now, where and how the math just chose (another region or
+            # cloud while the one it was preempted in is set aside; on-demand if spot no longer pays).
+            try:
+                await dep.provisioner.scale(new.get("replicas") or plan.desired)
+                how = "spot" if getattr(dep.provisioner, "use_spot", False) else "on-demand"
+                new["reason"] = f"preempted; launching again on {how}" + (f": {sd['reason']}" if sd else "")
+                new["reason"] = new["reason"][:600]
+                await store.gpu_event("scale", b.name, "controller", {"replicas": new.get("replicas"), "reason": new["reason"]})
+            except Exception as e:  # noqa: BLE001 (it stays held, and is tried again next cycle)
+                log.error("%s: launching again after a preemption failed: %s", b.name, e)
+                await store.gpu_event("error", b.name, "controller", {"action": "relaunch", "error": str(e)[:500]})
+        elif x["held"] and sd is not None and sd["mode"] == "api" and new.get("state", API_ONLY) != API_ONLY:
+            new["reason"] = f"preempted; not launched again (the rest serve): {sd['reason']}"[:600]
         if action is not None:
             began = time.monotonic()
             try:
@@ -513,7 +652,7 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
                     status = await dep.provisioner.status()
                     if status.ready:
                         new, _ = decide(new, serve, plan.desired, status, now, force=plan.force, drain=plan.drain, why=plan.note,
-                                        urgent=plan.urgent)
+                                        urgent=plan.urgent, floor=x["floor"])
         await write_events(store, dep, new, now)
         if (before == PROVISIONING and new.get("state") == WARM and not rec.get("warm_at") and new.get("started_at")
                 and serve.provisioner == "kubernetes"):
@@ -575,6 +714,12 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
             note=plan.note,
             demand_usd_per_hour=round(demand.usd_per_hour, 4),
             demand_tokens_per_second=round(demand.tokens_per_second, 1),
+            demand_audio_seconds_per_second=round(demand.audio_seconds_per_second, 3),
+            demand_streams=round(demand.streams, 2),
+            demand=x["demand"],
+            capacity=capacity_line(b, demand.kind),
+            schedule=x["schedule"],
+            spot=x["spot"],
             gpu_usd_per_hour=price["usd_per_hour"],
             updated=wall.isoformat(timespec="seconds"),
         )
@@ -585,8 +730,10 @@ async def tick(cfg: Config, store, state, deps: list[Deployment], now: float | N
                          state=state, title=f"GPU {b.name}: {new['state'].replace('_', ' ')}", level="info", page="gpus", shared=True)
         await save_record(store, state, b.name, new)
         published.append(new)
-        log.info("%s (%s): %s, demand $%.2f/h at API prices, %.0f tok/s, desired %d replica(s) at $%.2f/h each%s",
-                 b.name, dep.model.name, new["state"], demand.usd_per_hour, demand.tokens_per_second, desired, price["usd_per_hour"],
+        amount = (f"{demand.audio_seconds_per_second:.2f} audio s/s, {demand.streams:.1f} streams" if demand.kind == "transcription"
+                  else f"{demand.tokens_per_second:.0f} tok/s")
+        log.info("%s (%s): %s, demand $%.2f/h at API prices, %s, desired %d replica(s) at $%.2f/h each%s",
+                 b.name, dep.model.name, new["state"], demand.usd_per_hour, amount, desired, price["usd_per_hour"],
                  f" ({plan.note})" if plan.note else "")
     if absent:
         # What's wanted was just put together again from Postgres or the provisioners. A sweep deletes whatever isn't

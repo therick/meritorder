@@ -314,8 +314,34 @@ export type Deployment = {
     /** SkyPilot: a replica stops by itself this long after the controller last renewed its lease, and is deleted after autostop_minutes idle. */
     lease_minutes?: number | null; autostop_minutes?: number | null;
     cold_start_minutes?: number; hold_minutes?: number; load_format?: string; weights_cache?: "none" | "volume";
-    weights_cache_infra?: string | null; weights_cache_gb?: number | null; weights_cache_usd_per_month?: number | null } | null;
+    weights_cache_infra?: string | null; weights_cache_gb?: number | null; weights_cache_usd_per_month?: number | null;
+    /** Keep-warm windows (docs/05-gpu-autoscaling.md#schedules), holidays (ISO dates), and what happens outside them. */
+    schedule?: { tz: string; weekdays: string | string[]; hours: string; min_replicas: number }[]; holidays?: string[];
+    schedule_outside?: "demand" | "off"; spot_interruption_per_hour?: number | null; on_demand_fallback?: boolean;
+    kind?: string | null; capacity_audio_seconds_per_second?: number; capacity_streams?: number; hipaa?: boolean } | null;
+  /** Transcription demand: audio seconds a second from files, and live streams open at once. */
+  demand_audio_seconds_per_second?: number;
+  demand_streams?: number;
+  /** How the demand was measured and valued (chat: tokens at API prices; transcription: audio at the overflow API's per-second price). */
+  demand?: { kind: string; unit: string; basis: string; usd_per_hour: number; load_replicas: number; tokens_per_second?: number;
+    audio_seconds_per_second?: number; streams?: number; usd_per_audio_second?: number | null; overflow_backend?: string | null; hipaa?: boolean } | null;
+  capacity?: { tokens_per_second?: number; audio_seconds_per_second?: number; streams?: number } | null;
+  /** What the schedule says now and when that changes next. */
+  schedule?: { min_replicas: number; in_window: boolean; warming: boolean; window: string | null; warmup_minutes: number;
+    outside: "demand" | "off"; next_change: { at: number; min_replicas: number; iso: string } | null; remaining_seconds: number | null } | null;
+  /** The spot math for the next replica (docs/05-gpu-autoscaling.md#spot-math). */
+  spot?: { mode: "spot" | "on_demand" | "api"; replica: number; api_usd_per_hour: number; horizon_hours: number; reason: string;
+    required: boolean; usd_per_hour: number | null; avoided: string[][];
+    hazard: { per_hour: number; prior_per_hour: number; source: string; observed_hours: number; observed_preemptions: number };
+    spot: SpotEval | null; on_demand: SpotEval | null } | null;
+  /** The last preemptions of its spot replicas. */
+  preemptions?: { at: number; cluster: string; cloud: string | null; region: string | null; instance_type: string | null }[];
 };
+
+/** One option of the spot math: what a replica there saves an hour, its expected life, its start cost and the net. */
+export type SpotEval = { usd_per_hour: number; savings_usd_per_hour: number; expected_life_hours: number; mean_hours_to_preemption: number | null;
+  hazard_per_hour: number; start_cost_usd: number; expected_savings_usd: number; breakeven_minutes: number | null; pays: boolean;
+  cloud?: string | null; region?: string | null; instance_type?: string | null };
 
 /** One phase of a replica's start, named after what ends it ("image pull", "weights download + weights load"). */
 export type StartPhase = { phase: string; seconds: number };
