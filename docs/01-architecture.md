@@ -123,7 +123,7 @@ through these steps.
 ## Provider-neutral by design
 
 Merit Order is a proxy and a framework, not a gateway to one provider's model. Each thing it serves (chat, embeddings,
-OCR, speech to text, text to speech, images, rerank) has one standard contract, and every provider behind it is an
+OCR, speech to text, live speech to text, text to speech, images, rerank) has one standard contract, and every provider behind it is an
 adapter to that contract ([decision 88](09-decisions.md#88-every-endpoint-is-provider-neutral-one-contract-declared-capabilities)):
 
 - **One request and one reply per endpoint, whichever provider serves it.** The wire format is the one most clients

@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from .media import ESTIMATED, Job, MediaError, Outcome, reserved_fields, with_options
 
 FORMATS = ("json", "text", "srt", "verbose_json", "vtt", "diarized_json")
+STREAM_FORMATS = ("json", "text", "diarized_json")  # with stream=true: OpenAI streams these as transcript.text.* events
 # OpenAI's fields, beside ``file``; a list field may come as ``name[]`` or ``name``.
 FIELDS = {"model", "language", "prompt", "response_format", "temperature", "timestamp_granularities", "include", "chunking_strategy",
           "known_speaker_names", "known_speaker_references", "keywords", "languages", "stream", "provider_options"}
@@ -57,8 +58,10 @@ def dialect(backend) -> str:
 
 
 def serves(backend) -> bool:
+    from .realtime_upstreams import live_only
+
     return hasattr(backend, "post_media") and backend.format == "openai" and backend.kind in ("api", "mock", "self_hosted") \
-        and getattr(backend.cfg, "api", "chat") != "gemini"
+        and getattr(backend.cfg, "api", "chat") != "gemini" and not live_only(backend)
 
 
 def duration(data: bytes) -> float | None:
@@ -127,9 +130,8 @@ def check(fields: dict) -> None:
     fmt = fields.get("response_format") or "json"
     if fmt not in FORMATS:
         raise MediaError(400, f"'response_format' must be one of {', '.join(FORMATS)}")
-    if (fields.get("stream") or "").lower() in ("true", "1"):
-        raise MediaError(400, "streamed transcription isn't supported through the gateway yet; leave out 'stream' for the whole transcript")
-    fields.pop("stream", None)
+    if str(fields.pop("stream", None) or "").lower() in ("true", "1") and fmt not in STREAM_FORMATS:
+        raise MediaError(400, f"stream=true gives the transcript as text events: response_format {', '.join(STREAM_FORMATS)}, not {fmt}")
     if "temperature" in fields:
         try:
             float(fields["temperature"])
@@ -254,6 +256,7 @@ async def build(gw, request, headers: dict, team) -> Job:
     from .media import take_provider_options
 
     extra = take_provider_options(fields, RESERVED)
+    streaming = str(fields.get("stream") or "").lower() in ("true", "1")
     check(fields)
     fmt = fields.get("response_format") or "json"
     measured = await asyncio.to_thread(duration, data)
@@ -265,10 +268,67 @@ async def build(gw, request, headers: dict, team) -> Job:
             upstream = mistral_request(fields)
         else:  # OpenAI's API names a list field with brackets (timestamp_granularities[]), as its SDKs send it
             upstream = {f"{k}[]" if k in LISTS else k: v for k, v in fields.items() if k != "model"}
+        if streaming:
+            return await backend.post_media("audio/transcriptions", with_options(extra, {**upstream, "model": route.model, "stream": True}),
+                                            files={"file": (filename, data, mime)}, stream=True)
         return await backend.post_media("audio/transcriptions", with_options(extra, {**upstream, "model": route.model}),
                                         files={"file": (filename, data, mime)})
 
+    def settle_stream(route, answer) -> Outcome:
+        """stream=true: OpenAI's transcript.text.delta and transcript.text.done events as they come (a server that answers
+        Chat Completions-style chunks has them written as those; one that answers the whole transcript, as one delta and
+        done). Billed at the end, by what transcript.text.done reports, else the file's length."""
+        seen: dict = {"usage": None, "done": False}
+
+        async def events():
+            from .formats.sse import event
+
+            if answer.events is None:  # the server ignored stream: the whole transcript, as the two events
+                body = answer.body if isinstance(answer.body, dict) else {"text": (answer.raw or b"").decode("utf-8", "replace")}
+                seen["usage"], seen["done"] = body.get("usage"), True
+                text = str(body.get("text") or "")
+                yield event({"type": "transcript.text.delta", "delta": text}).encode()
+                yield event({"type": "transcript.text.done", "text": text, **({"usage": body["usage"]} if body.get("usage") else {})}).encode()
+                return
+            words: list[str] = []  # only for a server that never sends transcript.text.done (to write one): this request's, in memory
+            async for ev in answer.events:
+                data = ev.json()
+                if data is None:
+                    continue
+                if data.get("type") is None and isinstance(data.get("choices"), list):  # vLLM's transcription.chunk
+                    delta = ((data["choices"][0] if data["choices"] else {}).get("delta") or {}).get("content")
+                    if data.get("usage"):
+                        seen["usage"] = {"type": "tokens", "input_tokens": data["usage"].get("prompt_tokens", 0),
+                                         "output_tokens": data["usage"].get("completion_tokens", 0)}
+                    if not delta:
+                        continue
+                    words.append(delta)
+                    data = {"type": "transcript.text.delta", "delta": delta}
+                elif data.get("type") == "transcript.text.delta":
+                    words.append(str(data.get("delta") or ""))
+                elif data.get("type") == "transcript.text.done":
+                    seen["usage"], seen["done"] = data.get("usage") or seen["usage"], True
+                    words = []
+                yield event(data).encode()
+            if not seen["done"]:
+                yield event({"type": "transcript.text.done", "text": "".join(words),
+                             **({"usage": seen["usage"]} if seen["usage"] else {})}).encode()
+
+        def finish() -> dict:
+            usage = seen["usage"] if isinstance(seen["usage"], dict) else None
+            reported = reported_seconds({"usage": usage}) if usage else None
+            seconds = reported if reported is not None else bound
+            estimated = reported is None and measured is None and (usage or {}).get("type") != "tokens"
+            tokens_in, tokens_out = tokens_of(usage)
+            return {"cost": cost_of(route.cost_price(), seconds, usage), "units": seconds, "input_tokens": tokens_in,
+                    "output_tokens": tokens_out, "tags": dict(ESTIMATED) if estimated else {}}
+
+        return Outcome(reply=Response(), cost=0.0, stream=events(), finish=finish,
+                       headers={"x-meritorder-audio-seconds": f"{bound:.1f}"} if measured is not None else {})
+
     def settle(backend, route, answer) -> Outcome:
+        if streaming:
+            return settle_stream(route, answer)
         if dialect(backend) == "mistral":
             if not isinstance(answer.body, dict):
                 raise MediaError(502, "the transcription reply wasn't JSON")
@@ -301,10 +361,18 @@ async def build(gw, request, headers: dict, team) -> Job:
 
     from .capabilities import asked
 
-    return Job(kind="transcription", requested=requested, serves=serves, send=send, settle=settle, worst=worst, asks=asked("transcription", fields),
-               cache_body={**{k: v for k, v in fields.items() if k != "model"}, "file_sha256": hashlib.sha256(data).hexdigest(),
-                           "provider_options": extra},
-               replay=replay, why_worst_unknown="", tags={"provider_options": "1"} if extra else {})
+    from .capabilities import language_refusal, why_not
+
+    asks = asked("transcription", fields) | ({"stream"} if streaming else set())
+
+    def route_ok(model, backend, route) -> str | None:
+        return why_not("transcription", model, backend, route, asks) or language_refusal(model, fields.get("language"))
+
+    return Job(kind="transcription", requested=requested, serves=serves, send=send, settle=settle, worst=worst, asks=asks,
+               route_ok=route_ok, replay=replay, why_worst_unknown="", tags={"provider_options": "1"} if extra else {},
+               # a streamed reply isn't kept for the response cache
+               cache_body=None if streaming else {**{k: v for k, v in fields.items() if k != "model"},
+                                                  "file_sha256": hashlib.sha256(data).hexdigest(), "provider_options": extra})
 
 
 def replay(cached: dict) -> Response:

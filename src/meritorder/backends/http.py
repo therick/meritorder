@@ -202,10 +202,12 @@ class HTTPBackend(Backend):
             plain_content(parsed)
         return UpstreamResponse(resp.status_code, headers_out, body=parsed)
 
-    async def post_media(self, path: str, body: dict | None = None, files: dict | None = None) -> UpstreamResponse:
-        """A non-streaming POST to ``path`` under the base URL for the media endpoints (media.py): JSON, or with ``files``
+    async def post_media(self, path: str, body: dict | None = None, files: dict | None = None, stream: bool = False) -> UpstreamResponse:
+        """A POST to ``path`` under the base URL for the media endpoints (media.py): JSON, or with ``files``
         ({field: (filename, bytes, type)}) a multipart form with ``body``'s fields beside them (lists as repeated fields).
-        A JSON reply is ``body``; anything else (audio, plain text, subtitles) is ``raw``, its type in ``headers``."""
+        A JSON reply is ``body``; anything else (audio, plain text, subtitles) is ``raw``, its type in ``headers``.
+        ``stream``: a reply that's an event stream comes back as ``events``, read as it arrives (a transcription with
+        ``stream=true``); the caller closes it."""
         url = f"{self.cfg.base_url.rstrip('/')}/{path.lstrip('/')}"
         if files is None:
             request = self.client.build_request("POST", url, json=body or {}, headers=dict(self.cfg.extra_headers))
@@ -221,6 +223,9 @@ class HTTPBackend(Backend):
             hdrs = await self.auth.apply("POST", url, dict(request.headers), content)
             request = self.client.build_request("POST", url, content=content, headers=hdrs)
             resp = await self.client.send(request, stream=True)
+            if stream and resp.status_code < 400 and "event-stream" in resp.headers.get("content-type", ""):
+                return UpstreamResponse(resp.status_code, {k.lower(): v for k, v in resp.headers.items()},
+                                        events=iter_sse(capped(resp.aiter_bytes(), self.name)), _close=resp.aclose)
             try:
                 raw = await read_capped(resp, self.name)
             finally:

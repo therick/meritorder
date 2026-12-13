@@ -3370,3 +3370,63 @@ check a SkyPilot launch lands on) or Lambda (its own documents don't mention a B
 already adapt; the defaults may change); vLLM's audio path needs other flags or images; clouds publish an hourly
 hazard per instance type (use it per placement, not per cloud); people want schedules with their own `max_replicas`
 or different hours per date.
+
+## 113. Live speech to text is OpenAI's Realtime transcription session, with turns the gateway owns
+
+**Why:** a clinic streams a patient visit, up to an hour or two, and wants the text back while it's spoken; its app
+structures the transcript afterwards. Business hours run on its own GPUs (a streaming ASR model on vLLM), and what
+those can't take goes to HIPAA-eligible APIs that cost more. `/v1/audio/transcriptions` takes a finished file, and a
+spot GPU can be taken back in the middle of a visit. The client must not lose the visit when that happens, and each
+provider must be paid for what it heard, no more.
+
+**How:** `wss://<gateway>/v1/realtime?intent=transcription` speaks OpenAI's Realtime API in transcription mode (its
+realtime transcription guide and event reference, read 12 December 2026): the GA `session.update` with
+`session.type: transcription`, and the beta `transcription_session.update`, answered in the shape it came in;
+`input_audio_buffer.append`, `.commit` and `.clear`; `input_audio_buffer.speech_started`, `.speech_stopped`,
+`.committed`; `conversation.item.input_audio_transcription.delta`, `.completed`, `.failed` and `.segment`. That's the
+standard contract, whoever serves it (decision 88): one session shape, each backend's features declared (kind
+`realtime`: `language`, `prompt`, `keywords`, `diarization`, `medical`, and the model's `languages`), an option no
+route offers refused by name with the models that can, a provider's own options in `provider_options`. Behind it,
+adapters for four protocols (realtime_upstreams.py): OpenAI's and Azure OpenAI's Realtime API, vLLM's `/v1/realtime`
+(read from its source, `vllm/entrypoints/speech_to_text/realtime`), Amazon Transcribe Medical's event stream
+WebSocket (SigV4-presigned, botocore, no AWS SDK), and Deepgram's `/v1/listen`.
+
+- **The gateway owns the turns.** It runs the voice detection itself (server VAD on the frames' level, with OpenAI's
+  `threshold`, `prefix_padding_ms` and `silence_duration_ms`), numbers the items, and tells each provider where a turn
+  ends: a commit (OpenAI, with its own turn detection off; vLLM, one transcription per turn), or for a provider that
+  takes one continuous stream and times its results (Transcribe, Deepgram), by placing each result in the turn its
+  middle falls in. So item ids and turn boundaries don't change when the backend does, and only the turns' audio is
+  sent and paid for.
+- **Routing** at the session's start reuses the media endpoints' (media.eligible, now shared by `run` and the
+  session): the team's models and backends, the features, the caller's data policy, prices. Then a self-hosted backend
+  with room first (each session holds an in-flight slot, so `max_concurrency` per replica counts sessions across
+  gateways), the APIs by price per second, a full GPU last.
+- **Failover keeps the socket.** The gateway holds each untranscribed turn's audio (`realtime.buffer_seconds`, 60 by
+  default) and replays it to the next route when a backend fails, ends, or stalls (`realtime.stall_seconds`). What it
+  doesn't hold any more, or never got to send, goes to the client as `meritorder.transcription.gap` with the item id
+  and the times on the session's clock; which backend is serving goes as `meritorder.transcription.backend`. A turn
+  whose deltas went out gets only its `.completed` from the new backend, the full transcript.
+- **Billing** per backend by the seconds sent to it (replays included): a ledger row a minute, at each switch, and at
+  the end, so a crash loses at most a minute. Budgets and the key are checked again with each row. The per-request
+  cost limit and `realtime.max_session_seconds` hold for the whole session; the client is told both at the start and
+  gets an error naming the one that ended it. No transcript text is stored or logged.
+- **Stopping** reuses the Responses WebSocket's hook (decision 54): the open turn is committed, the client told the
+  time its audio is transcribed to, and the session closed (1012) when those turns are done; the client reconnects
+  with the same `X-MeritOrder-Session`.
+- `stream=true` on `/v1/audio/transcriptions` is OpenAI's `transcript.text.delta` and `.done` events, a declared
+  feature (`stream`): Mistral's API doesn't stream, so a Voxtral request asking for it is refused by name.
+
+**Not chosen:** passing the client's socket through to the provider (each provider's protocol would be the contract,
+the client would lose the session with the backend, and the gateway couldn't meter it); letting the provider detect
+turns (OpenAI's server VAD, Deepgram's endpointing: the turns, and their ids, would change with the backend, and
+Transcribe and vLLM have none to offer); a provider's partial results as deltas (Transcribe's and Deepgram's partials
+are rewritten as they go, and OpenAI's deltas only add: the gateway takes their final results, a second or so later);
+replaying a whole session's audio after a failover (memory grows with the visit; the turns not yet transcribed are what
+can be lost); billing by the wall clock (a provider bills the audio it's sent: the quiet the gateway doesn't send isn't
+paid for); an energy VAD in a native library or a model (pure Python keeps the image as it is; a few milliseconds a
+second per session).
+
+**Revisit if:** vLLM's realtime API changes its commit and `done` semantics (the adapter relies on one transcription
+per commit pair, and on vLLM emptying its queue after `done`); OpenAI's GA transcription sessions change their events or
+add their own diarization; providers' partial results become stable prefixes (then deltas could come sooner);
+sessions per gateway grow to where the pure-Python VAD and resampling cost matters (move them to a native library).

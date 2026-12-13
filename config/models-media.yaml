@@ -22,18 +22,52 @@ backends:
     base_url: https://api.jina.ai/v1
     auth: {type: api_key, value_env: JINA_API_KEY}
 
+  # Live speech to text only (/v1/realtime?intent=transcription; docs/03-routing.md#live-sessions). OpenAI, Azure OpenAI
+  # and a self-hosted vLLM take live sessions on their usual backends; these two speak their own streaming protocols.
+  aws-transcribe-medical:        # Amazon Transcribe Medical streaming: HIPAA eligible under your AWS BAA; off without AWS credentials
+    enabled: ${MERITORDER_TRANSCRIBE_MEDICAL:-true}
+    format: openai
+    realtime: transcribe-medical
+    provider: aws
+    base_url: https://transcribestreaming.${AWS_REGION:-us-east-1}.amazonaws.com:8443
+    auth: {type: aws_sigv4, service: transcribe, region: "${AWS_REGION:-us-east-1}", profile: "${AWS_PROFILE:-}"}
+  deepgram:                      # Deepgram's live API; off until DEEPGRAM_API_KEY is set (a BAA needs its Enterprise plan)
+    format: openai
+    realtime: deepgram
+    base_url: https://api.deepgram.com/v1
+    auth: {type: api_key, value_env: DEEPGRAM_API_KEY, prefix: "Token "}
+
 models:
   # ---- speech to text: POST /v1/audio/transcriptions, priced by the second of audio heard (or by token)
   gpt-transcribe:                # OpenAI's newest transcription model: json or text only (no timestamps), no speakers
     kind: transcription
-    features: [prompt, keywords, logprobs, chunking, temperature, language]   # as OpenAI's API answered, 5 Dec 2026
+    # as OpenAI's API answered, 5 Dec 2026; stream=true and live sessions from its speech-to-text and realtime guides, 12 Dec 2026
+    features: [prompt, keywords, logprobs, chunking, temperature, language, stream, realtime]
     routes:
       - {backend: openai, model: gpt-transcribe}
+  gpt-live-transcribe:           # OpenAI's model for live sessions: text as the speech arrives (no file uploads)
+    kind: transcription
+    features: [realtime, language, keywords]     # OpenAI's realtime transcription guide, 12 Dec 2026: no prompt
+    routes:
+      - {backend: openai, model: gpt-live-transcribe}   # used once the price list has it, or set `price:`
   gpt-4o-transcribe-diarize:     # who said what: response_format diarized_json, known_speaker_names[]
     kind: transcription
-    features: [diarization, known_speakers, chunking, language]   # no prompt, keywords or logprobs (OpenAI, 5 Dec 2026)
+    features: [diarization, known_speakers, chunking, language, stream]   # no prompt, keywords or logprobs (OpenAI, 5 Dec 2026)
     routes:
       - {backend: openai, model: gpt-4o-transcribe-diarize}
+  transcribe-medical:            # Amazon Transcribe Medical, live: US English, medical terms, speaker labels
+    kind: transcription
+    features: [realtime, language, diarization, medical]
+    languages: [en-US]
+    routes:
+      # $0.075 a minute: AWS's pricing page (its medical example, 15 minutes for $1.125), read 12 Dec 2026; check your region's
+      - {backend: aws-transcribe-medical, model: transcribe-medical, price: {per_second: 0.00125}}
+  nova-3-medical:                # Deepgram Nova-3 Medical, live
+    kind: transcription
+    features: [realtime, language, diarization, keywords, medical]
+    languages: [en, en-US, en-AU, en-CA, en-GB, en-IE, en-IN, en-NZ]
+    routes:
+      - {backend: deepgram, model: nova-3-medical}   # Deepgram's pricing page gives no rate for it: set `price:` from your plan
   voxtral-small-transcribe:      # Mistral Voxtral Small Transcribe 3: segments, speakers (diarize), keywords
     kind: transcription
     aliases: ["voxtral-small-transcribe-3", "voxtral-small-transcribe-latest"]

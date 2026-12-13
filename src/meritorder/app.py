@@ -22,6 +22,7 @@ from .configstore import load_active
 from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
+from .realtime import TranscriptionSession
 from .accounts import build_router as build_accounts_router
 from . import datapolicy, images, media, rerank, speech, transcription
 from . import capabilities as feature_registry
@@ -187,6 +188,11 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     @app.websocket("/v1/responses")
     async def responses_websocket(websocket: WebSocket):
         await ResponsesSocket(gw, websocket, max_body_bytes()).serve()
+
+    @app.websocket("/v1/realtime")
+    async def realtime_websocket(websocket: WebSocket):
+        # Live speech to text: OpenAI's Realtime API in transcription mode (?intent=transcription), realtime.py.
+        await TranscriptionSession(gw, websocket).serve()
 
     tools = ResponsesTools(gw)
 

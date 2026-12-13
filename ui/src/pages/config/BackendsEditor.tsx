@@ -33,6 +33,14 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
             data={[{ value: "chat", label: "Chat Completions (/chat/completions)" }, { value: "responses", label: "Responses (/responses)" },
               { value: "gemini", label: "Gemini native (generateContent)" }]} />
         )}
+        {b.format !== "anthropic" && kind !== "mock" && (
+          <Select {...lbl("Live speech to text", H.realtime)} allowDeselect={false} value={b.realtime ?? "auto"}
+            onChange={(v) => set(["realtime"], v === "auto" ? undefined : v)}
+            data={[{ value: "auto", label: "From the address (OpenAI, Azure OpenAI; vLLM when self-hosted)" },
+              { value: "openai", label: "OpenAI's Realtime API" }, { value: "vllm", label: "vLLM's realtime API" },
+              { value: "transcribe-medical", label: "Amazon Transcribe Medical (live only)" }, { value: "deepgram", label: "Deepgram (live only)" },
+              { value: "none", label: "None" }]} />
+        )}
         {(b.format === "anthropic" || b.api === "gemini") && (
           <Select {...lbl("Flavor", H.flavor)} allowDeselect={false} value={b.flavor ?? "standard"} onChange={(v) => set(["flavor"], v === "standard" ? undefined : v)}
             data={[{ value: "standard", label: b.api === "gemini" ? "Standard (the Gemini API)" : "Standard (Anthropic, Bedrock, Foundry)" },

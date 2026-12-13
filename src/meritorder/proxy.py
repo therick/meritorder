@@ -799,6 +799,10 @@ class Gateway:
                 if rec.get("waiting") is not None:
                     out.append(("meritorder_gpu_waiting_requests", "Requests queued in vLLM at the controller's last sample.", lab,
                                 float(rec["waiting"])))
+        from .realtime import open_sessions
+
+        out.append(("meritorder_transcription_sessions_open", "Live transcription sessions this gateway process has open "
+                    "(/v1/realtime): each holds one client socket and one backend connection.", {}, float(open_sessions(self))))
         for m in self.cfg.models:
             if m.name in self.tokens.models:
                 out.append(("meritorder_token_ratio", "Prompt tokens the model's replies report per token the gateway estimated "

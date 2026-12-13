@@ -62,6 +62,10 @@ class Outcome:
     headers: dict[str, str] = field(default_factory=dict)
     ledger: dict[str, Any] = field(default_factory=dict)  # more ledger fields for this kind (OCR's pages)
     tags: dict[str, str] = field(default_factory=dict)  # more ledger tags, known once it's answered (usage: estimated)
+    # A streamed reply (a transcription with stream=true): its SSE bytes, as the provider sends them; ``reply`` is unused.
+    # What it cost is known at its end: ``finish()`` then gives the Outcome's ledger fields (cost, units, tokens, tags).
+    stream: Any = None
+    finish: Callable[[], dict] | None = None
 
 
 @dataclass
@@ -174,9 +178,9 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
 async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "openai") -> Response:
     """A media Job for a caller already signed in, from its model to the ledger (``serve``, and chat requests that ask
     for an image: chat_images.py). ``fmt``: the client format errors are written in."""
-    from . import alerts, capabilities
+    from . import alerts
     from .backends import BackendError
-    from .config import needs_price, other_version, unpriced_message
+    from .config import other_version
     from .proxy import NEXT_BACKEND_ON, GatewayError, error_response, kind_for_status, request_tags
     from .response_cache import cache_key, wanted
     from .store import SAVINGS_FIELDS
@@ -196,59 +200,11 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
     except GatewayError as e:
         return gw.reject(fmt, e.status, e.message, e.kind, e.headers)
 
-    now = time.time()
-    usable = [r for r in model.routes if r.backend in gw.backends and job.serves(gw.backends[r.backend])
-              and gw.backends[r.backend].available and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
-    route_ok = job.route_ok or (lambda m, b, r: capabilities.why_not(job.kind, m, b, r, job.asks)) if (job.route_ok or job.asks) else None
-    if route_ok is not None:
-        why_not = {r.backend: no for r in usable if (no := route_ok(model, gw.backends[r.backend], r))}
-        usable = [r for r in usable if r.backend not in why_not]
-        if why_not and not usable:
-            # Each route with its reason: the option by the name the request uses, and whose API it is that lacks it.
-            reasons = "; ".join(f"on backend '{b}', {no}" for b, no in why_not.items())
-            hint = ""
-            if job.asks:
-                others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name]
-                hint = f". Models that can: {', '.join(others)}" if others else ". No other model configured here can"
-            return gw.reject(fmt, 400, f"'{model.name}' can't take this request as asked: {reasons}{hint}", "invalid_request_error")
-    if (policy := datapolicy.policy_for(team, headers)) is not None:  # the team's and the caller's data policy (decision 72)
-        why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
-        usable = [r for r in usable if r.backend not in why]
-        if why and not usable:
-            return gw.reject(fmt, 403, datapolicy.refusal(policy, why), "permission_error")
-    unpriced = [r for r in usable if needs_price(r, gw.backends[r.backend].kind)]
-    usable = [r for r in usable if r not in unpriced]
-    if unpriced and not usable:
-        return gw.reject(fmt, 503, unpriced_message(model.name, unpriced), "overloaded_error")
-    worst = {id(r): job.worst(r) for r in usable}
-    if (max_usd := gw.cfg.safeguards.max_request_usd) is not None and usable:
-        within = [r for r in usable if (w := worst[id(r)]) is not None and w <= max_usd]
-        if not within:
-            known = [w for r in usable if (w := worst[id(r)]) is not None]
-            if not known:
-                return gw.reject(fmt, 400, f"this request's cost can't be bounded before it's sent ({job.why_worst_unknown}), and "
-                                                f"there's a ${max_usd:,.2f} per-request limit", "invalid_request_error")
-            hint = f"; {job.why_worst_unknown}" if job.why_worst_unknown else ""
-            return gw.reject(fmt, 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit{hint}",
-                             "invalid_request_error")
-        usable = within
-    # A model in its own cool-down on a backend (rate limited there, a Retry-After) is skipped like the backend's own; when
-    # every route is over capacity, the one that frees up first is tried rather than refuse (the embeddings rule).
-    def on_gpu(r) -> bool:
-        """A self-hosted replica that's up (a backend is available only while its deployment is warm) and not full: the
-        GPU is already paid for, so it goes first, and the APIs take the overflow (docs/05-gpu-autoscaling.md#overflow).
-        Full: max_concurrency requests in flight per replica, counted by this gateway."""
-        b = gw.backends[r.backend]
-        if b.kind != "self_hosted":
-            return False
-        cap, inflight = b.cfg.max_concurrency, getattr(gw, "inflight", None)
-        return not (cap and inflight is not None and inflight.count(b.name) >= cap * max(1, getattr(b, "replicas", 1) or 1))
-
-    routes = sorted((r for r in usable if gw.backends[r.backend].healthy(now, r.model)),
-                    key=lambda r: (not on_gpu(r), not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
-    if not routes:
-        busy = [(o.until, r) for r in usable if (o := gw.backends[r.backend].skipped(now, r.model)) and o.capacity]
-        routes = [r for _, r in sorted(busy, key=lambda x: x[0])]
+    picked = eligible(gw, team, headers, job, model, fmt)
+    if not isinstance(picked, tuple):
+        return picked
+    routes, _ = picked
+    policy = datapolicy.policy_for(team, headers)
 
     requested = job.requested
     upgraded_from = requested if requested != job.kind and other_version(model, requested) else None
@@ -329,6 +285,9 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
         if backend.record_success(route.model):
             gw.spawn(alerts.recovered(gw.state, backend.name, None))
             gw.spawn(alerts.recovered(gw.state, backend.name, route.model))
+        if done.stream is not None:
+            return streamed(gw, principal, done, answer, row, tags, backend, route,
+                            {**out_headers, **done.headers, "x-meritorder-backend": backend.name})
         cost = done.cost
         r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, units=float(done.units),
                 tags={**tags, **done.tags}, input_tokens=done.input_tokens, output_tokens=done.output_tokens, actual_cost=cost, served_api_cost=cost,
@@ -345,6 +304,102 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
     if last is None:
         return gw.reject(fmt, 503, f"no healthy backend serves '{model.name}'", "overloaded_error")
     return error_response(fmt, last.status, last.message, kind_for_status(last.status))
+
+
+def streamed(gw, principal, done: Outcome, answer, row, tags: dict, backend, route, headers: dict) -> Response:
+    """A streamed media reply: the events as they come, and its ledger row once it has ended, however it ends (the
+    client gone: 499, with what the provider will bill all the same)."""
+    import asyncio
+
+    from fastapi.responses import StreamingResponse
+
+    async def body():
+        status, error = 200, None
+        try:
+            async for chunk in done.stream:
+                yield chunk
+        except asyncio.CancelledError:
+            status, error = 499, "client disconnected"
+            raise
+        except Exception as e:  # noqa: BLE001 (the provider's stream broke: the client has what came)
+            status, error = 502, f"{backend.name}: the stream broke ({type(e).__name__})"
+        finally:
+            fin = done.finish() if done.finish is not None else {}
+            cost = float(fin.get("cost") or 0.0)
+            r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, units=float(fin.get("units") or 0),
+                    tags={**tags, **(fin.get("tags") or {})}, input_tokens=int(fin.get("input_tokens") or 0),
+                    output_tokens=int(fin.get("output_tokens") or 0), actual_cost=cost, served_api_cost=cost, baseline_cost=cost,
+                    list_cost=cost, stream=True, status=status, error=error)
+            gw.observe(r, spend_keys=gw.spend_keys(principal))
+            gw.spawn(gw.ledger_queue.write(r))
+            await answer.aclose()
+
+    return StreamingResponse(body(), media_type="text/event-stream", headers={**headers, "cache-control": "no-cache"})
+
+
+def eligible(gw, team, headers: dict, job: Job, model, fmt: str = "openai", cost_limit: bool = True):
+    """The routes a request may go to, best first, and the most it can cost on each: ``(routes, worst)`` keyed by
+    ``id(route)``, or the refusal (a Response) when none may. The team's backends, the job's options (capabilities, its
+    ``route_ok``), the team's and the caller's data policy (a HIPAA team's reach only ``hipaa: true`` backends), prices, and the per-request cost limit (unless ``cost_limit`` is False: a live
+    session, which holds it as it goes, realtime.py), then health. Media requests (``run``) and live transcription
+    sessions (realtime.py) both choose here, so a rule added to one applies to both."""
+    from . import capabilities
+    from .config import needs_price, unpriced_message
+
+    now = time.time()
+    usable = [r for r in model.routes if r.backend in gw.backends and job.serves(gw.backends[r.backend])
+              and gw.backends[r.backend].available and gw.backends[r.backend].healthy(now) and team.allows_backend(r.backend)]
+    route_ok = job.route_ok or (lambda m, b, r: capabilities.why_not(job.kind, m, b, r, job.asks)) if (job.route_ok or job.asks) else None
+    if route_ok is not None:
+        why_not = {r.backend: no for r in usable if (no := route_ok(model, gw.backends[r.backend], r))}
+        usable = [r for r in usable if r.backend not in why_not]
+        if why_not and not usable:
+            # Each route with its reason: the option by the name the request uses, and whose API it is that lacks it.
+            reasons = "; ".join(f"on backend '{b}', {no}" for b, no in why_not.items())
+            hint = ""
+            if job.asks:
+                others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name]
+                hint = f". Models that can: {', '.join(others)}" if others else ". No other model configured here can"
+            return gw.reject(fmt, 400, f"'{model.name}' can't take this request as asked: {reasons}{hint}", "invalid_request_error")
+    if (policy := datapolicy.policy_for(team, headers)) is not None:  # the team's and the caller's data policy (decision 72)
+        why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
+        usable = [r for r in usable if r.backend not in why]
+        if why and not usable:
+            return gw.reject(fmt, 403, datapolicy.refusal(policy, why), "permission_error")
+    unpriced = [r for r in usable if needs_price(r, gw.backends[r.backend].kind)]
+    usable = [r for r in usable if r not in unpriced]
+    if unpriced and not usable:
+        return gw.reject(fmt, 503, unpriced_message(model.name, unpriced), "overloaded_error")
+    worst = {id(r): job.worst(r) for r in usable}
+    if cost_limit and (max_usd := gw.cfg.safeguards.max_request_usd) is not None and usable:
+        within = [r for r in usable if (w := worst[id(r)]) is not None and w <= max_usd]
+        if not within:
+            known = [w for r in usable if (w := worst[id(r)]) is not None]
+            if not known:
+                return gw.reject(fmt, 400, f"this request's cost can't be bounded before it's sent ({job.why_worst_unknown}), and "
+                                                f"there's a ${max_usd:,.2f} per-request limit", "invalid_request_error")
+            hint = f"; {job.why_worst_unknown}" if job.why_worst_unknown else ""
+            return gw.reject(fmt, 400, f"this request could cost ${min(known):,.4f}, above the ${max_usd:,.2f} per-request limit{hint}",
+                             "invalid_request_error")
+        usable = within
+    # A model in its own cool-down on a backend (rate limited there, a Retry-After) is skipped like the backend's own; when
+    # every route is over capacity, the one that frees up first is tried rather than refuse (the embeddings rule).
+    def on_gpu(r) -> bool:
+        """A self-hosted replica that's up (a backend is available only while its deployment is warm) and not full: the
+        GPU is already paid for, so it goes first, and the APIs take the overflow (docs/05-gpu-autoscaling.md#overflow).
+        Full: max_concurrency requests in flight per replica, counted by this gateway."""
+        b = gw.backends[r.backend]
+        if b.kind != "self_hosted":
+            return False
+        cap, inflight = b.cfg.max_concurrency, getattr(gw, "inflight", None)
+        return not (cap and inflight is not None and inflight.count(b.name) >= cap * max(1, getattr(b, "replicas", 1) or 1))
+
+    routes = sorted((r for r in usable if gw.backends[r.backend].healthy(now, r.model)),
+                    key=lambda r: (not on_gpu(r), not r.priced, worst[id(r)] if worst[id(r)] is not None else float("inf")))
+    if not routes:
+        busy = [(o.until, r) for r in usable if (o := gw.backends[r.backend].skipped(now, r.model)) and o.capacity]
+        routes = [r for _, r in sorted(busy, key=lambda x: x[0])]
+    return routes, worst
 
 
 def json_reply(data: Any) -> Response:

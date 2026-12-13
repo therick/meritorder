@@ -410,6 +410,13 @@ Built, and tested against mocks (decision 59, [03](03-routing.md#your-own-traffi
 - **SDKs and apps.** OpenAI Chat Completions, OpenAI Responses (HTTP and WebSocket), Anthropic Messages (and
   `count_tokens`), embeddings, OpenAI's Batch API and Anthropic's Message Batches. Any OpenAI-compatible client needs
   only the base URL and a key.
+- **Live speech to text.** A visit, a call or a meeting streamed over one WebSocket (`/v1/realtime`, OpenAI's Realtime
+  API in transcription mode), the text back turn by turn as it's spoken; a file's transcript streamed too
+  (`stream=true`). Served by OpenAI or Azure OpenAI, your own GPUs (vLLM's realtime API: Voxtral Realtime), Amazon
+  Transcribe Medical or Deepgram, your GPUs first while they have room. When a backend drops (a spot GPU taken back),
+  the socket stays open, the untranscribed turns go to the next backend, and the client is told of any audio that may
+  be missing; each backend is billed for the seconds it heard, and no text is kept. Tested against fake providers on
+  localhost, not yet against the live services.
 - **Media, provider-neutral.** Speech to text and text to speech (OpenAI's API), images and image edits (OpenAI's API,
   and in a chat in the client's own format), rerank (Cohere's API) and OCR (Mistral's API, on Mistral, Azure Document
   Intelligence or any vision model, with the same boxes and coordinates from each). Each endpoint has one standard
