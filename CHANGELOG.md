@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-13)
+
+Features are frozen from here until the live checks in [ROADMAP.md](ROADMAP.md) pass (0.2.0). Still pre-production:
+most of it is tested only against mocks of each provider's API. Upgrading from 0.0.1 runs
+migrations 21 to 31 (`meritorder migrate`); read the upgrade notes below first, migration 31's in particular.
 
 - Medical and dental visit transcription: HIPAA-only routing, live speech to text, and GPUs for speech on a schedule
   (#79–#81):

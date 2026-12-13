@@ -7,7 +7,7 @@ prompts for you, keeps sessions where their cache is, sends work that can wait t
 GPUs, starts and stops those GPUs at break-even, and records every request with what it cost, what it would have cost
 without Merit Order, and why. It is open source under the AGPL-3.0.
 
-> **Pre-production: version 0.0.1.** Everything below is built and tested in CI, but most of it only against
+> **Pre-production: version 0.1.0.** Everything below is built and tested in CI, but most of it only against
 > mocks of each provider's API. What has been checked live is in [Honest limits](#honest-limits). Don't send it
 > real traffic without an organization budget set.
 
@@ -553,7 +553,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
 - **A hosted service.** OpenRouter and Cloudflare run at very large scale, with nothing to deploy. Merit Order is
   something you operate: Postgres, Redis, a worker, and optionally a GPU controller.
 - **Maturity and production use.** LiteLLM, Kong, Portkey and OpenRouter are used in production by many organizations.
-  Merit Order is 0.0.1, and most of it has been tested only against mocks.
+  Merit Order is 0.1.0, and most of it has been tested only against mocks.
 - **Provider breadth.** LiteLLM covers over 100 providers and OpenRouter hundreds of models. Merit Order has 14
   provider APIs plus any OpenAI-compatible server.
 - **Enterprise features.** Kong and Portkey (now part of Palo Alto Networks) have broader guardrail catalogs and API
@@ -562,7 +562,7 @@ Cost per success as a routing objective appears only in Merit Order; Cloudflare 
 
 ## Honest limits
 
-Merit Order is 0.0.1. About 3,900 tests run in CI (95% line coverage floor), each gateway, storage and state test
+Merit Order is 0.1.0. About 3,900 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
 from the providers' docs.
 
@@ -591,5 +591,5 @@ ClickHouse reports at 20 million rows.
 Token counts are estimates corrected per model by its replies. Sessions that switched backends and the rebuild cost
 they paid aren't reported yet, and neither is what lower reasoning effort saved.
 
-The full list is in [what's verified](README.md#whats-verified-and-what-still-needs-live-accounts). What 0.1.0 waits
+The full list is in [what's verified](README.md#whats-verified-and-what-still-needs-live-accounts). What 0.2.0 waits
 for is in [ROADMAP.md](../ROADMAP.md).

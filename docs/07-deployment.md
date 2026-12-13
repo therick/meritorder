@@ -45,10 +45,10 @@ repo (`meritorder:dev`, `meritorder:gpu` and `meritorder:compressor`; `MERITORDE
 
 **No images are published yet.** The release workflow (`.github/workflows/release.yml`) runs only when a `v*` tag is
 pushed, and no tag exists yet. Until the first tag, build the images yourself (Compose does it for you; for
-Kubernetes, build and push them to your own registry). From then on, tag `v0.0.1` publishes
-`ghcr.io/therick/meritorder:0.0.1`, `:0.0.1-gpu` and `:0.0.1-compressor`, and moves `:latest`, `:latest-gpu` and
+Kubernetes, build and push them to your own registry). From then on, tag `v0.1.0` publishes
+`ghcr.io/therick/meritorder:0.1.0`, `:0.1.0-gpu` and `:0.1.0-compressor`, and moves `:latest`, `:latest-gpu` and
 `:latest-compressor` to them ([Supply-chain security](#supply-chain-security)). The chart's default image tag is its
-`appVersion`, `0.0.1`, so a default Helm install pulls what that tag publishes.
+`appVersion`, `0.1.0`, so a default Helm install pulls what that tag publishes.
 
 | Service | Image and command | Required? |
 |---|---|---|
@@ -896,7 +896,7 @@ Compose reads it into every Merit Order container (not Postgres, Redis, ClickHou
 
 | Value | Default | Notes |
 |---|---|---|
-| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`; `""` (the chart's `appVersion`) | The default tag, `0.0.1`, is what release tag `v0.0.1` publishes; a chart from a later release defaults to that release's images. Until the tag is pushed, build and push the images yourself and point these at them |
+| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`; `""` (the chart's `appVersion`) | The default tag, `0.0.1`, is what release tag `v0.1.0` publishes; a chart from a later release defaults to that release's images. Until the tag is pushed, build and push the images yourself and point these at them |
 | `env` | `{}` | Non-secret environment for every component. `MERITORDER_GATEWAY_URL` (how the worker reaches the gateway to run evals started on the console) defaults to the chart's gateway Service; set it here to override |
 | `externalSecret` | off | Sync the env Secret from a cloud secret store via External Secrets Operator ([Secrets](#secrets)) |
 | `existingSecret` | `""` | A Secret you manage with provider keys, `MERITORDER_DATABASE_URL`, `MERITORDER_REDIS_URL` |
@@ -1035,7 +1035,7 @@ On GitHub Pages as a project page (`<owner>.github.io/meritorder/`), build it wi
   and fonts (`/ui/third-party-notices.txt`, written by the build; the fonts are under the SIL Open Font License 1.1).
 - The `-compressor` image includes NVIDIA's CUDA libraries, which PyTorch's Linux wheels bring as Python packages
   (`nvidia-*`). They're under NVIDIA's own license, not the AGPL ([NOTICE](../NOTICE)). The other images don't have them.
-- Version 0.0.1 is pre-production. Most of it is tested only against mocks; docs/README.md's "What's verified" table
+- Version 0.1.0 is pre-production. Most of it is tested only against mocks; docs/README.md's "What's verified" table
   lists what has run against live accounts and what hasn't.
 - Multi-arch images (amd64 and arm64) on GHCR, from the release workflow. None are published until the first `v*` tag
   ([Containers](#containers)).
@@ -1068,7 +1068,7 @@ Before you run an image, check that this repository's release workflow built and
 what's inside it. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2 and Docker Buildx:
 
 ```bash
-IMAGE=ghcr.io/therick/meritorder:0.0.1      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
+IMAGE=ghcr.io/therick/meritorder:0.1.0      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
 cosign verify "$IMAGE" \
   --certificate-identity-regexp '^https://github.com/therick/meritorder/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
