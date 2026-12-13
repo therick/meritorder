@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import spend
-from .alerts import notify
+from .alerts import notify, person_name
 from .auth import AuthError, Principal
 from .gpu import active_control
 from .store import month_start
@@ -162,16 +162,17 @@ def build_router(gateway) -> APIRouter:
             raise HTTPException(422, "say how many replicas to keep running")
         controls = dict(await gateway.store.get_setting("gpu_controls") or {})
         deps = dict(controls.get("deployments") or {})
+        who = await person_name(gateway.store, p.user_id)
         if body.mode == "auto":
             deps.pop(backend, None)
-            msg = f"GPU {backend} back to automatic: {p.user_id}" + (f" ({body.reason})" if body.reason else "")
+            msg = f"GPU {backend} back to automatic: by {who}" + (f" ({body.reason})" if body.reason else "")
         else:
             deps[backend] = {"mode": body.mode, "replicas": body.replicas if body.mode == "on" else None, "drain": body.drain,
                              "until": time.time() + body.hours * 3600 if body.hours else None, "reason": body.reason,
-                             "by": p.user_id, "at": time.time()}
+                             "by": p.user_id, "by_name": who, "at": time.time()}
             what = (f"pinned to {body.replicas} replica(s)" if body.mode == "on"
                     else "stopping after warm sessions finish" if body.drain else "stopped now")
-            msg = f"GPU {backend} {what}: by {p.user_id}" + (f" for {body.hours:g}h" if body.hours else "") + (f" ({body.reason})" if body.reason else "")
+            msg = f"GPU {backend} {what}: by {who}" + (f" for {body.hours:g}h" if body.hours else "") + (f" ({body.reason})" if body.reason else "")
         controls["deployments"] = deps
         return await save(controls, p, "control", backend, body.model_dump(), msg)
 
@@ -179,17 +180,19 @@ def build_router(gateway) -> APIRouter:
     async def stop_all(body: StopAll, request: Request):
         p = await admin(request)
         controls = dict(await gateway.store.get_setting("gpu_controls") or {})
-        controls.update(paused=True, paused_by=p.user_id, paused_at=time.time(), reason=body.reason, drain=body.drain)
+        who = await person_name(gateway.store, p.user_id)
+        controls.update(paused=True, paused_by=p.user_id, paused_by_name=who, paused_at=time.time(), reason=body.reason, drain=body.drain)
         return await save(controls, p, "stop_all", None, body.model_dump(),
-                          f"All GPUs stopped: by {p.user_id}" + (f" ({body.reason})" if body.reason else "") + ". No GPUs will start until resumed.")
+                          f"All GPUs stopped: by {who}" + (f" ({body.reason})" if body.reason else "") + ". No GPUs will start until resumed.")
 
     @router.post("/gpu/resume")
     async def resume(request: Request):
         p = await admin(request)
         controls = dict(await gateway.store.get_setting("gpu_controls") or {})
-        for k in ("paused", "paused_by", "paused_at", "reason", "drain"):
+        for k in ("paused", "paused_by", "paused_by_name", "paused_at", "reason", "drain"):
             controls.pop(k, None)
-        return await save(controls, p, "resume", None, {}, f"GPU fleet resumed: by {p.user_id}. Deployments follow demand again.")
+        who = await person_name(gateway.store, p.user_id)
+        return await save(controls, p, "resume", None, {}, f"GPU fleet resumed: by {who}. Deployments follow demand again.")
 
     @router.get("/gpu/events")
     async def events(request: Request, limit: int = Query(100, ge=1, le=1000), backend: str | None = None):
@@ -197,7 +200,14 @@ def build_router(gateway) -> APIRouter:
         if not p.at_least("team_lead"):
             raise HTTPException(403, "team leads, finance, and admins only")
         rows = await gateway.store.gpu_events(limit, backend)
-        return {"events": [{**r, "ts": r["ts"].isoformat() if isinstance(r["ts"], datetime) else r["ts"]} for r in rows]}
+        # The log keeps who acted by id (names change); it's shown by name. "controller" and the like aren't people.
+        names: dict[str, str | None] = {}
+        for r in rows:
+            a = r.get("actor")
+            if a and a not in names:
+                names[a] = a if a in ("controller", "worker") else await person_name(gateway.store, a)
+        return {"events": [{**r, "ts": r["ts"].isoformat() if isinstance(r["ts"], datetime) else r["ts"],
+                            "actor_name": names.get(r.get("actor") or "")} for r in rows]}
 
     return router
 
@@ -205,6 +215,6 @@ def build_router(gateway) -> APIRouter:
 def describe_control(controls: dict, backend: str, now: float | None = None) -> dict | None:
     """The control in force for a deployment, for display (the fleet-wide stop wins)."""
     if controls.get("paused"):
-        return {"mode": "off", "fleet": True, "by": controls.get("paused_by"), "at": controls.get("paused_at"),
+        return {"mode": "off", "fleet": True, "by": controls.get("paused_by"), "by_name": controls.get("paused_by_name"), "at": controls.get("paused_at"),
                 "reason": controls.get("reason"), "drain": controls.get("drain", False)}
     return active_control(controls, backend, now or time.time())

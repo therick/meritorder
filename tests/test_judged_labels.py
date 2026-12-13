@@ -433,7 +433,7 @@ async def test_the_replay_and_the_judge_keep_the_requests_data_policy(tmp_path, 
         assert (await chat(client, CODING, {"x-session-id": "p1", **policy})).status_code == 200
         assert (await feature_rows(gw))[0]["judged"]["outcome"] == "judged"
         assert [kind for kind, _ in seen] == ["replay", "judge"]
-        assert all(h["x-meritorder-allowed-providers"] == policy["x-meritorder-allowed-providers"] and
+        assert all(h["x-meritorder-allowed-providers"] == "anthropic, openai, other" and  # as the gateway writes it: sorted
                    h["x-meritorder-zero-retention"] == "required" for _, h in seen)
         # The judge's only provider isn't allowed: skipped before the replay is paid for.
         seen.clear()

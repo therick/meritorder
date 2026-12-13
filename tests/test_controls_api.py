@@ -69,7 +69,7 @@ async def test_drain_pin_and_back_to_auto(client, gpus):
 
     r = await post(client, "/v1/admin/gpu/gpu-b/control", {"mode": "auto", "reason": "done"})
     assert "gpu-b" not in r.json()["controls"]["deployments"]
-    assert (await gpus.state.recent_alerts(1))[0]["text"] == "GPU gpu-b back to automatic: root (done)"
+    assert (await gpus.state.recent_alerts(1))[0]["text"] == "GPU gpu-b back to automatic: by root (done)"
     assert (await post(client, "/v1/admin/gpu/nope/control", {"mode": "off"})).status_code == 404
     assert (await post(client, "/v1/admin/gpu/gpu-b/control", {"mode": "sideways"})).status_code == 422
     kinds = [e["kind"] for e in (await client.get("/v1/admin/gpu/events?limit=10", headers=auth(ADMIN_KEY))).json()["events"]]
@@ -91,6 +91,48 @@ async def test_stop_all_then_resume_keeps_per_deployment_controls(client, gpus):
     c = r.json()["controls"]
     assert not any(k in c for k in ("paused", "paused_by", "reason", "drain"))
     assert c["deployments"]["gpu-a"]["mode"] == "on"
+
+
+async def test_alerts_and_the_activity_log_name_people_not_ids(client, gpus):
+    """An identity provider's user id is a GUID: alerts, routing's reason and the log say who by name or email."""
+    await gpus.store.upsert_user("root", "ops", "admin", email="root@example.test", display_name="Root Admin")
+    r = await post(client, "/v1/admin/gpu/stop-all", {"reason": "incident"})
+    c = r.json()["controls"]
+    assert c["paused_by"] == "root" and c["paused_by_name"] == "Root Admin"  # the id is kept; the name is for display
+    assert describe_control(c, "gpu-a")["by_name"] == "Root Admin"
+    alert = (await gpus.state.recent_alerts(1))[0]
+    assert alert["text"] == "All GPUs stopped: by Root Admin (incident). No GPUs will start until resumed."
+    items = (await client.get("/v1/console/attention", headers=auth(ADMIN_KEY))).json()["items"]
+    assert any(i["title"] == "All GPUs are stopped" and i["detail"].startswith("By Root Admin: incident") for i in items)
+    await gpus.state.set_json("deploy:gpu-a", {"state": "warm", "endpoint": "http://gpu-a.test/v1", "replicas": 1})
+    await gpus.refresh_deployments()
+    assert "stopped by Root Admin" in gpus.backends["gpu-a"].unavailable_reason
+    await post(client, "/v1/admin/gpu/resume")
+    assert "paused_by_name" not in (await gpus.store.get_setting("gpu_controls"))
+    assert (await gpus.state.recent_alerts(1))[0]["text"].startswith("GPU fleet resumed: by Root Admin.")
+
+    r = await post(client, "/v1/admin/gpu/gpu-b/control", {"mode": "on", "replicas": 1})
+    assert r.json()["controls"]["deployments"]["gpu-b"]["by"] == "root"
+    await gpus.store.gpu_event("control", "gpu-b", "deleted-person-id", {"mode": "off"})  # someone no longer on record
+    await gpus.store.gpu_event("scale", "gpu-b", "controller", {"replicas": 1})
+    ev = (await client.get("/v1/admin/gpu/events?limit=10", headers=auth(LEAD_KEY))).json()["events"]
+    assert [(e["actor"], e["actor_name"]) for e in ev][:2] == [("controller", "controller"), ("deleted-person-id", "deleted-person-id")]
+    assert {e["actor_name"] for e in ev if e["actor"] == "root"} == {"Root Admin"}
+
+
+async def test_person_name_falls_back_to_the_id(gateway):
+    from meritorder.alerts import person_name
+
+    await gateway.store.upsert_user("u-1", "default", "user", email="ana@example.test")
+    assert await person_name(gateway.store, "u-1") == "ana@example.test"
+    assert await person_name(gateway.store, "nobody") == "nobody"
+    assert await person_name(gateway.store, None) is None
+
+    class Broken:
+        async def get_user(self, _):
+            raise RuntimeError("down")
+
+    assert await person_name(Broken(), "u-2") == "u-2"
 
 
 async def test_fleet_summary(gpus):

@@ -30,12 +30,12 @@ export function Security({ api, range }: { api: Api; range: Range }) {
           </SimpleGrid>
           <Grid gap="md">
             <Grid.Col span={{ base: 12, md: 6 }}>
-              <Panel title="What screening found" right={<Text size="xs" c="dimmed">requests</Text>}>
+              <Panel h="100%" title="What screening found" right={<Text size="xs" c="dimmed">requests</Text>}>
                 <Kinds items={r.findings} empty="Nothing, or no team screens (Config → Teams → Request screening)." />
               </Panel>
             </Grid.Col>
             <Grid.Col span={{ base: 12, md: 6 }}>
-              <Panel title="Secrets redacted, calls held back, moderation, routing">
+              <Panel h="100%" title="Secrets redacted, calls held back, moderation, routing">
                 <Stack gap="sm">
                   <Kinds items={r.redacted} empty="No secrets redacted." />
                   <Kinds items={Object.fromEntries(Object.entries(r.blocked).map(([k, v]) => [`held: ${k}`, v]))} empty="No tool calls held back." />

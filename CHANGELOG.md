@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Console: Dispatch's main column (merit order, live dispatch) and its sidebar (needs attention, GPU fleet, backends)
+  stack on their own, so a long alert list no longer leaves a gap above "Live dispatch". Repeated alerts of one kind
+  show as one line with a count ("Prices changed (9)"), five at a time with "Show all"; switched-off backends are one
+  line. Side-by-side panels on Reports, Security and Work match heights.
+- Alerts and the GPU activity log name people by display name or email, not their user id: GPU stop, pin, resume and
+  back-to-automatic alerts, personal budget and spend-spike alerts, the "All GPUs are stopped" notice, and the reason a
+  stopped GPU backend gives. GPU controls keep the id (`paused_by`, `by`) and add the name (`paused_by_name`,
+  `by_name`); `GET /v1/admin/gpu/events` adds `actor_name`.
+
 - A review of #66–#71, with each finding proved by a failing test (#73–#75):
   - **Upgrade notes.**
     - Migration 31 adds a unique index on a batch job's provider id. It stops if two jobs already follow one provider

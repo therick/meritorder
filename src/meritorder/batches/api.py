@@ -114,7 +114,8 @@ def build_router(gw) -> APIRouter:
             raise BatchError(400, "the upload needs a file field")
         filename, data = parts["file"]
         purpose = parts.get("purpose", (None, b""))[1].decode(errors="replace").strip()
-        return file_object(await gw.batches.upload(p, filename or "batch.jsonl", purpose, data))
+        headers = {k.lower(): v for k, v in request.headers.items()}
+        return file_object(await gw.batches.upload(p, filename or "batch.jsonl", purpose, data, headers))
 
     @router.get("/v1/files")
     @guarded(OPENAI)

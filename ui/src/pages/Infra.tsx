@@ -109,7 +109,10 @@ export function Backends({ api }: { api: Api }) {
                     ))}</Table.Td>
                   <Table.Td>{b.kind === "api" ? `${b.api === "gemini" ? "gemini" : b.format} API` : b.kind.replace("_", "-")}
                     {b.batch && <Text size="xs" c="dimmed" title={b.batch.api === "gpu" ? "Batch work runs in this deployment's headroom while it's running, at low priority" : b.batch.why}>
-                      {b.batch.api === "gpu" ? "batches: in its headroom" : b.batch.api ? `batches: ${b.batch.api}` : "no batches"}</Text>}</Table.Td>
+                      {b.batch.api === "gpu" ? "batches: in its headroom" : b.batch.api ? `batches: ${b.batch.api}` : "no batches"}</Text>}
+                    {b.data && <Text size="xs" c="dimmed" title="What the operator states of this backend (data policy): requests that require HIPAA or zero retention go only where it's stated">
+                      {b.data.provider}{b.data.hipaa === true ? " · HIPAA" : b.data.hipaa === false ? " · not HIPAA" : ""}
+                      {b.data.zero_retention === true ? " · zero retention" : ""}</Text>}</Table.Td>
                   <Table.Td className="num">{num(b.requests)}</Table.Td>
                   <Table.Td className="num" c={b.error_rate > 0.02 ? "var(--mo-bad)" : undefined}>{b.requests ? `${b.errors} (${pct(b.error_rate)})` : "–"}</Table.Td>
                   <Table.Td className="num">{ms(b.avg_latency_ms)}</Table.Td>
@@ -610,6 +613,7 @@ export function Models({ api, me }: { api: Api; me: Me }) {
                   <Table.Td className="num">{i === 0 && <>{m.context_window ? `${Math.round(m.context_window / 1000)}k` : ""}
                     {(m.kind ?? "chat") === "chat" && <TokenRatio t={m.tokens} />}</>}</Table.Td>
                   <Table.Td>{r.backend} <Text span size="xs" c="dimmed">{r.model}</Text>
+                    {r.hipaa === true && <Badge ml={6} size="xs" variant="default" title="HIPAA-eligible: the operator states a BAA covers this backend. Requests that require HIPAA go only to routes like this.">HIPAA</Badge>}
                     {r.price && priceExtras(r.price).map(([what, hint]) => <Text key={what} size="xs" c="dimmed" title={hint}>{what}</Text>)}</Table.Td>
                   {r.price && isMedia(m.kind) ? <>
                     <Table.Td className="num" colSpan={3} title={`Dollars per ${MEDIA[m.kind].unit}, and per million tokens where the provider bills tokens`}>

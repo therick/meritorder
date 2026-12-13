@@ -728,3 +728,34 @@ async def test_embeddings_batches_skip_batch_apis_that_take_none(setup):
     up = (await c.post("/v1/files", headers=auth(), files={"file": ("e.jsonl", json.dumps(row).encode())}, data={"purpose": "batch"})).json()
     r = await c.post("/v1/batches", headers=auth(), json={"input_file_id": up["id"], "endpoint": "/v1/embeddings"})
     assert r.status_code == 400 and "Azure" in r.text and "Mistral" in r.text
+
+
+
+async def test_a_hipaa_batch_and_upload_are_kept_only_the_hipaa_retention(setup):
+    """Under HIPAA (docs/06-auth-and-spend.md#hipaa) the batch goes only where its batch API is stated covered, and what it
+    leaves behind is deleted after batches.hipaa_retention_days (1 day), not retention_days (7)."""
+    gw, fake, c = setup()
+    hipaa = {**auth(), "x-meritorder-hipaa": "required"}
+    r = await c.post("/v1/messages/batches", headers=hipaa, json={"requests": lines(("a", "big", "hi"))})
+    assert r.status_code == 403 and "data_policy" in r.text, r.text  # not stated covered at all
+    gw.cfg.backend("anthropic").hipaa = True
+    r = await c.post("/v1/messages/batches", headers=hipaa, json={"requests": lines(("a", "big", "hi"))})
+    assert r.status_code == 403 and "batch.hipaa" in r.text, r.text  # Anthropic's BAA leaves its Batch API out
+    gw.cfg.backend("anthropic").batch.hipaa = True
+    r = await c.post("/v1/messages/batches", headers=hipaa, json={"requests": lines(("a", "big", "hi"))})
+    assert r.status_code == 200, r.text
+    bid = r.json()["id"]
+    assert (await gw.store.get_batch(bid))["tags"]["data_policy"] == "hipaa"
+    fake.succeed_all()
+    await poll(gw)
+    up = (await c.post("/v1/files", headers=hipaa, files={"file": ("x.jsonl", b"{}\n")}, data={"purpose": "batch"})).json()
+    plain = (await c.post("/v1/files", headers=auth(), files={"file": ("y.jsonl", b"{}\n")}, data={"purpose": "batch"})).json()
+    assert up["expires_at"] - up["created_at"] == 86400 and plain["expires_at"] - plain["created_at"] == 7 * 86400
+    gw.store._batches[bid]["ended_at"] -= timedelta(days=2)
+    gw.store._files[up["id"]]["expires_at"] -= timedelta(days=2)
+    gw.store._batches[bid]["tags"] = {}  # without HIPAA, two days is within retention_days
+    assert await BatchPoller(gw).purge() == 0 and not (await gw.store.get_batch(bid))["purged_at"]
+    gw.store._batches[bid]["tags"] = {"data_policy": "hipaa"}
+    assert await BatchPoller(gw).purge() == 1 and (await gw.store.get_batch(bid))["purged_at"]
+    assert (await c.get(f"/v1/files/{up['id']}/content", headers=hipaa)).status_code == 404
+    assert (await c.get(f"/v1/files/{plain['id']}/content", headers=auth())).status_code == 200

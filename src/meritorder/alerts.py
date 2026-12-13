@@ -43,6 +43,19 @@ SPIKE_FACTOR = 5.0
 SPIKE_MIN_USD = 5.0
 
 
+async def person_name(store, user_id: str | None) -> str | None:
+    """What to call a person in an alert or log line: their display name, else their email, else the id itself (a
+    static key's user, a deleted account, or a store that can't be read). Never raises: naming someone is extra."""
+    if not user_id:
+        return user_id
+    try:
+        u = await store.get_user(user_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("couldn't look up %s to name them: %s", user_id, e)
+        return user_id
+    return (u or {}).get("display_name") or (u or {}).get("email") or user_id
+
+
 async def notify(text: str, url: str | None = None, state=None, title: str | None = None, level: str = "warning",
                  page: str | None = None, team: str | None = None, shared: bool = False) -> bool:
     """Log, show in the console's "needs attention" list, and send to the webhook if one is set.
@@ -192,8 +205,9 @@ async def check_budgets(cfg: Config, store, state, now: datetime | None = None) 
     async def person(user: str, team: str, spent: float, limit: float) -> None:
         for t in THRESHOLDS:
             if spent >= limit * t and await _once(state, f"alert:budget:{month}:user:{user}:{t}", 40 * 86400):
-                msg = f"{user} ({team}) has used {spent / limit:.0%} of their {spend.money(limit)} monthly budget."
-                await notify(msg, state=state, title=f"{user} at {t:.0%} of personal budget", page="people", team=team)
+                who = await person_name(store, user)
+                msg = f"{who} ({team}) has used {spent / limit:.0%} of their {spend.money(limit)} monthly budget."
+                await notify(msg, state=state, title=f"{who} at {t:.0%} of personal budget", page="people", team=team)
                 sent.append(msg)
 
     # Team and personal budgets as admission counts them (spend.budget_spend): the ledger and what running batches have
@@ -264,13 +278,14 @@ async def check_spikes(store, state, now: datetime | None = None) -> list[str]:
         usual = week.get(user, 0.0) / (7 * 24)
         if spent >= SPIKE_MIN_USD and spent >= SPIKE_FACTOR * max(usual, SPIKE_MIN_USD / SPIKE_FACTOR):
             if await _once(state, f"alert:spike:{user}:{now:%Y%m%d%H}", 2 * 3600):
-                msg = (f"Spend spike: {user} spent ${spent:,.2f} in the last hour vs a usual ${usual:,.2f}/hour. "
+                who = await person_name(store, user)
+                msg = (f"Spend spike: {who} spent ${spent:,.2f} in the last hour vs a usual ${usual:,.2f}/hour. "
                        f"An agent may be stuck in a loop.")
                 # The alert names a person and their spend: it's for the team that spend is on (most of it, when their keys
                 # are on several), whose lead sees it. With no team to name, it's the organization's: admins and finance.
                 teams = await store.summary(now - timedelta(hours=1), now, "team", user_id=user)
                 team = max(teams, key=lambda r: r["actual_cost"])["key"] if teams else None
-                await notify(msg, state=state, title=f"Spend spike: {user}", level="critical", page="reports", team=team or None)
+                await notify(msg, state=state, title=f"Spend spike: {who}", level="critical", page="reports", team=team or None)
                 sent.append(msg)
     return sent
 

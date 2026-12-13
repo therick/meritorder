@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from . import spend
+from . import datapolicy, spend
 from .auth import AuthError, Principal
 from .backends import describe
 from .config import batch_api, effort_format
@@ -150,6 +150,8 @@ def build_router(gateway) -> APIRouter:
                 "skipped": _outage(down, now) if down else None,
                 "skipped_models": {m: _outage(o, now) for m, o in (live.cooling_models(now).items() if live else [])},
                 "effort_format": effort_format(b),
+                # Who receives what's sent, and what the operator says of it: zero retention, training, HIPAA (BAA).
+                "data": datapolicy.facts(b),
                 # Its batch API (batches/providers.py), or why it has none: batches go only where there's one.
                 "batch": dict(zip(("api", "why"), batch_api(b))),
                 "models": sorted({m.name for m in gateway.cfg.models for r in m.routes if r.backend == b.name}),
@@ -253,7 +255,7 @@ def build_router(gateway) -> APIRouter:
         controls = await gateway.store.get_setting("gpu_controls") or {}
         if controls.get("paused"):
             items.append({"level": "warning", "title": "All GPUs are stopped",
-                          "detail": f"By {controls.get('paused_by') or 'an admin'}" + (f": {controls['reason']}" if controls.get("reason") else "")
+                          "detail": f"By {controls.get('paused_by_name') or controls.get('paused_by') or 'an admin'}" + (f": {controls['reason']}" if controls.get("reason") else "")
                                     + ". Traffic goes to APIs until someone resumes the fleet.", "page": "gpus"})
         running = False
         for b in gateway.cfg.backends:

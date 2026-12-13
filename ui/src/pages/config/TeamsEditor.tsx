@@ -311,6 +311,17 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
         data={["*", ...models]} value={team.allowed_models ?? []} onChange={(v) => set(["allowed_models"], v.length ? v : undefined)} clearable />
       <TagsInput {...lbl("Backends", H.allowed_backends)} description='e.g. "*", "!openrouter-free" to keep this team off free tiers that may log prompts.'
         data={["*", ...backends, ...backends.map((b) => `!${b}`)]} value={team.allowed_backends ?? []} onChange={(v) => set(["allowed_backends"], v.length ? v : undefined)} clearable />
+      <SectionTitle title="Data policy" intro="Applied to every request of this team, whatever its headers say; a request can tighten it, never loosen it." />
+      <TagsInput {...lbl("Allowed providers", H.dp_providers)} placeholder="any provider" value={team.data_policy?.allowed_providers ?? []}
+        onChange={(v) => set(["data_policy", "allowed_providers"], v.length ? v : undefined)} clearable />
+      <SimpleGrid cols={2}>
+        <Select {...lbl("Zero retention", H.dp_zero_retention)} allowDeselect={false} value={team.data_policy?.zero_retention ?? "optional"}
+          onChange={(v) => set(["data_policy", "zero_retention"], v === "optional" ? undefined : v)} data={["optional", "required"]} />
+        <Select {...lbl("HIPAA", H.dp_hipaa)} allowDeselect={false} value={team.data_policy?.hipaa ?? "optional"}
+          onChange={(v) => set(["data_policy", "hipaa"], v === "optional" ? undefined : v)} data={["optional", "required"]} />
+      </SimpleGrid>
+      {team.data_policy?.hipaa === "required" && (team.response_cache?.enabled || team.stored_responses?.enabled || team.judged_labels?.enabled) &&
+        <Alert color="red" icon={<Icon name="bad" size={16} />}>HIPAA keeps no copy of request content: turn off the response cache, stored responses and judged labels for this team, or the configuration won't load.</Alert>}
       {onlyExclusions(team.allowed_models) && <Alert color="red" icon={<Icon name="bad" size={16} />}>Models has only exclusions, so this team can't use any model. Add "*".</Alert>}
       {onlyExclusions(team.allowed_backends) && <Alert color="red" icon={<Icon name="bad" size={16} />}>Backends has only exclusions, so this team's requests can't go anywhere. Add "*".</Alert>}
       <Switch {...lbl("Retry on another model when a model refuses", H.refusal_fallback)} description="Only for auto requests; named models always get their own answer."

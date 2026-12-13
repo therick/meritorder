@@ -129,7 +129,20 @@ code { font-family: var(--mantine-font-family-monospace); font-size: .88em; back
 .att:first-child { padding-top: 0; } .att:last-child { border-bottom: 0; padding-bottom: 0; }
 .att-i { padding-top: 2px; }
 .att-t { font-size: 13px; font-weight: 600; }
-.att-d { font-size: 12.5px; color: var(--mantine-color-dimmed); margin-top: 1px; }
+/* An alert's detail can be a long list (every price that changed): three lines, the rest on hover. */
+.att-d { font-size: 12.5px; color: var(--mantine-color-dimmed); margin-top: 1px; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.att-list.all { max-height: 520px; overflow-y: auto; padding-right: 4px; }
+.att-n { font-weight: 500; color: var(--mantine-color-dimmed); }
+/* A main column and a sidebar that stack independently, so a long sidebar never leaves a hole beside the main column
+   (grid rows would). Narrow: one column, the blocks in the order their `order` style gives them. */
+.cols { display: flex; flex-direction: column; gap: var(--mantine-spacing-md); }
+.cols-main, .cols-side { display: contents; }
+@media (min-width: 75em) {
+  .cols { flex-direction: row; align-items: flex-start; }
+  .cols-main, .cols-side { display: flex; flex-direction: column; gap: var(--mantine-spacing-md); min-width: 0; }
+  .cols-main { flex: 2 1 0; } .cols-side { flex: 1 1 0; }
+}
 .feed-table .mantine-Table-td { white-space: nowrap; font-family: var(--mantine-font-family-monospace); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .feed-table .mantine-Table-td.sans { font-family: var(--mantine-font-family); font-size: 13px; }
 .feed-table .mantine-Table-th, .feed-table .mantine-Table-td { padding-left: 9px; padding-right: 9px; }

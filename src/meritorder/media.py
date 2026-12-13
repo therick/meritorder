@@ -24,6 +24,8 @@ from typing import Any
 
 from fastapi.responses import JSONResponse, Response
 
+from . import datapolicy
+
 # The unit each media kind is counted in, on the ledger (``units``) and in reports.
 UNITS = {"transcription": "second", "speech": "character", "image": "image", "rerank": "document"}
 CACHE_MAX_BYTES = 4 * 1024 * 1024  # a reply bigger than this isn't kept in the response cache
@@ -159,6 +161,7 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
     except AuthError as e:
         return gw.reject("openai", e.status, e.message, "authentication_error")
     team = gw.cfg.team(principal.team)
+    headers = datapolicy.effective_headers(team, headers)  # the team's data policy, and the caller's (decision 72)
     try:
         job = await build(gw, request, headers, team)
     except MediaError as e:
@@ -171,7 +174,7 @@ async def serve(gw, request, build: Callable[..., Awaitable[Job]]) -> Response:
 async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "openai") -> Response:
     """A media Job for a caller already signed in, from its model to the ledger (``serve``, and chat requests that ask
     for an image: chat_images.py). ``fmt``: the client format errors are written in."""
-    from . import alerts, capabilities, datapolicy
+    from . import alerts, capabilities
     from .backends import BackendError
     from .config import needs_price, other_version, unpriced_message
     from .proxy import NEXT_BACKEND_ON, GatewayError, error_response, kind_for_status, request_tags
@@ -179,6 +182,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
     from .store import SAVINGS_FIELDS
 
     team = gw.cfg.team(principal.team)
+    headers = datapolicy.effective_headers(team, headers)
     model = tier_or_model(gw, job.kind, job.requested)
     noun = {"image": "image generation", "ocr": "OCR"}.get(job.kind, job.kind)
     try:
@@ -207,7 +211,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
                 others = [n for n in capabilities.models_that_can(job.kind, gw.cfg, gw.backends, job.asks) if n != model.name]
                 hint = f". Models that can: {', '.join(others)}" if others else ". No other model configured here can"
             return gw.reject(fmt, 400, f"'{model.name}' can't take this request as asked: {reasons}{hint}", "invalid_request_error")
-    if (policy := datapolicy.from_headers(headers)) is not None:  # the caller's data policy (decision 72)
+    if (policy := datapolicy.policy_for(team, headers)) is not None:  # the team's and the caller's data policy (decision 72)
         why = {r.backend: no for r in usable if (no := policy.refuses(gw.backends[r.backend].cfg))}
         usable = [r for r in usable if r.backend not in why]
         if why and not usable:
@@ -302,7 +306,8 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
             if backend.record_success(route.model):
                 gw.spawn(alerts.recovered(gw.state, backend.name, None))
                 gw.spawn(alerts.recovered(gw.state, backend.name, route.model))
-            r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, status=e.status, error=e.message[:500],
+            r = row(upstream_model=route.model, backend=backend.name, backend_kind=backend.kind, status=e.status,
+                    error=(datapolicy.keepable(e.message, datapolicy.no_content_kept(policy), backend.cfg) or "")[:500],
                     input_tokens=e.input_tokens, output_tokens=e.output_tokens, actual_cost=e.cost, served_api_cost=e.cost,
                     baseline_cost=e.cost, list_cost=e.cost, latency_ms=int((time.monotonic() - t0) * 1000))
             gw.observe(r, spend_keys=gw.spend_keys(principal))

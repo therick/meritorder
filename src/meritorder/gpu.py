@@ -332,14 +332,14 @@ def plan_fleet(items: list[dict], controls: dict, guards: Safeguards, gpu_spent_
     for it in items:
         c = active_control(controls, it["name"], now)
         if controls.get("paused"):
-            who = controls.get("paused_by") or "an admin"
+            who = controls.get("paused_by_name") or controls.get("paused_by") or "an admin"
             plans[it["name"]] = Plan(0, "off", bool(controls.get("drain", False)),
                                      f"all GPUs stopped by {who}" + (f": {controls['reason']}" if controls.get("reason") else ""))
         elif c and c["mode"] == "off":
-            plans[it["name"]] = Plan(0, "off", bool(c.get("drain", True)), f"stopped by {c.get('by') or 'an admin'}" + (f": {c['reason']}" if c.get("reason") else ""))
+            plans[it["name"]] = Plan(0, "off", bool(c.get("drain", True)), f"stopped by {c.get('by_name') or c.get('by') or 'an admin'}" + (f": {c['reason']}" if c.get("reason") else ""))
         elif c and c["mode"] == "on":
             n = max(1, min(int(c.get("replicas") or 1), it["max_replicas"]))
-            plans[it["name"]] = Plan(n, "on", note=f"pinned to {n} by {c.get('by') or 'an admin'}" + (f": {c['reason']}" if c.get("reason") else ""))
+            plans[it["name"]] = Plan(n, "on", note=f"pinned to {n} by {c.get('by_name') or c.get('by') or 'an admin'}" + (f": {c['reason']}" if c.get("reason") else ""))
         else:
             plans[it["name"]] = Plan(it["desired"])
         if it.get("billed", True) and not (it["price"] or 0) > 0 and plans[it["name"]].force != "off":
