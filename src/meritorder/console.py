@@ -253,7 +253,7 @@ def build_router(gateway) -> APIRouter:
         controls = await gateway.store.get_setting("gpu_controls") or {}
         if controls.get("paused"):
             items.append({"level": "warning", "title": "All GPUs are stopped",
-                          "detail": f"By {controls.get('paused_by') or 'an admin'}" + (f": {controls['reason']}" if controls.get("reason") else "")
+                          "detail": f"By {controls.get('paused_by_name') or controls.get('paused_by') or 'an admin'}" + (f": {controls['reason']}" if controls.get("reason") else "")
                                     + ". Traffic goes to APIs until someone resumes the fleet.", "page": "gpus"})
         running = False
         for b in gateway.cfg.backends:

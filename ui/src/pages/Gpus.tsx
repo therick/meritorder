@@ -8,7 +8,7 @@ import { Kpi, Loading, PageTitle, Panel, StateBadge, Status, StatusBadge } from 
 import { Icon } from "../components/icons";
 import { useData } from "../hooks";
 import { WhatIfPanel } from "./Infra";
-import { Person } from "../people";
+import { Person, usePersonLabel } from "../people";
 
 const when = (unix: number | null | undefined) => (unix ? new Date(unix * 1000).toLocaleString() : "–");
 const mins = (seconds: number | null | undefined) => (seconds == null ? "–" : seconds < 90 ? `${Math.round(seconds)}s` : `${(seconds / 60).toFixed(1)} min`);
@@ -33,11 +33,12 @@ export function ControllerBadge({ c }: { c: GpuReport["controller"] | undefined 
 }
 
 export function ControlBadge({ c }: { c: GpuControlState | null | undefined }) {
+  const who = usePersonLabel();
   if (!c) return <Badge variant="default" leftSection={<Icon name="auto" size={12} />}>Automatic</Badge>;
   const until = c.until ? ` until ${new Date(c.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
   const label = c.mode === "on" ? `Pinned: ${c.replicas}${until}` : c.fleet ? "Fleet stopped" : `Stopped${until}`;
   return (
-    <Tooltip label={`${c.by ?? "an admin"}${c.at ? `, ${when(c.at)}` : ""}${c.reason ? `: ${c.reason}` : ""}`}>
+    <Tooltip label={`${c.by_name ?? (c.by ? who(c.by) : "an admin")}${c.at ? `, ${when(c.at)}` : ""}${c.reason ? `: ${c.reason}` : ""}`}>
       {c.mode === "on" ? <Badge color="mo" leftSection={<Icon name="pin" size={12} />}>{label}</Badge>
         : c.fleet ? <StatusBadge kind="bad">{label}</StatusBadge> : <Badge variant="default" leftSection={<Icon name="stop" size={12} />}>{label}</Badge>}
     </Tooltip>
@@ -364,7 +365,7 @@ export function Gpus({ api, me }: { api: Api; me: Me }) {
         {r?.paused && (
           <Alert color="red" icon={<Icon name="stop" size={16} />} title="All GPUs are stopped">
             <Group justify="space-between" wrap="nowrap">
-              <Text size="sm">By {r.paused.by ?? "an admin"} at {when(r.paused.at)}{r.paused.reason ? `: ${r.paused.reason}` : ""}. No GPU starts until the fleet is resumed; traffic goes to APIs.</Text>
+              <Text size="sm">By {r.paused.by_name ?? (r.paused.by ? <Person id={r.paused.by} /> : "an admin")} at {when(r.paused.at)}{r.paused.reason ? `: ${r.paused.reason}` : ""}. No GPU starts until the fleet is resumed; traffic goes to APIs.</Text>
               {admin && <Button size="xs" variant="white" color="red" onClick={resume}>Resume</Button>}
             </Group>
           </Alert>
@@ -413,7 +414,7 @@ export function Gpus({ api, me }: { api: Api; me: Me }) {
                     : <Text span c="dimmed" style={{ flexShrink: 0, width: 12, textAlign: "center" }} aria-hidden="true">·</Text>}
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <Text size="sm" c={e.kind === "error" || e.kind === "replica_failed" ? "var(--mo-bad)" : "var(--mo-fg-2)"}>
-                      <Text span className="mono" fw={600} c="var(--mantine-color-text)" inherit>{e.backend ?? "fleet"}</Text> {describe(e)} <Text span c="dimmed" inherit>· {e.actor === "controller" ? "controller" : e.actor}</Text>
+                      <Text span className="mono" fw={600} c="var(--mantine-color-text)" inherit>{e.backend ?? "fleet"}</Text> {describe(e)} <Text span c="dimmed" inherit>· {e.actor_name ?? (e.actor === "controller" ? "controller" : <Person id={e.actor} />)}</Text>
                     </Text>
                     {Array.isArray(e.detail.tail) && e.detail.tail.length > 0 && (
                       <details style={{ fontSize: "var(--mantine-font-size-xs)" }}>
