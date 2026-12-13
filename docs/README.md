@@ -106,7 +106,7 @@ pages from these files. It needs the `markdown` package:
 ### What's verified, and what still needs live accounts
 
 The left column is checked in CI on every change, or by hand where noted. The right column is what 0.2.0
-waits for ([ROADMAP.md](../ROADMAP.md#010-the-live-checks)).
+waits for ([ROADMAP.md](../ROADMAP.md#020-the-live-checks)).
 
 | Verified (CI on every change, or by hand where noted) | Still needs a live account or cluster |
 |---|---|
