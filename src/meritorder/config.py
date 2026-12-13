@@ -822,7 +822,7 @@ class ModelConfig(BaseModel):
     # speech API needs one; OpenAI's voice names count as left out where the provider doesn't have them).
     defaults: dict[str, Any] = {}
     # A transcription model: the languages it hears (BCP-47 or ISO-639-1, e.g. en-US or en). Empty: not stated, and no
-    # request is refused for its language. A request naming another language skips the model (decision 9x).
+    # request is refused for its language. A request naming another language skips the model (decision 113).
     languages: list[str] = []
     # Set when loaded: per task type, the chance of solving work at each level (1-5), from the score in use and what the
     # quality source says a 5 solves (``apply_chances``). A task type missing here has no estimate, and routing by cost
@@ -1846,7 +1846,7 @@ class RoutingConfig(BaseModel):
 
 
 class RealtimeConfig(BaseModel):
-    """Live speech to text sessions (/v1/realtime?intent=transcription, realtime.py, decision 9x)."""
+    """Live speech to text sessions (/v1/realtime?intent=transcription, realtime.py, decision 113)."""
 
     # The longest a session may last, in seconds of the clock; None: as long as the client keeps it open. The per-request
     # cost limit (safeguards.max_request_usd) applies to a session's whole cost as well, and the client is told both.

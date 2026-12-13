@@ -1,4 +1,4 @@
-"""Live speech to text: ``wss://<gateway>/v1/realtime?intent=transcription`` (decision 9x, docs/03-routing.md#live-sessions).
+"""Live speech to text: ``wss://<gateway>/v1/realtime?intent=transcription`` (decision 113, docs/03-routing.md#live-sessions).
 
 The contract is OpenAI's Realtime API in transcription mode, as its realtime transcription guide and event reference
 have it (read 12 December 2026): the client streams ``input_audio_buffer.append`` events (base64 PCM16, mono, 24 kHz)

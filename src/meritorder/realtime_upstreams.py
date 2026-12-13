@@ -1,4 +1,4 @@
-"""The backends of live transcription sessions (realtime.py, decision 9x): one adapter per streaming protocol.
+"""The backends of live transcription sessions (realtime.py, decision 113): one adapter per streaming protocol.
 
 A session speaks one contract to its client (OpenAI's Realtime API in transcription mode) whatever serves it. Behind it,
 each adapter turns the session's three calls into its provider's protocol and the provider's replies into four events:
