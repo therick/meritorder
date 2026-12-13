@@ -207,6 +207,49 @@ A `previous_response_id` that isn't this stream's latest gets `previous_response
 everything. In stored mode a stored response chains as in the section above, from any connection. Closing the
 connection drops what it held and stops a running turn (ledger status 499).
 
+## A live transcription session
+
+An app streams a visit's audio to `/v1/realtime?intent=transcription` ([03](03-routing.md#live-sessions), decision
+9x) and gets each turn's text back while the visit goes on. The client speaks OpenAI's Realtime API in transcription
+mode; the gateway finds the turns, picks a backend like any media request, and keeps the client's socket when the
+backend changes.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client (the app)
+    participant G as Gateway
+    participant A as Self-hosted vLLM (GPU)
+    participant B as Transcription API
+
+    C->>G: Handshake: GET /v1/realtime?intent=transcription, Authorization, X-MeritOrder-Session
+    G->>G: Key, budgets (401, 429 refused here)
+    G-->>C: session.created
+    C->>G: session.update (model or tier, language, domain, turn_detection)
+    G->>G: Routes: team, declared features, data policy, prices; a GPU with room first
+    G->>A: Connect, configure
+    G-->>C: session.updated, meritorder.transcription.backend (gpu, max_audio_seconds)
+    loop the visit
+        C->>G: input_audio_buffer.append (24 kHz PCM16)
+        G->>G: Voice detection: speech_started, speech_stopped, committed (the gateway's item ids)
+        G->>A: The turn's audio (16 kHz), its commit
+        A-->>G: Deltas, done
+        G-->>C: ...transcription.delta, ...transcription.completed
+        G-)G: Every minute: a ledger row for the seconds sent, key and budgets again
+    end
+    A--xG: The spot GPU is taken back
+    G-)G: Ledger row for A (its error), A's breaker counts it
+    G->>B: Connect; replay every untranscribed turn's audio
+    G-->>C: meritorder.transcription.backend (failover); a gap event only for audio no longer held
+    B-->>G: The replayed turn's transcript
+    G-->>C: ...completed (same item id)
+    C->>G: Close
+    G-)G: Last ledger row for B
+```
+
+No text is kept: the ledger has the seconds each backend was sent, the session id and the cost. The session's
+untranscribed audio is held in the gateway's memory only (`realtime.buffer_seconds`), for replay.
+
 ## Responses API tools on any backend
 
 A Responses API turn becomes a Chat Completions request inside the gateway, and from there goes to any backend. Plain

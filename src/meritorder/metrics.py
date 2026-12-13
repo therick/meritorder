@@ -88,6 +88,12 @@ class Metrics:
                                                     "opened), response (a turn sent in full or chained from stored mode), "
                                                     "local_chain (a turn rebuilt from its connection's memory), prepared "
                                                     "(generate: false, no model call).",
+            "meritorder_transcription_sessions_total": "Live transcription sessions (/v1/realtime), by event: opened, closed, "
+                                                       "failover (a backend failed and the next took over), renewed (a backend "
+                                                       "ended the session and another connection took over), gap (audio the "
+                                                       "client was told may be missing from the transcript).",
+            "meritorder_transcription_audio_seconds_total": "Seconds of audio live transcription sessions sent to each backend "
+                                                            "(what it's paid for), by backend.",
             "meritorder_stored_responses_total":"Responses API turns in a team's stored mode, by event: rebuilt (its input built from "
                                                  "what the gateway stored), stored (kept), provider_chain (sent as the provider's own "
                                                  "continuation), failed (couldn't be kept).",

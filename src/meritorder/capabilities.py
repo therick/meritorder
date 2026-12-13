@@ -25,8 +25,17 @@ FEATURES: dict[str, dict[str, set[str]]] = {
     "transcription": {
         # OpenAI's API as Whisper and the servers modelled on it take it; OpenAI's own newer models declare their own
         # (config/models-media.yaml), since each takes a different part of it.
-        "openai": {"timestamps", "word_timestamps", "prompt", "temperature", "language"},
+        "openai": {"timestamps", "word_timestamps", "prompt", "temperature", "language", "stream"},
         "mistral": {"timestamps", "diarization", "known_speakers", "keywords", "temperature", "language"},
+    },
+    # Live sessions (/v1/realtime?intent=transcription, realtime.py), by the streaming protocol a backend speaks. The
+    # feature ``realtime`` is the session itself: a model whose config lists its features must list it to take one.
+    "realtime": {
+        "openai": {"realtime", "language", "prompt", "keywords"},
+        "vllm": {"realtime", "language", "prompt"},
+        "transcribe-medical": {"realtime", "language", "diarization", "medical"},
+        "deepgram": {"realtime", "language", "diarization", "keywords"},  # a medical model (nova-3-medical) lists its features
+        "mock": {"realtime", "language", "prompt", "keywords", "diarization", "medical"},
     },
     "speech": {
         "openai": {"instructions", "speed", "voice", "format:mp3", "format:opus", "format:aac", "format:flac", "format:wav", "format:pcm"},
@@ -56,7 +65,11 @@ OPTIONS: dict[str, dict[str, str]] = {
     "transcription": {"timestamps": "timestamps (response_format verbose_json, srt or vtt, or timestamp_granularities[]=segment)",
                       "word_timestamps": "timestamp_granularities[]=word", "diarization": "response_format=diarized_json",
                       "known_speakers": "known_speaker_names[]", "prompt": "prompt", "keywords": "keywords[]", "logprobs": "include[]=logprobs",
-                      "chunking": "chunking_strategy", "temperature": "temperature", "language": "language"},
+                      "chunking": "chunking_strategy", "temperature": "temperature", "language": "language",
+                      "stream": "stream=true"},
+    "realtime": {"realtime": "a live session (/v1/realtime?intent=transcription)", "language": "transcription.language",
+                 "prompt": "transcription.prompt", "keywords": "transcription.keywords",
+                 "diarization": "transcription.diarization (speaker labels)", "medical": "transcription.domain=medical"},
     "speech": {"instructions": "instructions", "speed": "speed", "voice": "voice",
                **{f"format:{f}": f"response_format={f}" for f in ("mp3", "opus", "aac", "flac", "wav", "pcm")}},
     "image": {"edits": "an edit (/v1/images/edits)", "mask": "mask", "background": "background", "quality": "quality",
@@ -74,6 +87,8 @@ DIALECT_WORDS: dict[str, dict[str, str]] = {
     "ocr": {"mistral": "Mistral's OCR API", "azure-di": "Azure Document Intelligence's read model",
             "azure-di-layout": "Azure Document Intelligence's layout model", "vision": "a chat model reading the pages as images"},
     "transcription": {"openai": "an OpenAI-style transcription API (Whisper and servers like it)", "mistral": "Mistral's transcription API"},
+    "realtime": {"openai": "OpenAI's Realtime API", "vllm": "vLLM's realtime API", "transcribe-medical": "Amazon Transcribe Medical",
+                 "deepgram": "Deepgram's live API", "mock": "a mock backend", "none": "a backend without live sessions"},
     "speech": {"openai": "an OpenAI-style speech API", "mistral": "Mistral's speech API", "gemini": "Gemini's API"},
     "image": {"openai": "an OpenAI-style images API", "openrouter": "OpenRouter's image API", "gemini": "Gemini's API"},
     "rerank": {"cohere-api": "Cohere's own rerank API",
@@ -111,6 +126,8 @@ def asked(kind: str, body: dict, edit: bool = False) -> set[str]:
             want.add("diarization")
         if body.get("known_speaker_names"):
             want.add("known_speakers")
+        if str(body.get("stream") or "").lower() in ("true", "1"):
+            want.add("stream")
         if "logprobs" in (body.get("include") or []):
             want.add("logprobs")
         for f, opt in (("prompt", "prompt"), ("keywords", "keywords"), ("chunking", "chunking_strategy"), ("temperature", "temperature"),
@@ -153,6 +170,8 @@ def dialect(kind: str, backend, route=None) -> str:
         return d(backend, route)
     if kind == "transcription":
         from .transcription import dialect as d
+    elif kind == "realtime":
+        from .realtime_upstreams import dialect as d
     elif kind == "speech":
         from .speech import dialect as d
     elif kind == "image":
@@ -178,12 +197,35 @@ def why_not(kind: str, model, backend, route, want: set[str]) -> str | None:
     return not_offered(kind, missing, model, dialect(kind, backend, route))
 
 
+def language_refusal(model, language: str | None) -> str | None:
+    """Why a model can't take a request for ``language``: its config's ``languages`` don't include it (``en`` matches
+    ``en-US``, and the other way round)."""
+    have = [x.lower() for x in getattr(model, "languages", None) or []]
+    if not language or not have:
+        return None
+    want = language.lower()
+    if any(h == want or h.split("-")[0] == want.split("-")[0] for h in have):
+        return None
+    return f"language '{language}' isn't among this model's languages ({', '.join(model.languages)})"
+
+
 def model_features(kind: str, model, backends: dict) -> list[str]:
     """What a model can do on any of its routes that's on, for /v1/capabilities, /v1/routes and the Models page."""
     out: set[str] = set()
     for r in model.routes:
-        if (b := backends.get(r.backend)) is not None:
+        if (b := backends.get(r.backend)) is None:
+            continue
+        if kind != "transcription":
             out |= can(kind, model, b, r)
+            continue
+        # A transcription model's features are its file uploads' and its live sessions', on whichever routes take each.
+        from .realtime_upstreams import dialect as live
+        from .transcription import serves
+
+        if serves(b):
+            out |= can(kind, model, b, r)
+        if live(b) != "none":
+            out |= can("realtime", model, b, r)
     return sorted(out)
 
 

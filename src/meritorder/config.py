@@ -691,6 +691,12 @@ class BackendConfig(BaseModel):
     serve: ServeConfig | None = None  # set: the controller provisions this backend on demand
     batch: BatchBackend = BatchBackend()  # the provider's batch API, for work that can wait (about half price)
     disabled_reason: str | None = None  # set at load time when credentials or URL are missing
+    # Live speech to text (GET /v1/realtime?intent=transcription, realtime.py): which streaming protocol this backend speaks.
+    # openai: OpenAI's Realtime API in transcription mode (OpenAI, Azure OpenAI); vllm: vLLM's /v1/realtime (Voxtral
+    # Realtime and other streaming ASR models); transcribe-medical: Amazon Transcribe Medical's streaming WebSocket (SigV4,
+    # auth type aws_sigv4 with service transcribe); deepgram: Deepgram's /v1/listen; none: no live sessions. "auto" picks
+    # from the address and kind (self-hosted: vllm). A transcribe-medical or deepgram backend takes live sessions only.
+    realtime: Literal["auto", "openai", "vllm", "transcribe-medical", "deepgram", "none"] = "auto"
     # mock
     mock_latency_ms: int = 15
     mock_min_cache_tokens: int = 0  # prompts shorter than this aren't cached (Anthropic: 1024 on most models)
@@ -815,6 +821,9 @@ class ModelConfig(BaseModel):
     # Media models (media.py): fields a request gets when it leaves them out, e.g. a speech model's `voice` (Mistral's
     # speech API needs one; OpenAI's voice names count as left out where the provider doesn't have them).
     defaults: dict[str, Any] = {}
+    # A transcription model: the languages it hears (BCP-47 or ISO-639-1, e.g. en-US or en). Empty: not stated, and no
+    # request is refused for its language. A request naming another language skips the model (decision 113).
+    languages: list[str] = []
     # Set when loaded: per task type, the chance of solving work at each level (1-5), from the score in use and what the
     # quality source says a 5 solves (``apply_chances``). A task type missing here has no estimate, and routing by cost
     # per success uses the threshold for this model.
@@ -1340,6 +1349,8 @@ class TeamConfig(BaseModel):
     budget_usd_month: float | None = Field(default=None, ge=0)
     user_budget_usd_month: float | None = Field(default=None, ge=0)  # default monthly limit for each person; a person's own replaces it
     max_session_usd: float | None = Field(default=None, ge=0)  # stop a single session (e.g. an agent in a loop) at this spend
+    # Live transcription sessions: where one may fail over to (realtime.failover); None: the gateway's setting.
+    realtime_failover: Literal["tier", "same_model"] | None = None
     refusal_fallback: bool = True  # `auto` requests a model refuses are retried on the next eligible model
     # A request naming a model that has nowhere to run (e.g. its GPUs are stopped) goes to a model at least as
     # good for the task instead of failing. Off by default: a different model can behave differently with tools.
@@ -1834,6 +1845,31 @@ class RoutingConfig(BaseModel):
         return merged
 
 
+class RealtimeConfig(BaseModel):
+    """Live speech to text sessions (/v1/realtime?intent=transcription, realtime.py, decision 113)."""
+
+    # The longest a session may last, in seconds of the clock; None: as long as the client keeps it open. The per-request
+    # cost limit (safeguards.max_request_usd) applies to a session's whole cost as well, and the client is told both.
+    max_session_seconds: float | None = Field(default=None, gt=0)
+    # Audio held per session, in seconds of 24 kHz PCM (48 kB a second), for a turn the backend hasn't transcribed yet:
+    # replayed to the next backend when one drops, and waiting while none is reachable. Past it the oldest is let go,
+    # and the client gets a gap event for what may be missing. It bounds memory: 60 s is about 3 MB a session.
+    buffer_seconds: float = Field(default=60.0, gt=0)
+    # How often a session's audio so far is written to the ledger (a row per backend), and its budgets and key checked.
+    ledger_seconds: float = Field(default=60.0, gt=0)
+    # A backend that answered a commit with nothing for this long is taken as failed (and the session moves on).
+    stall_seconds: float = Field(default=30.0, gt=0)
+    # Where a session may go when its backend drops: tier, any model that takes live sessions (when it asked for the
+    # tier); same_model, only the other routes of the model it started on. A team can set its own (realtime_failover).
+    failover: Literal["tier", "same_model"] = "tier"
+    # A turn of continuous speech is committed after this many seconds (server VAD), at the quietest 20 ms of its last
+    # second, so a provider that transcribes by turn doesn't wait for a pause that doesn't come. None: only at a pause.
+    max_turn_seconds: float | None = Field(default=30.0, gt=1)
+    # A session moved to an API (no GPU had room) goes back to a self-hosted route with room that's cheaper, at a turn
+    # boundary, but not within this many seconds of its last move.
+    return_after_seconds: float = Field(default=120.0, ge=0)
+
+
 class Safeguards(BaseModel):
     """Organization-wide hard limits. They apply to everyone, including admin pins on GPUs."""
 
@@ -2280,6 +2316,7 @@ class Config(BaseModel):
     # The keys for what teams in the Responses API's stored mode keep (teams' stored_responses turns it on).
     response_store: ResponseStoreConfig = ResponseStoreConfig()
     mcp: McpConfig = McpConfig()  # the MCP gateway: tool servers agents reach through Merit Order
+    realtime: RealtimeConfig = RealtimeConfig()  # live speech to text sessions (realtime.py)
     classification: ClassificationConfig = ClassificationConfig()  # work types for reports (decision 78)
     console: ConsoleConfig = ConsoleConfig()  # the source link the console and GET /about show
     # Only for models whose output limit isn't known (max_output_tokens unset and not in prices.json): what to

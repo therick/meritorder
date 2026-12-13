@@ -149,10 +149,82 @@ async def test_errors(client):
     assert r.status_code == 404  # a chat model isn't a transcription model
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "colour": "red"})
     assert r.status_code == 400 and "unknown field" in r.text
-    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "stream": "true"})
-    assert r.status_code == 400 and "stream" in r.text
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "stream": "true",
+                                                                                           "response_format": "srt"})
+    assert r.status_code == 400 and "stream=true gives the transcript as text events" in r.text
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "response_format": "xml"})
     assert r.status_code == 400
+
+
+# --------------------------------------------------------------- stream=true
+
+def sse(text: str) -> list[dict]:
+    import json
+
+    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
+
+
+async def test_streamed_transcript(client, gateway):
+    """OpenAI's streaming transcription: transcript.text.delta events, then transcript.text.done with the usage; one
+    ledger row at the end, by what the provider reported."""
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(12), data={"model": "listener", "stream": "true"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    events = sse(r.text)
+    assert [e["type"] for e in events][-1] == "transcript.text.done"
+    assert "".join(e["delta"] for e in events if e["type"] == "transcript.text.delta") == events[-1]["text"]
+    assert events[-1]["usage"] == {"type": "duration", "seconds": 12}
+    row = await last_row(gateway)
+    assert row["stream"] and row["units"] == 12 and row["actual_cost"] == pytest.approx(12 * 0.0001)
+
+
+async def test_streaming_is_a_declared_capability(client, gateway):
+    """Mistral's API doesn't stream a transcript: the request is refused by name, with the models that can."""
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(3), data={"model": "voxtral", "stream": "true"})
+    assert r.status_code == 400 and "stream=true isn't offered by Mistral's transcription API" in r.text
+    assert "Models that can: listener" in r.text
+
+
+async def test_streams_from_servers_that_answer_otherwise(client, gateway, monkeypatch):
+    """A server that ignores stream (the whole transcript) or answers Chat Completions-style chunks (vLLM's
+    transcription.chunk) is written as OpenAI's events; with no usage reported, the file's length is billed."""
+    from meritorder.backends.base import UpstreamResponse
+    from meritorder.formats.sse import event
+
+    backend = gateway.backends["mock-openai"]
+
+    async def whole(path, body=None, files=None, stream=False):
+        return UpstreamResponse(200, {"content-type": "application/json"}, body={"text": "all of it"})
+
+    monkeypatch.setattr(backend, "post_media", whole)
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(4), data={"model": "listener", "stream": "true"})
+    assert [(e["type"], e.get("delta") or e.get("text")) for e in sse(r.text)] == [("transcript.text.delta", "all of it"),
+                                                                                   ("transcript.text.done", "all of it")]
+    assert (await last_row(gateway))["units"] == pytest.approx(4)
+
+    async def chunks(path, body=None, files=None, stream=False):
+        async def events():
+            for word in ("Hello", " there"):
+                yield event({"object": "transcription.chunk", "choices": [{"delta": {"content": word}}]})
+            yield event({"object": "transcription.chunk", "choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 3}})
+            yield event("[DONE]")
+
+        return UpstreamResponse(200, {"content-type": "text/event-stream"}, events=events())
+
+    monkeypatch.setattr(backend, "post_media", chunks)
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(5), data={"model": "listener", "stream": "true"})
+    events = sse(r.text)
+    assert [e["type"] for e in events] == ["transcript.text.delta", "transcript.text.delta", "transcript.text.done"]
+    assert events[-1]["text"] == "Hello there"
+    row = await last_row(gateway)
+    assert row["units"] == pytest.approx(5) and row["input_tokens"] == 50
+
+
+async def test_a_model_that_doesnt_hear_the_language(client, gateway):
+    gateway.cfg.model("listener").languages = ["en"]
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(3), data={"model": "listener", "language": "de"})
+    assert r.status_code == 400 and "language 'de' isn't among this model's languages (en)" in r.text
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(3), data={"model": "listener", "language": "en-GB"})
+    assert r.status_code == 200
 
 
 async def test_request_cost_limit(client, gateway):

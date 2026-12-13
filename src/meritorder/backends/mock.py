@@ -135,7 +135,7 @@ class MockBackend(Backend):
             out["document_annotation"] = json.dumps({"pages": len(pages)})
         return UpstreamResponse(200, body=out)
 
-    async def post_media(self, path: str, body: dict | None = None, files: dict | None = None) -> UpstreamResponse:
+    async def post_media(self, path: str, body: dict | None = None, files: dict | None = None, stream: bool = False) -> UpstreamResponse:
         """The media endpoints (media.py), faked. Transcription: the audio's length from the file, in OpenAI's shape (or
         Mistral's, for a mock whose base_url is Mistral's), with the model's name in the text; a response_format other
         than JSON is plain text, as OpenAI's API answers it."""
@@ -154,6 +154,15 @@ class MockBackend(Backend):
                                               "usage": {"prompt_audio_seconds": int(round(seconds)), "prompt_tokens": 4, "completion_tokens": 9,
                                                         "total_tokens": 13}})
             fmt = body.get("response_format") or "json"
+            if stream:  # OpenAI's transcript.text.delta events, a word at a time, then transcript.text.done
+                from ..formats.sse import event
+
+                async def events():
+                    for i, word in enumerate(text.split(" ")):
+                        yield event({"type": "transcript.text.delta", "delta": word if i == 0 else " " + word})
+                    yield event({"type": "transcript.text.done", "text": text, "usage": {"type": "duration", "seconds": seconds}})
+
+                return UpstreamResponse(200, {"content-type": "text/event-stream"}, events=events())
             if fmt in ("text", "srt", "vtt"):
                 return UpstreamResponse(200, {"content-type": "text/plain; charset=utf-8"}, raw=text.encode())
             if "tokens" in str(body.get("model")):  # priced by token, as GPT-4o Transcribe

@@ -526,6 +526,40 @@ stream, the stream is cut after the shutdown time and its row is in the ledger; 
 ends in time is finished and its connection closed, a turn sent meanwhile is turned down, and one still running at the
 end is cut and recorded. Not checked on a cluster: the preStop hook and the endpoint timing.
 
+A live transcription session ([03](03-routing.md#live-sessions)) is a WebSocket too, often an hour or more. A stopping
+gateway commits the turn being heard, tells the client the time its audio is transcribed to
+(`meritorder.transcription.stopping`), and closes the session (1012) once its turns are transcribed; the client
+reconnects, the load balancer sends it to another gateway, and it sends the audio from that time on with the same
+`X-MeritOrder-Session`. A session still waiting on its provider when the shutdown time is over is cut, and its ledger
+rows are written as it closes.
+
+## WebSockets behind a load balancer
+
+Two endpoints are WebSockets: `/v1/responses` (Codex) and `/v1/realtime` (live transcription). Each connection is
+long-lived, carries its own state (a conversation, a session's untranscribed audio), and needs no stickiness: a client
+that reconnects can land on any gateway. What a proxy in front must do:
+
+- **Pass the upgrade.** An HTTP/1.1 `Upgrade: websocket` request through to the gateway. AWS's Application Load
+  Balancer, ingress-nginx and Caddy do it by themselves; a Network Load Balancer passes TCP through, so there's nothing
+  to upgrade.
+- **Not cut a quiet connection.** A session can go minutes without a transcript (nobody speaking), and a Codex
+  connection sits idle between turns. uvicorn pings every WebSocket every 20 seconds, and a proxy that counts frames
+  as traffic (all of the ones below) sees that, so its idle timeout only has to be above 20 seconds. Set it well above
+  anyway, in case something between drops pings: ALB, the load balancer's `idle_timeout.timeout_seconds` (default 60,
+  up to 4000); NLB, the TCP idle timeout (default 350 seconds, 60 to 6000); ingress-nginx,
+  `nginx.ingress.kubernetes.io/proxy-read-timeout` and `proxy-send-timeout` (the chart sets read to 900; send defaults
+  to 60, which the audio a session sends keeps alive); Caddy, nothing by default (`reverse_proxy` sets no stream
+  timeout; `stream_close_delay` keeps WebSockets open across a config reload).
+- **Drain slowly.** The target group's or Service's deregistration delay at or above `MERITORDER_SHUTDOWN_SECONDS`, so
+  a stopping gateway can finish its sessions' turns before the load balancer drops them (ALB:
+  `deregistration_delay.timeout_seconds`, default 300).
+- **Not limit the message size below the audio.** An `input_audio_buffer.append` of a second of audio is about 64 kB of
+  base64; the gateway takes WebSocket messages up to `MERITORDER_MAX_BODY_MB` (32 MB).
+
+The proxy's own limits on connections apply per gateway: each session holds one client connection, and the gateway
+holds one connection to its provider. Count sessions per gateway with `meritorder_transcription_sessions_open`, and
+scale gateways on it as on CPU; the autoscaler in the chart scales on CPU.
+
 ## Ingress and TLS
 
 Merit Order is a plain HTTP service. It runs behind whatever the organization already uses: a cloud
