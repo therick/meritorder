@@ -11,6 +11,14 @@
   requests cost $0 and teach the router nothing; their ledger rows show as backend `load-test`
   ([deployment guide](docs/guides/deployment.md#load-test), [decision 114](docs/decisions/114-load-tests-use-a-fake-provider.md)).
   Migration 32 adds the `load_tests` table; `MERITORDER_LOAD_TESTS=off` turns the worker's runner off.
+- Faster with many open streams. Connections to each provider are split into pools of 32 (httpx's single pool checks
+  every connection each time a request starts or ends): with 864 requests open at once, one gateway process went from 81
+  to 270 requests a second, and from a 9 s typical wait to 7 ms added. The default cap on open connections to one
+  provider rises from 500 to 2,000 per process (`MERITORDER_UPSTREAM_MAX_CONNECTIONS`; kept alive: 200), since agents'
+  streams last long. The gateway now runs on uvloop and httptools. `MERITORDER_WORKERS=auto` starts one process per CPU
+  the container may use. The load test's generator uses small pools too, and starts each step's clients spread out:
+  before, its own pool was the limit and it reported about half the real capacity
+  ([performance](docs/guides/deployment.md#performance-and-scaling)).
 - Docs rewritten to be shorter and easier to follow, about a third shorter overall: a 5-minute [quickstart](docs/quickstart.md), a
   [concepts](docs/concepts.md) page, task guides in `docs/guides/` (new: [connect your tools](docs/guides/connect-your-tools.md),
   [speech and HIPAA](docs/guides/speech-and-hipaa.md), [security](docs/guides/security.md)), `docs/reference/` (with

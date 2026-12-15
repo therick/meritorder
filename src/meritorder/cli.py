@@ -100,7 +100,7 @@ def cmd_serve(args) -> None:
 
     if args.config:
         os.environ["MERITORDER_CONFIG"] = args.config
-    workers = args.workers or int(os.environ.get("MERITORDER_WORKERS", "1"))
+    workers = serve_workers(args.workers or os.environ.get("MERITORDER_WORKERS") or "1")
     if workers > 1 and not (os.environ.get("MERITORDER_DATABASE_URL") and os.environ.get("MERITORDER_REDIS_URL")):
         raise SystemExit("--workers > 1 needs Postgres and Redis (MERITORDER_DATABASE_URL, MERITORDER_REDIS_URL): "
                          "worker processes share state through them")
@@ -108,6 +108,33 @@ def cmd_serve(args) -> None:
     uvicorn.run("meritorder.app:create_app", factory=True, host=args.host, port=port, log_level=args.log_level.lower(),
                 proxy_headers=True, workers=workers, ws_max_size=max_body_bytes(),
                 timeout_graceful_shutdown=shutdown_seconds(args))
+
+
+def cpus() -> int:
+    """CPUs this process may use: a container's CPU limit (cgroup v2 cpu.max) if it has one, else the cores it can run
+    on."""
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        if quota != "max":
+            n = min(n, max(1, int(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    return max(1, n)
+
+
+def serve_workers(value: str | int) -> int:
+    """Gateway processes: a number, or ``auto``, one per CPU (``cpus``). Each process keeps its own Prometheus metrics,
+    so with more than one a scrape sees one process's: on Kubernetes keep one and add pods instead."""
+    if str(value).strip().lower() == "auto":
+        return cpus()
+    try:
+        n = int(value)
+    except ValueError:
+        raise SystemExit(f"MERITORDER_WORKERS must be a number or auto, not {value!r}") from None
+    if n < 1:
+        raise SystemExit("MERITORDER_WORKERS must be at least 1")
+    return n
 
 
 # Just under the 10 minutes the chart gives a gateway to stop. compose.yaml sets 60 (and Docker's kill after 90 s): it
@@ -1342,7 +1369,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, help="default MERITORDER_PORT or 8080")
     s.add_argument("--config")
-    s.add_argument("--workers", type=int, help="processes (one core each); default MERITORDER_WORKERS or 1")
+    s.add_argument("--workers", help="processes (one core each), or auto (one per CPU); default MERITORDER_WORKERS or 1")
     s.add_argument("--shutdown-seconds", type=int,
                    help=f"on SIGTERM, how long open requests may finish before they're cut and recorded; default "
                         f"MERITORDER_SHUTDOWN_SECONDS or {SHUTDOWN_SECONDS}. Keep it below what stops the process "

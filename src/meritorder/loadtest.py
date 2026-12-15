@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .auth import LOAD_TEST_TAG
 from .backends.mock import FAKE_OUTPUT, FAKE_TPS, FAKE_TTFT, LOAD_TEST_BACKEND
+from .backends.pools import PoolSet
 from .evals.jobs import LEASE_BEAT_SECONDS, WORKER_ID, lease, lease_expired
 
 log = logging.getLogger("meritorder.loadtest")
@@ -42,6 +43,7 @@ FINISHED = ("cancelled", "done", "failed")
 HEADROOM = 2.0  # the recommendation's replicas take twice the busiest minute
 PEAK_WINDOW_DAYS = 7
 KEY_HOURS = 2  # the run's key expires after this, whatever happens to the worker
+GENERATOR_POOL = 16  # connections per httpx pool in the load generator (backends/pools.py)
 SAVE_SECONDS = 2.0  # progress (and the lease) is saved this often; a cancel is noticed as often
 RUNNER_SETTING = "load_test_runner"
 LIMITS_HEADER = "x-meritorder-load-test-rate-limits"  # proxy.LOAD_TEST_LIMITS_HEADER
@@ -445,7 +447,7 @@ async def _lag(out: list[float], stop: asyncio.Event) -> None:
         out.append(max(0.0, (loop.time() - t - 0.05) * 1000))
 
 
-async def run_step(http: httpx.AsyncClient, pool: list[Client], concurrency: int, seconds: float, req: LoadTestRequest,
+async def run_step(http: PoolSet, pool: list[Client], concurrency: int, seconds: float, req: LoadTestRequest,
                    stop: asyncio.Event, done: list[Sample]) -> tuple[list[Sample], float]:
     """``concurrency`` clients send one request after another for ``seconds``; requests under way then finish. Each
     finished request is added to ``done`` as it finishes (progress), and returned."""
@@ -453,9 +455,17 @@ async def run_step(http: httpx.AsyncClient, pool: list[Client], concurrency: int
     end = t0 + seconds
     samples: list[Sample] = []
 
+    # Clients start at random moments over one fake reply's time (at most a quarter of the step), not all at once: the
+    # fake answers each in exactly its scheduled time, so clients started together would stay in step and hit the
+    # gateway in waves, which real traffic never does, and the waves' queueing would read as the gateway's time added.
+    spread = min(scheduled_ms(req.fake) / 1000, seconds / 4)
+    rng = random.Random(concurrency)
+
     async def one(c: Client) -> None:
+        conn = http.next()  # each client keeps to one pool, as a real client keeps its connection
+        await asyncio.sleep(rng.uniform(0, spread))
         while time.monotonic() < end and not stop.is_set():
-            s = await send(http, c, req.stream)
+            s = await send(conn, c, req.stream)
             samples.append(s)
             done.append(s)
             if s.status in (401, 403):
@@ -482,8 +492,10 @@ async def execute(store, run: dict, gateway_url: str, key: str, client: httpx.As
     most = len(pool)
     timeout = scheduled_ms(req.fake) / 1000 + 60
     own = client is None
-    http = client or httpx.AsyncClient(base_url=gateway_url, timeout=httpx.Timeout(timeout, connect=10.0),
-                                       limits=httpx.Limits(max_connections=most + 8, max_keepalive_connections=most + 8))
+    # Pools of GENERATOR_POOL connections (backends/pools.py): one pool of hundreds would make the generator, not the
+    # gateway, the slow part, and the test would report the generator's limit as the deployment's.
+    http = PoolSet.of(client) if client is not None else PoolSet(
+        httpx.Timeout(timeout, connect=10.0), most + 8, most + 8, pool_size=GENERATOR_POOL, base_url=gateway_url)
     stop = asyncio.Event()
     finished = asyncio.Event()
     steps: list[dict] = []

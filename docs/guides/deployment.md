@@ -237,9 +237,23 @@ Add the network hop and **two Redis round trips**: one pipeline for budgets, rat
 save the session. With Redis in the same zone that should be about 0.5–2 ms (an estimate, not measured). Ledger writes,
 counters and telemetry happen after the response. Models take 0.3–2 s to first token.
 
-**Throughput:** about **1,100 requests/s per process** (one CPU core), scaling nearly linearly: 7,100 requests/s with 8
-processes on one machine also running Redis, Postgres and the load generator. Gateways share only Redis and Postgres, so
-add pods or `--workers` (`MERITORDER_WORKERS`). Open streams are cheap; CPU per request is the limit.
+**Throughput:** about **1,100 requests/s per process** (one CPU core) against in-process mocks, scaling nearly linearly:
+7,100 requests/s with 8 processes on one machine also running Redis, Postgres and the load generator. With a real HTTP
+upstream that answers in 2.9 s, so the gateway also holds the provider connection, one process took **about 280
+requests/s with 1,700 requests open at once**, a new task on every request (15 December). Below that it added about 10 ms
+to the typical request:
+
+| Open at once | Requests/s | Added, typical / slowest 1% | Gateway CPU |
+|---|---|---|---|
+| 432 | 136 | 9 / 77 ms | 38% |
+| 864 | 270 | 7 / 98 ms | 42% |
+| 1,728 | 278 | 2.1 s / 8.3 s (CPU bound) | 88% |
+
+Gateways share only Redis and Postgres, so add pods, or processes with `--workers` (`MERITORDER_WORKERS`: a number, or
+`auto` for one per CPU the container may use). Each process keeps its own Prometheus metrics, so on Kubernetes keep one
+process per pod and let the autoscaler add pods. Connections to a provider are split into pools of 32: httpx's single
+pool checks every connection each time a request starts or ends, which with hundreds of open streams took most of a
+process (at 864 open: 81 requests/s and a 9 s typical wait before the split).
 
 <details><summary>CPU cost of each feature (<code>scripts/bench_load.py</code>, 14 November)</summary>
 
@@ -273,7 +287,7 @@ spending $300k a month on LLMs makes about 5–50 requests/s. For months of repo
 
 | Pool, per process | Default | Setting |
 |---|---|---|
-| Upstream, per backend (a stream holds one) | 500 | `MERITORDER_UPSTREAM_MAX_CONNECTIONS`, `MERITORDER_UPSTREAM_KEEPALIVE` (100) |
+| Upstream, per backend (a stream holds one; past it, requests wait) | 2,000 | `MERITORDER_UPSTREAM_MAX_CONNECTIONS`, `MERITORDER_UPSTREAM_KEEPALIVE` (200) |
 | Redis (waits for a free connection) | 200 | `MERITORDER_REDIS_MAX_CONNECTIONS` |
 | Postgres | 10 | `MERITORDER_DB_POOL_SIZE`; with many processes, put PgBouncer in front |
 
@@ -327,6 +341,10 @@ Each step reports, for its concurrency:
 `time`. The `recommendation` compares it with your busiest minute of real traffic in the last 7 days:
 `replicas_needed = max(2, ceil(peak_rps × 2 / per_replica_rps))`. One test can't tell whether the gateway or the
 database is the limit. Add a replica and test again: if capacity doesn't rise, Postgres or Redis is the limit.
+
+Each step's clients start at random moments over one fake reply's time, so they don't arrive in waves. The fake answers
+inside the gateway, so the test doesn't hold connections to a provider: the gateway's provider pools
+(`MERITORDER_UPSTREAM_MAX_CONNECTIONS`, [above](#performance-and-scaling)) are measured only by real traffic.
 
 ### Settings
 
