@@ -26,11 +26,12 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .auth import Authenticator, AuthError, Principal
+from .auth import LOAD_TEST_TAG, Authenticator, AuthError, Principal
 from . import alerts, spend
 from .affinity import UNREACHABLE_SECONDS, kv_session_id, mark, replicas_of
 from .backends import Backend, BackendError, UpstreamResponse, describe
 from .backends.base import MODEL_SCOPED_STATUS
+from .backends.mock import LOAD_TEST_BACKEND, LoadTestBackend
 from .cache_shaping import HOUR, has_cache_control, marker_ttls, needs_cache_marker, shape_anthropic, shape_openai
 from .compression import Result as CompressionResult
 from .compression import compress_tool_results, model_candidates
@@ -344,6 +345,11 @@ def parse_tags(value: str) -> dict[str, str]:
 # which of the gateway's own requests for judged labels it was (replay or judge), and a summary it wrote for the Responses
 # API's compaction (responses_compact.py), and the exploration arm of a task start and the level it would have had
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
+# A load test's request (loadtest.py) chooses whether its team's rate limits apply to it with this header, read only on a
+# load test's key: "apply" counts it against them, as anyone's; else it skips them, to measure capacity.
+LOAD_TEST_LIMITS_HEADER = "x-meritorder-load-test-rate-limits"
+REPLICA = os.environ.get("MERITORDER_REPLICA") or socket.gethostname()  # this gateway, on a load test's replies (a pod's name)
+
 RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
                  "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "provider_options", "image_edit", "chat_image", "screen_redacted", "screen_blocked", "screen_response",
                  "moderation", "untrusted_route", "data_policy", *worktypes.TAGS)
@@ -467,6 +473,12 @@ class Ctx:
     ran_in: list[str] = field(default_factory=list)  # the containers the reply's code_interpreter_call items name
 
     @property
+    def load_test(self) -> str | None:
+        """The load test this request belongs to (its key's tag): it goes to a fake provider, costs nothing, and teaches the
+        gateway nothing (loadtest.py)."""
+        return self.principal.tags.get(LOAD_TEST_TAG)
+
+    @property
     def sent_estimate(self) -> Estimate:
         """The estimate of what went upstream: compression took tokens out."""
         return (self.estimate or Estimate(text=self.prompt_tokens)).less_text(self.compression.removed_tokens)
@@ -525,6 +537,7 @@ class Gateway:
         self._retired: dict[asyncio.Task, list[Backend]] = {}  # replaced backends, closed after a grace period
         self.gateway_id = f"{socket.gethostname()}-{os.getpid()}"
         self.inflight = InFlight()
+        self._load_fakes: dict[str, LoadTestBackend] = {}  # load tests' fake provider, one per wire format
         self._batches = None
         self._mcp = None
         self._tools_noted: dict[tuple, float] = {}  # (team, kind, name) -> when the inventory last heard of it
@@ -610,6 +623,13 @@ class Gateway:
             self._placements_pruned.pop(backend, None)
             log.debug("couldn't prune placements:%s (%s)", backend, e)
 
+    def load_test_backend(self, fmt: str) -> LoadTestBackend:
+        """The fake provider a load test's request is sent to instead of its route's backend, in that backend's format."""
+        fake = self._load_fakes.get(fmt)
+        if fake is None:
+            fake = self._load_fakes[fmt] = LoadTestBackend(fmt)
+        return fake
+
     def spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
@@ -669,7 +689,7 @@ class Gateway:
             **({"units": round(row["units"], 2)} if row.get("units") else {}),
         }
         health = None
-        if row.get("backend") and row.get("backend_kind") != "cache":
+        if row.get("backend") and row.get("backend_kind") != "cache" and row.get("backend") != LOAD_TEST_BACKEND:
             health = (row["backend"], (row.get("status") or 0) < 400, row.get("latency_ms"), row.get("ttft_ms"))
         amount = (row.get("actual_cost") or 0) if spend_keys else 0
         self.spawn(self.state.record_request(event, health, spend_keys or [], amount, extra))
@@ -1008,7 +1028,7 @@ class Gateway:
         t0 = time.monotonic()
         headers = {k.lower(): v for k, v in request.headers.items()}
         try:
-            principal = await self.authn.authenticate(headers)
+            principal = await self.authn.authenticate(headers, load_test=not wire)
         except AuthError as e:
             return self.reject(client_fmt, e.status, e.message, "authentication_error")
         try:
@@ -1078,6 +1098,8 @@ class Gateway:
             image_model = chat_images.target(self, body)
         except MediaError as e:
             return self.reject(client_fmt, e.status, e.message, e.kind)
+        if image_model is not None and principal.tags.get(LOAD_TEST_TAG):
+            return self.reject(client_fmt, 400, "a load test's requests are chat only: an image model has no fake", "invalid_request_error")
         if image_model is not None:
             return await chat_images.serve(self, principal, body, headers, client_fmt, wire, image_model, t0, turn)
         body = chat_images.without_images(body)
@@ -1310,13 +1332,17 @@ class Gateway:
         tracked = self.router.model_choice(team)[0] == "expected_cost"  # its tasks' costs and tool results are followed
         task_keys = [f"task:{kv_id}", f"task-base:{kv_id}"] if tracked else []
         stepping = steps_down(self.cfg, team, str(body.get("model") or ""))
+        # A load test (loadtest.py): the whole path runs, but its provider is a fake, and nothing it does is learned from,
+        # charged, cached or counted against a real backend. Its team's rate limits apply only when the test asks.
+        load_test = principal.tags.get(LOAD_TEST_TAG)
+        rates = not load_test or headers.get(LOAD_TEST_LIMITS_HEADER, "").lower() == "apply"
         pre = await self.admit(principal, team, prompt_tokens, session_key(principal.user_id, sid),
-                               session_key(principal.user_id, thread), kv_id, task_keys, stepping=stepping)
+                               session_key(principal.user_id, thread), kv_id, task_keys, stepping=stepping, rates=rates)
         spent = {k: (pre.get("spend") or {}).get(k) or 0.0 for k in task_keys}
         now = time.time()
         session = Session.from_dict(pre["session"], sid, thread)
         is_new = session.turns == 0
-        if not is_new and session.last_seen:
+        if not is_new and session.last_seen and not load_test:
             self.router.pauses.observe(team.name, now - session.last_seen, now)  # how long people pause between turns
         compacted = session.compacted(body, hash_key)
         if compacted:
@@ -1326,7 +1352,7 @@ class Gateway:
             boundary = is_new or is_task_boundary(body)
         utilization, queue_full = self.load(pre)
         learning = self.cfg.routing.learned.mode != "off" and bool(session.learn_row)
-        if not is_new and (learning or tracked):
+        if not is_new and (learning or tracked) and not load_test:
             self.follow_up(session, body, headers, compacted, boundary, prompt_tokens, spent if tracked else None)
         # A human message that carries on a task of a team routing by expected cost (a correction, or the code left failing
         # and a prompt no harder than the task's level) is the cascade's first chance to escalate: the task, its model and
@@ -1344,7 +1370,7 @@ class Gateway:
                                   triage_buckets(_recent_user_text(body, 1), seed) if self.cfg.routing.success.mode != "off" else [])
         # Exploration (decision 59): only on live traffic people sent, never one pinned to a backend; never up when a budget
         # is nearly spent.
-        explore = not (headers.get("x-meritorder-backend") or principal.internal or principal.tags.get("eval_run"))
+        explore = not (headers.get("x-meritorder-backend") or principal.internal or principal.tags.get("eval_run") or load_test)
         # Moderation (moderation.py, decision 82): started beside routing, whenever a person wrote something not read yet.
         mod = team.moderation
         mod_future: asyncio.Future | None = None
@@ -1352,7 +1378,7 @@ class Gateway:
         mod_read = 0
         if compacted:
             session.moderated = 0  # the history was rewritten: what a person wrote in it is read again
-        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run"):
+        if mod.mode != "off" and not principal.internal and not principal.tags.get("eval_run") and not load_test:
             if boundary and not continuing:
                 session.flagged = None  # a new task; one that carries on keeps what its earlier prompts were flagged for
             # Every message a person wrote that hasn't been checked yet, not only the last: a first request can arrive
@@ -1378,7 +1404,7 @@ class Gateway:
                 if mod.mode == "shadow":
                     session.moderated = mod_read  # route and refuse: once the result is in (below)
         # Screening before routing: whether the session has now read untrusted content decides where it may go.
-        screen_tags = (self.screen(session, body, team.name, policy_headers(headers))
+        screen_tags = (self.screen(session, body, team.name, policy_headers(headers), audit=not load_test)
                        if team.screening.screens() or team.audit.enabled else {})
         route_team = self.untrusted_team(team, session, principal, str(body.get("model") or ""))
         stepped = step_down(pre, principal, team, self.cfg) if stepping else None  # budget_step_down (decision 74)
@@ -1516,7 +1542,7 @@ class Gateway:
         tags.update(mod_tags)
         tags.update(screen_tags)
         work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
-                                                  bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags))
+                                                  bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags or load_test))
         tags.update(work_tags)
         arm = decision.explore if boundary or decision.explore else session.explore
         if arm and arm.get("arm") != "served" and decision.floor is not None:
@@ -1537,7 +1563,7 @@ class Gateway:
         include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
 
         rc_key = None
-        if wanted(team.response_cache, headers) and wire != "responses":
+        if wanted(team.response_cache, headers) and wire != "responses" and not load_test:  # a fake answer never reaches a person
             rc_key = cache_key(client_fmt, body, principal.team, principal.user_id, team.response_cache, headers)
             hit = await self.state.get_json(rc_key)
             if hit:
@@ -1548,7 +1574,7 @@ class Gateway:
         # HIPAA: no judged-label sample (a replay and a judge are two more recipients) and no model compression (its
         # service isn't a backend the policy can check).
         sample = (await self.judged.pick(principal, team, decision, est, headers, tags, client_fmt, body)
-                  if decision.learned and not no_content else None)
+                  if decision.learned and not no_content and not load_test else None)
 
         # The same history every turn (cache-safe): the rules are deterministic, and the model's decisions are stored.
         send_body, compression = await self.compress(body, client_fmt, team, model=not no_content)
@@ -1593,16 +1619,20 @@ class Gateway:
                       cache_ttls=marker_ttls(upstream_body), work=work_pending, moderation=mod_future,
                       trace_carrier={k: headers[k] for k in ("traceparent", "tracestate") if k in headers}, no_content=no_content)
             ttl = cand.backend.cfg.timeout_seconds + 60
-            release = self.inflight.acquire(cand.backend.name, ttl)
-            if cand.replica is not None:
-                release = _both(release, self.inflight.acquire(f"{cand.backend.name}#{cand.replica.id}", ttl))
-            # A GPU gets the replica chosen for the session (else its endpoint picks) and the session's id, which vLLM
-            # puts on its KV events.
-            target = {"base_url": cand.replica.url if cand.replica else None, "session_tag": kv_id} if cand.self_hosted else {}
-            self.look_up_containers(ctx, upstream_body)
+            if load_test:  # the fake answers: the real backend is never called, nor counted busy
+                release, target, sender = (lambda: None), {}, self.load_test_backend(cand.backend.format)
+            else:
+                release = self.inflight.acquire(cand.backend.name, ttl)
+                if cand.replica is not None:
+                    release = _both(release, self.inflight.acquire(f"{cand.backend.name}#{cand.replica.id}", ttl))
+                # A GPU gets the replica chosen for the session (else its endpoint picks) and the session's id, which vLLM
+                # puts on its KV events.
+                target = {"base_url": cand.replica.url if cand.replica else None, "session_tag": kv_id} if cand.self_hosted else {}
+                sender = cand.backend
+                self.look_up_containers(ctx, upstream_body)
             sent_at = ctx.sent_at = time.monotonic()
             try:
-                resp = await cand.backend.send(upstream_body, stream, headers, **target)
+                resp = await sender.send(upstream_body, stream, headers, **target)
                 # Errors after a 200 (Anthropic's in-stream overload, OpenRouter's error chunks) and streams that
                 # never start are failures too: nothing has reached the client yet, so the next source can take it.
                 if resp.events is not None:
@@ -1662,9 +1692,11 @@ class Gateway:
                         queue = bigger
                         continue
                     break
-                self.spawn(self.state.record_backend(cand.backend.name, False, int((time.monotonic() - t0) * 1000), None))
+                if not load_test:
+                    self.spawn(self.state.record_backend(cand.backend.name, False, int((time.monotonic() - t0) * 1000), None))
                 if e.retryable or e.status in NEXT_BACKEND_ON:
-                    self.backend_failed(cand.backend, cand.route.model, e, cand.model, principal.user_id)
+                    if not load_test:
+                        self.backend_failed(cand.backend, cand.route.model, e, cand.model, principal.user_id)
                     if e.status in MODEL_SCOPED_STATUS:
                         failed_routes.add((cand.backend.name, cand.route.model))
                     else:
@@ -1686,7 +1718,7 @@ class Gateway:
             # A stream hasn't worked until it has ended as a reply does: its success is counted then, and a failure before
             # that (an error in it, a cut-off) is counted against the backend (stream_response). Counted here, at the
             # hand-over, a backend that broke every stream after its first words was cleared by each one and never skipped.
-            if resp.events is None:
+            if resp.events is None and not load_test:
                 self.backend_worked(cand.backend, cand.route.model)
             ctx.refused_by = list(refused)
             ctx.failed_over = failed_over
@@ -1696,7 +1728,7 @@ class Gateway:
             if decision.auto and team.refusal_fallback and others and attempts < self.cfg.routing.max_attempts:
                 was_refused, resp, usage = await self.detect_refusal(resp, cand.backend.format, stream)
                 if was_refused:
-                    if stream:  # a refusal is an answer: the backend worked (a reply read whole was counted above)
+                    if stream and not load_test:  # a refusal is an answer: the backend worked (a reply read whole was counted above)
                         self.backend_worked(cand.backend, cand.route.model)
                     log.info("%s refused an auto request; retrying on another model", cand.model.name)
                     refused.append(cand.model.name)
@@ -1832,9 +1864,10 @@ class Gateway:
         names = [m.name for m in self.cfg.models if m.kind == "chat" and team.allows_model(m.name) and allowed_by(m.name, only)]
         return team.model_copy(update={"allowed_models": names}) if names else team
 
-    def screen(self, session: Session, body: dict, team: str, policy: dict[str, str] | None = None) -> dict[str, str]:
+    def screen(self, session: Session, body: dict, team: str, policy: dict[str, str] | None = None, audit: bool = True) -> dict[str, str]:
         """Request screening in shadow mode (screening.py): what's new since the session's last turn, as ledger tags and
-        metrics. Never changes or refuses the request; a failure in it is logged and ignored."""
+        metrics. Never changes or refuses the request; a failure in it is logged and ignored. ``audit``: False sends no
+        sample to the security audit, whose check is a model call (a load test's requests)."""
         t0 = time.perf_counter()
         try:
             msgs = body.get("messages") or []
@@ -1844,7 +1877,7 @@ class Gateway:
         except Exception as e:  # noqa: BLE001
             log.warning("request screening failed: %s", e)
             return {}
-        if results:
+        if results and audit:
             self.audit.sample(self.cfg.team(team), results, screening.tags(found, session.untrusted), policy)
         for kind, n in found.items():
             self.metrics.inc("meritorder_screening_findings_total", {"kind": kind, "team": team}, n)
@@ -1885,8 +1918,8 @@ class Gateway:
         call = ctx.decision.learned
         if call is None or "eval" in ctx.tags or ctx.principal.tags.get("eval_run"):
             return None  # eval runs repeat the same prompts in new sessions: they'd look like people giving up
-        if ctx.principal.internal:
-            return None  # judged labels' replays and judging: the learned router never trains on its own requests
+        if ctx.principal.internal or ctx.load_test:
+            return None  # judged labels' replays and judging, and load tests: the learned router never trains on its own requests
         cap = self.cfg.routing.request_class_levels.get(next((t[6:] for t in call.features.tags if t.startswith("class:")), ""))
         if cap is not None and cap <= 1:
             return None  # Claude Code side requests capped at 1: whatever their level, they go to level-1 models
@@ -2233,6 +2266,11 @@ class Gateway:
         if ctx.output_limit:
             h["x-meritorder-max-tokens"] = str(ctx.output_limit[0])
             h["x-meritorder-max-tokens-source"] = ctx.output_limit[1]
+        if ctx.load_test:
+            # What the load generator measures the gateway by: its own time before the (fake) provider was called, and
+            # which replica answered, to see how the load balancer spread the load.
+            h["x-meritorder-gateway-ms"] = str(round((ctx.sent_at - ctx.t0) * 1000, 2)) if ctx.sent_at else "0"
+            h["x-meritorder-replica"] = REPLICA
         if costs is not None:
             h["x-meritorder-cost-usd"] = f"{costs.actual:.6f}"
             h["x-meritorder-baseline-usd"] = f"{costs.baseline:.6f}"
@@ -2289,7 +2327,7 @@ class Gateway:
                 out["store"] = False  # couldn't be kept: the client mustn't count on chaining from it
         if ctx.sample is not None:
             ctx.sample.answer = reply_text(data, backend_fmt)  # in memory, for the judge (judged.py)
-        if backend_fmt == "openai":
+        if backend_fmt == "openai" and not ctx.load_test:
             self.note_reply(ctx, ((data.get("choices") or [{}])[0].get("message") or {}).get(HOSTED_ITEMS_KEY))
         # The reply isn't held for a container's size still being found out: its cost header says what's known now (a
         # container whose size isn't, at the dearest size, or the size asked for when the reply made it), and its
@@ -2407,7 +2445,7 @@ class Gateway:
             """A failure after the client got the stream: nothing can go elsewhere now, and the backend's breaker
             hears of it as of one before (the same statuses as in the fallback loop). Once per stream: an error event
             and then the connection breaking is one failed request."""
-            if counted:
+            if counted or ctx.load_test:
                 return
             counted.append(True)
             if e.retryable or e.status in NEXT_BACKEND_ON:
@@ -2476,7 +2514,7 @@ class Gateway:
                     # The stream stopped without the event that ends a reply (a finish or stop reason, [DONE]): the
                     # provider or the connection cut it off. The client is told, and the ledger records a failure.
                     raise CutOff("the stream ended before the reply was finished")
-                if status < 400:
+                if status < 400 and not ctx.load_test:
                     # The reply ended as one does: only now has the backend worked (its breaker's count starts again).
                     self.backend_worked(ctx.cand.backend, ctx.cand.route.model)
                 # After an error in the stream there is no normal finish: each API's stream ends with its error.
@@ -2675,7 +2713,8 @@ class Gateway:
                                      usage.hosted_calls.get(CONTAINER_TOOL, 0))
 
     def costs(self, ctx: Ctx, usage: Usage, status: int) -> Costs:
-        if usage.total_tokens == 0:
+        if usage.total_tokens == 0 or ctx.load_test:  # a load test's fake provider costs nothing, and saves nothing
+            return Costs(0, 0, 0, 0, 0, 0, 0)
             return Costs(0, 0, 0, 0, 0, 0, 0)
         backend = ctx.cand.backend
         served_price = (self.api_price(ctx.cand.model) if backend.kind == "self_hosted"
@@ -2735,13 +2774,14 @@ class Gateway:
         off and sent elsewhere): its cost only, no escalation charge and no row for the learned router."""
         attempt = attempt or error == REFUSED
         cand = ctx.cand
-        if status < 400 and not error and usage.output_tokens:
+        load_test = ctx.load_test
+        if status < 400 and not error and usage.output_tokens and not load_test:
             self.record_speed(ctx, usage, ttft)
             self.check_warmth(ctx, usage)
         # The provider's own prompt count calibrates the estimate. Not from mocks (theirs is made up), nor when a
         # server-side tool (web search) added content the request didn't carry.
         # Nor from a provider that continued its own stored response: its count includes what it kept (reasoning items).
-        if (status < 400 and not error and usage.prompt_tokens and cand.backend.kind != "mock" and not usage.web_search_requests
+        if (status < 400 and not error and usage.prompt_tokens and cand.backend.kind != "mock" and not load_test and not usage.web_search_requests
                 and not ctx.provider_chained and not estimated and not usage.hosted_calls):
             self.learn_tokens(cand.model.name, ctx.sent_estimate, usage.prompt_tokens)
         if ctx.moderation is not None:
@@ -2769,8 +2809,9 @@ class Gateway:
             "route_reason": route_reason(ctx.decision),
             "served_model": cand.model.name,
             "upstream_model": cand.route.model,
-            "backend": cand.backend.name,
-            "backend_kind": cand.backend.kind,
+            # A load test's rows name the fake that answered, not the route's real backend (reports show it apart, at $0).
+            "backend": LOAD_TEST_BACKEND if load_test else cand.backend.name,
+            "backend_kind": "mock" if load_test else cand.backend.kind,
             "status": status,
             "error": (datapolicy.keepable(error, ctx.no_content, cand.backend.cfg) or "")[:500] or None,
             # The routes tried first that failed ("backend/model status"), as the x-meritorder-failed-over header says.
@@ -2801,11 +2842,12 @@ class Gateway:
             charged = ctx.charge.pop()
             row["savings_routing"] -= charged
             row["baseline_cost"] -= charged
-        thread = ctx.kv_id if ctx.task_spent is not None else None
+        thread = ctx.kv_id if ctx.task_spent is not None and not load_test else None
         extra = {f"task-base:{thread}": costs.baseline} if thread else None
-        # Spend counters were seeded from the ledger when the request was admitted; one round trip adds to them.
-        self.observe(row, ctx.trace_carrier, spend_keys=self.spend_keys(ctx.principal, session_key(ctx.principal.user_id, ctx.session.id),
-                                                                        thread), extra=extra)
+        # Spend counters were seeded from the ledger when the request was admitted; one round trip adds to them. A load
+        # test's add nothing: budgets and alerts never see it.
+        keys = [] if load_test else self.spend_keys(ctx.principal, session_key(ctx.principal.user_id, ctx.session.id), thread)
+        self.observe(row, ctx.trace_carrier, spend_keys=keys, extra=extra)
         # A write that fails is kept and tried again (ledgerqueue.py): the row's cost is in the counters already.
         await self.ledger_queue.write(row)
         features = self.route_features(ctx, status) if not attempt else None
@@ -2838,7 +2880,7 @@ class Gateway:
             s.floor = str(ctx.decision.floor)
             s.floor_reason = ctx.decision.floor.reason
             s.floor_explicit = ctx.decision.floor.explicit
-        if ctx.decision.learned is not None:
+        if ctx.decision.learned is not None and not ctx.load_test:
             s.learn_row = str(ctx.request_id)  # the task's row: what follows the answer is counted against it
         if ctx.decision.explore is not None:
             s.explore = {k: ctx.decision.explore.get(k) for k in ("arm", "from", "level", "p")}
@@ -2869,7 +2911,7 @@ class Gateway:
             ttl = ctx.cache_ttls[-1] if ctx.cache_ttls and backend.kind != "self_hosted" else backend.cfg.cache_ttl_seconds
             s.warm_until[warm_key(backend.name, ctx.cand.route.model)] = now + ttl  # the cache is that model's there
         s.warm_until = {k: v for k, v in s.warm_until.items() if v > now}
-        if backend.kind == "self_hosted":
+        if backend.kind == "self_hosted" and not ctx.load_test:  # a load test's turns ran on no GPU: no placement
             # Where this turn ran, so the next can go back there and tell how much of its cache is left.
             s.placement[backend.name] = mark(ctx.cand.replica, now, ctx.prompt_tokens)
             self.spawn(self.state.hset_json(f"placements:{backend.name}", ctx.kv_id, {

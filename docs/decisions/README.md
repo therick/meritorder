@@ -168,6 +168,7 @@ What operators notice, and what would make us revisit it.
 | 30 | [Measured scores on the same scale as published ones, from hard tasks only](030-measured-scores-on-published-scale.md) | Accepted |
 | 34 | [Evals try failed requests again, and reruns fill in what a run skipped](034-eval-retries-and-rerun-fill-in.md) | Accepted |
 | 35 | [A codebase suite: real changes from this repository's history, graded by their own tests](035-codebase-suite-from-repo-history.md) | Accepted |
+| 900 | [Load tests run the real path with a built-in fake provider](900-load-tests-use-a-fake-provider.md) | Accepted |
 
 ## Media and speech
 

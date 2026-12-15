@@ -11,15 +11,16 @@ from typing import Literal
 
 import asyncio
 import copy
+import time
 import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .auth import LEAD_KEY_TAG, ROLE_RANK, AuthError, Principal, lower_role
+from .auth import LEAD_KEY_TAG, LOAD_TEST_TAG, ROLE_RANK, AuthError, Principal, lower_role
 from .configstore import ConfigError, load_active, parse_and_validate, parse_document, summarize, to_yaml
-from . import learned_jobs, spend
+from . import learned_jobs, loadtest, spend
 from .evals import jobs as eval_jobs
 from .evals.runner import BUILTIN as BUILTIN_SUITES
 from .evals.runner import DEFAULT_SUITE
@@ -188,6 +189,8 @@ def build_router(gateway) -> APIRouter:
         p = await principal(request)
         if "eval_run" in body.tags:  # set only on the worker's keys for eval runs, which may choose a backend
             raise HTTPException(422, "the eval_run tag is reserved for eval runs' own keys")
+        if LOAD_TEST_TAG in body.tags:  # the worker's keys for load tests only: their requests go to a fake provider
+            raise HTTPException(422, f"the {LOAD_TEST_TAG} tag is reserved for load tests' own keys")
         if LEAD_KEY_TAG in body.tags:
             raise HTTPException(422, f"the {LEAD_KEY_TAG} tag is set by the gateway, on keys a team lead makes for someone else")
         _require_db("key management", "in-memory keys don't survive restarts")
@@ -392,6 +395,65 @@ def build_router(gateway) -> APIRouter:
         if not suite["tasks"]:
             raise HTTPException(422, "no tasks match that filter")
         return view, suite, eval_jobs.pick_judges(view, body.judges)
+
+    # ------------------------------------------------------------------ load tests (loadtest.py), admins only
+
+    peak_cache: dict = {}
+
+    async def _peak() -> dict | None:
+        """The busiest minute of real traffic in the last week, read at most every 10 minutes (a scan of the week)."""
+        now = time.monotonic()
+        if peak_cache and now - peak_cache["at"] < 600:
+            return peak_cache["value"]
+        days = loadtest.PEAK_WINDOW_DAYS
+        try:
+            found = await gateway.store.busiest_minute(datetime.now(UTC) - timedelta(days=days), loadtest.LOAD_TEST_BACKEND)
+        except Exception:  # noqa: BLE001 (the list goes without it)
+            log.exception("couldn't read the busiest minute")
+            return None
+        value = ({"rps": round(found["requests"] / 60, 2), "at": found["at"].isoformat(timespec="seconds"), "window_days": days}
+                 if found else None)
+        peak_cache.update(at=now, value=value)
+        return value
+
+    @router.post("/load-tests", status_code=201)
+    async def load_test_start(request: Request, body: loadtest.LoadTestRequest):
+        p = await principal(request, "admin")
+        if body.team not in {t.name for t in gateway.cfg.teams}:
+            raise HTTPException(422, f"no team '{body.team}'")
+        row = await gateway.store.create_load_test({"id": loadtest.new_run_id(), "created_by": p.user_id, "team": body.team,
+                                                     "request": body.model_dump()})
+        if row is None:
+            raise HTTPException(409, "a load test is already queued or running; wait for it, or cancel it")
+        return loadtest.public(row)
+
+    @router.get("/load-tests")
+    async def load_tests(request: Request):
+        await principal(request, "admin")
+        return {"runs": [loadtest.public(r) for r in await gateway.store.list_load_tests(50)],
+                "runner": await gateway.store.get_setting(loadtest.RUNNER_SETTING), "peak": await _peak()}
+
+    @router.get("/load-tests/{run_id}")
+    async def load_test(request: Request, run_id: str):
+        await principal(request, "admin")
+        row = await gateway.store.get_load_test(run_id)
+        if not row:
+            raise HTTPException(404, "no such load test")
+        return loadtest.public(row)
+
+    @router.post("/load-tests/{run_id}/cancel")
+    async def load_test_cancel(request: Request, run_id: str):
+        await principal(request, "admin")
+        row = await gateway.store.get_load_test(run_id)
+        if not row:
+            raise HTTPException(404, "no such load test")
+        if row["status"] in loadtest.FINISHED:
+            raise HTTPException(409, f"this load test is already {row['status']}")
+        if row["status"] == "queued":
+            row = await gateway.store.update_load_test(run_id, status="cancelled", finished_at=datetime.now(UTC))
+        else:
+            row = await gateway.store.update_load_test(run_id, status="cancelling")  # the worker stops within SAVE_SECONDS
+        return loadtest.public(row)
 
     @router.get("/evals/suites")
     async def eval_suites(request: Request):

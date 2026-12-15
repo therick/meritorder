@@ -1,6 +1,6 @@
 """Background jobs: monthly ledger partitions, hourly rollups for reports, this month's spend counters checked against
 the ledger, alerts, live prices and quality scores, providers'
-bills to check the ledger against, eval runs queued from the console, training the learned router, the providers'
+bills to check the ledger against, eval runs and load tests queued from the console, training the learned router, the providers'
 batch jobs (checked until they end, then settled into the ledger) and batch work on self-hosted GPUs, retention and key
 rotation for the Responses API's stored mode, and with `reporting.clickhouse` the ledger's copy in ClickHouse. With
 MERITORDER_WORKER_METRICS_PORT set, it serves the batch requests it settles as Prometheus metrics there (``GET /metrics``)."""
@@ -20,6 +20,7 @@ from .config import Config
 from .configstore import ConfigFollower
 from .counters import reconcile as reconcile_spend
 from .evals.jobs import worker_loop as eval_loop
+from .loadtest import worker_loop as load_test_loop
 from .benchmark import Watcher as BenchmarkWatcher
 from .learned_jobs import RouterTrainer
 from .live_prices import PriceRefresher
@@ -99,10 +100,15 @@ async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None 
     bills = BillRefresher()
     router = RouterTrainer()
     benchmark = BenchmarkWatcher()  # catalog events, canaries and level recommendations (decision 59)
-    evals = copier = None
+    evals = copier = load_tests = None
+    gateway_url = os.environ.get("MERITORDER_GATEWAY_URL", "http://127.0.0.1:8080")
     if not once and os.environ.get("MERITORDER_EVAL_RUNS", "on").lower() not in ("0", "off", "false", "no"):
         # Eval runs started on the console's Evals page. They call the gateway like any client would.
-        evals = asyncio.create_task(eval_loop(store, os.environ.get("MERITORDER_GATEWAY_URL", "http://127.0.0.1:8080")))
+        evals = asyncio.create_task(eval_loop(store, gateway_url))
+    if not once and os.environ.get("MERITORDER_LOAD_TESTS", "on").lower() not in ("0", "off", "false", "no"):
+        # Load tests started by an admin on the console: the worker sends the load, so it doesn't share the CPU of the
+        # gateways it measures. Their provider is a built-in fake (loadtest.py).
+        load_tests = asyncio.create_task(load_test_loop(store, gateway_url))
     # Batch jobs at the providers and batch work on GPUs, every 15 seconds (a lease per job lets several workers share
     # them); --once does one pass. The batch requests this worker settles are its metrics.
     ctx = WorkerContext(store, state)
@@ -164,7 +170,7 @@ async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None 
                 return
             await asyncio.sleep(interval)
     finally:
-        for task in (evals, copier, batches):
+        for task in (evals, load_tests, copier, batches):
             if task is not None:
                 task.cancel()
         if server is not None:
