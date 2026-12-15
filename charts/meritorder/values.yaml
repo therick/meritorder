@@ -5,7 +5,7 @@ image:
 
 # Secrets (provider keys, MERITORDER_DATABASE_URL, MERITORDER_REDIS_URL) reach every component as
 # environment variables from one Kubernetes Secret. Pick ONE way to provide it
-# (docs/07-deployment.md#secrets has recipes for AWS, GCP, and Azure):
+# (docs/guides/deployment.md#secrets has recipes for AWS, GCP, and Azure):
 #
 # 1. Synced from your cloud's secret store by External Secrets Operator (recommended).
 externalSecret:
@@ -42,7 +42,7 @@ secrets:
 
 env: {}              # non-secret environment, e.g. AWS_REGION: us-east-1
 
-# A ClickHouse copy of the ledger for very large deployments (docs/08-reporting.md, "Storage and scale"). The chart doesn't
+# A ClickHouse copy of the ledger for very large deployments (docs/guides/reporting.md, "Storage and scale"). The chart doesn't
 # run ClickHouse: point it at yours (ClickHouse Cloud, or one you run). Postgres stays the record; the worker copies new
 # ledger rows there, and long-range reports read them. Put the password in the env Secret as MERITORDER_CLICKHOUSE_PASSWORD
 # (with secrets.mountAsFiles, the shipped config also reads it from its file, so a rotation needs no restart).
@@ -69,7 +69,7 @@ gateway:
   podDisruptionBudget:
     minAvailable: 1
   # Stopping a gateway pod (a rollout, the autoscaler scaling in, a node drain) without losing what it's serving
-  # (docs/07-deployment.md#stopping-a-gateway). Kubernetes kills the pod terminationGracePeriodSeconds after it starts to
+  # (docs/guides/deployment.md#stopping-a-gateway). Kubernetes kills the pod terminationGracePeriodSeconds after it starts to
   # stop. Until then: preStopSeconds for the Service to stop sending it requests, then open streams may finish for
   # shutdownSeconds; the ones still open are cut and written to the ledger as broken off (status 499).
   terminationGracePeriodSeconds: 600  # as long as your longest stream should be allowed to finish, plus half a minute
@@ -92,7 +92,7 @@ controller:
   # SkyPilot (provisioner: skypilot) keeps its state in the home directory: ~/.sky holds its local API server, the SSH
   # keys and per-cluster SSH configs it makes, and its record of the clusters it launched. The pods' root filesystem is
   # read-only, so the controller gets a writable home here. Losing it isn't a runaway GPU: each replica stops by itself
-  # when its lease runs out (docs/05-gpu-autoscaling.md#the-lease). But with a claim, a restarted controller still sees
+  # when its lease runs out (docs/guides/gpus.md#the-lease). But with a claim, a restarted controller still sees
   # and stops its clusters at once. Cloud credentials go in Secrets mounted read-only inside the home.
   skypilot:
     enabled: true      # false with GPUs on Kubernetes alone: no home volume
@@ -103,7 +103,7 @@ controller:
       storageClass: ""   # blank: the cluster's default
     # Secrets mounted at /home/meritorder/<path>, e.g. for Lambda (a Secret with a lambda_keys file: api_key = ...),
     # AWS (credentials and config files) and GCP (application_default_credentials.json). Every cloud's path is in
-    # docs/07-deployment.md#skypilot-gpus. Mount only the clouds you launch on: SkyPilot copies each one to every replica.
+    # docs/guides/deployment.md#skypilot-gpus. Mount only the clouds you launch on: SkyPilot copies each one to every replica.
     #   - {secret: lambda-keys, path: .lambda_cloud}
     #   - {secret: aws-files, path: .aws}
     #   - {secret: gcloud-files, path: .config/gcloud}
@@ -117,7 +117,7 @@ controller:
     requests: {cpu: 50m, memory: 256Mi}
     limits: {memory: 1Gi}
   # GPUs on this cluster: backends with `serve: {provisioner: kubernetes}` run vLLM here through KServe or
-  # llm-d (docs/05-gpu-autoscaling.md#kubernetes). The controller then runs as its own ServiceAccount with a
+  # llm-d (docs/guides/gpus.md#kubernetes). The controller then runs as its own ServiceAccount with a
   # Role in each namespace below; the gateways and the worker get none of these rights.
   kubernetes:
     enabled: false
@@ -127,7 +127,7 @@ controller:
     readNodes: false   # a ClusterRole to read nodes: prices each replica at the node type it landed on, shows zone and spot
     serviceAccountAnnotations: {}  # the controller's own ServiceAccount (e.g. a cloud identity SkyPilot needs too)
 
-# Model-based compression of tool results (LLMLingua-2, docs/04-caching-and-sessions.md): `meritorder compressor` on
+# Model-based compression of tool results (LLMLingua-2, docs/guides/caching-and-sessions.md): `meritorder compressor` on
 # the -compressor image, which has torch and llmlingua (no other image does). The model downloads when the pod starts.
 # Every component gets MERITORDER_COMPRESSOR_URL and MERITORDER_COMPRESSOR_MODEL; teams then turn on compression.model.
 # Put MERITORDER_COMPRESSOR_KEY (a long random string) in the Secret above: the compressor checks it and the gateways send
@@ -197,7 +197,7 @@ ingress:
 serviceAccount:
   create: true
   # Cloud identity for keyless access to Bedrock, Vertex, and Azure OpenAI/Foundry (and, on GKE, to Google Groups:
-  # docs/06-auth-and-spend.md#google-groups), e.g.
+  # docs/guides/access-and-budgets.md#google-groups), e.g.
   #   eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/meritorder          (AWS IRSA)
   #   iam.gke.io/gcp-service-account: meritorder@PROJECT.iam.gserviceaccount.com     (GKE Workload Identity)
   #   azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000        (AKS Workload Identity)
@@ -218,7 +218,7 @@ metrics:
     labels: {grafana_dashboard: "1"}
     annotations: {}   # e.g. grafana_folder: LLM
 
-# NetworkPolicies limiting who may connect to each component (docs/07-deployment.md, "Network policies"). Off by default:
+# NetworkPolicies limiting who may connect to each component (docs/guides/deployment.md, "Network policies"). Off by default:
 # it needs a CNI that enforces them (Calico, Cilium, the cloud's). Only inbound traffic is limited; outbound stays open,
 # since the gateway calls providers, the database, Redis and the GPU replicas wherever they are.
 networkPolicy:

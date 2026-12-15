@@ -1,4 +1,4 @@
-"""Which sessions' KV-cache blocks each GPU replica still holds, from vLLM's KV events (docs/04-caching-and-sessions.md).
+"""Which sessions' KV-cache blocks each GPU replica still holds, from vLLM's KV events (docs/guides/caching-and-sessions.md).
 
 vLLM publishes a batch of events per engine step on a ZeroMQ PUB socket when started with
 ``--kv-events-config '{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "tcp://*:5557"}'``

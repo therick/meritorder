@@ -1,4 +1,4 @@
-"""Document OCR: ``POST /v1/ocr`` (decision 77, docs/03-routing.md#ocr).
+"""Document OCR: ``POST /v1/ocr`` (decision 77, docs/guides/routing.md#ocr).
 
 The request and the reply are Mistral's OCR API's (``OCRRequest`` and ``OCRResponse`` in its OpenAPI spec, read 25 November
 2026), so Mistral's SDK and LiteLLM's ``ocr()`` work unchanged. Two additions:

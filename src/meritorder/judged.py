@@ -1,4 +1,4 @@
-"""Judged labels for the learned router (decision 52, docs/03-routing.md#judged-labels). Opt-in per team; off by default.
+"""Judged labels for the learned router (decision 52, docs/guides/routing.md#judged-labels). Opt-in per team; off by default.
 
 The learned router (learned.py) learns from weak signals: most answers get none, and a missing signal isn't a success. A
 judged label is a stronger one. A small sample of a team's task starts is replayed on a stronger model, and a judge model
@@ -53,7 +53,7 @@ FIRST = ("cheaper", "stronger")
 REPLAY_OUTPUT_FACTOR = 2.0
 JUDGE_OVERHEAD_TOKENS = 700
 JUDGE_OUTPUT_TOKENS = 1500
-# Real costs have run up to three times the estimates evals show (docs/11-evals.md): say so, as they do.
+# Real costs have run up to three times the estimates evals show (docs/guides/evals.md): say so, as they do.
 ROUGH = "a rough guide: real costs have run up to three times as much"
 CONFIRM_ABOVE_USD = 1.0  # the console asks for an explicit "I understand" above this a month
 ESTIMATE_DAYS = 14

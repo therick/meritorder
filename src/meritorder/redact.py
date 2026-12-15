@@ -1,4 +1,4 @@
-"""Secret scanning of what goes to a provider: redact or block, per team (decision 79, docs/06-auth-and-spend.md#secrets).
+"""Secret scanning of what goes to a provider: redact or block, per team (decision 79, docs/guides/security.md#secrets).
 
 Request screening (screening.py) records keys it sees. This acts on them (``teams[].screening.secrets``):
 

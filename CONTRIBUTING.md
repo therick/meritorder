@@ -3,9 +3,9 @@
 Thanks for helping. This page covers setup, the checks CI runs, what a pull request needs, and the Contributor License
 Agreement.
 
-Read [README.md](README.md) and [docs/00-how-it-all-works.md](docs/00-how-it-all-works.md) first, then the doc for
-the area you're changing. [docs/09-decisions.md](docs/09-decisions.md) explains past choices; if your change
-reverses one, say so in the pull request.
+Read [README.md](README.md) and [docs/concepts.md](docs/concepts.md) first, then the doc for
+the area you're changing. [docs/decisions/README.md](docs/decisions/README.md) explains past choices; if your change
+reverses one, say so in the pull request and add a decision (the template is in that index).
 
 ## Setup
 
@@ -54,11 +54,13 @@ Keep the Playwright tests in `ui/e2e/` in step with console changes.
 
 ## Docs
 
-The docs are Markdown in `docs/`. Update the doc for your area so it describes the code as it now is. The HTML
-pages in `docs/html/` are generated; maintainers rebuild them, so leave them out of your pull request. To preview:
+The docs are Markdown in `docs/`: a quickstart and concepts page, task-based `guides/`, `reference/`, and one file
+per decision in `decisions/`. Update the page for your area so it describes the code as it now is, and say each fact
+once (link to it elsewhere). Diagrams are SVGs in `docs/img/` built from `docs/img/_kit.svg`'s styles, or Mermaid.
+The website ([meritorder.dev/docs](https://meritorder.dev/docs/)) is built from these files. Check the links:
 
 ```bash
-uv run --with markdown python scripts/build_docs_html.py
+uv run python scripts/check_docs_links.py
 ```
 
 ## Pull requests

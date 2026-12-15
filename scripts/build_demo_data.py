@@ -1,6 +1,6 @@
 """Build the console demo's sample data: ui/src/demo/data.json, every answer the console asks for, from the real gateway.
 
-The demo (npm run build:demo in ui/, docs/07-deployment.md#the-console-demo) is the console with no gateway behind it: it
+The demo (npm run build:demo in ui/, docs/guides/deployment.md#the-console-demo) is the console with no gateway behind it: it
 answers its API calls in the browser from this file. To keep the numbers what Merit Order would really show, the data
 isn't written by hand. This script builds a gateway in memory from config/meritorder.yaml (its models, prices.json and
 quality scores) with a made-up organization on top, sends a month and a half of invented traffic through the real

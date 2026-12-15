@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Docs rewritten to be shorter and easier to follow, about a third shorter overall: a 5-minute [quickstart](docs/quickstart.md), a
+  [concepts](docs/concepts.md) page, task guides in `docs/guides/` (new: [connect your tools](docs/guides/connect-your-tools.md),
+  [speech and HIPAA](docs/guides/speech-and-hipaa.md), [security](docs/guides/security.md)), `docs/reference/` (with
+  [status](docs/reference/status.md): what's verified live), and one file per decision in `docs/decisions/`, each with
+  its status. Diagrams are SVGs that follow light and dark themes. Old paths: `docs/00-…11-*.md` moved (the website
+  redirects its old pages); the generated `docs/html/` pages are gone, since the website renders the docs.
+  `scripts/check_docs_links.py` (and a test) checks every link and anchor between the docs.
+
 ## 0.1.0 (2026-12-13)
 
 Features are frozen from here until the live checks in [ROADMAP.md](ROADMAP.md) pass (0.2.0). Still pre-production:
@@ -229,7 +239,7 @@ migrations 21 to 31 (`meritorder migrate`); read the upgrade notes below first, 
   so a thread refines one picture turn by turn. Every image model works, image-only ones included; `image_config` takes
   the images API's options (decision 89).
 - `meritorder image PROMPT [--edit FILE ...] -o out.png`: an image from a prompt, or images changed by one, from a shell.
-- Every endpoint is provider-neutral (decision 88; docs/01-architecture.md#provider-neutral-by-design). Each kind's
+- Every endpoint is provider-neutral (decision 88; docs/reference/architecture.md#provider-neutral-by-design). Each kind's
   standard options are declared per provider and per model (`capabilities.py`, a model's `features`); a request asking
   for one a model can't honor goes to a route that can, or is refused naming the option and the models that can, never
   served without it. `/v1/capabilities` lists every kind's standard options and each model's features (also `/v1/routes`,

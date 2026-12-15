@@ -47,7 +47,7 @@ SUM_FIELDS = [
     "savings_routing", "savings_caching", "savings_self_hosting", "savings_batch", "savings_compression", "savings_compression_model",
     "savings_response_cache", "pages", "units",
 ]
-# Savings by cause, in the order they're worked out (docs/08-reporting.md); together they make savings_total. compression
+# Savings by cause, in the order they're worked out (docs/guides/reporting.md); together they make savings_total. compression
 # is the rules', compression_model what model-based compression took out on top of them; batch is what a provider's
 # batch API price took off its live price (batches/).
 SAVINGS_CAUSES = ("routing", "caching", "self_hosting", "batch", "compression", "compression_model", "response_cache")
@@ -1523,7 +1523,7 @@ ALTER TABLE route_features ADD COLUMN IF NOT EXISTS arm_from smallint;
 ALTER TABLE route_features ADD COLUMN IF NOT EXISTS propensity double precision;
 ALTER TABLE route_features ADD COLUMN IF NOT EXISTS coding jsonb;
 """
-# The Requests view (docs/08-reporting.md): which routes failed before the one that served a request (as the
+# The Requests view (docs/guides/reporting.md): which routes failed before the one that served a request (as the
 # x-meritorder-failed-over header says), and indexes for its key and session filters. Time with team, user or served
 # model already has one (migration 1); a page by time is a range of the (ts, id) primary key. On a large ledger the two
 # indexes take a while to build, and writes to the ledger wait meanwhile: run `meritorder migrate` in a quiet hour.
@@ -2863,7 +2863,7 @@ class PostgresStore(PostgresBatches, PostgresStored):
         With ``full``, or the first time (an empty rollup table), everything is recomputed. Anything over a month runs a
         month at a time: one statement over a year of a large ledger aggregates millions of groups at once and spills
         them to disk again and again (measured on 20M rows: over 17 minutes and not done, against under 5 a month at a
-        time; docs/08-reporting.md).
+        time; docs/guides/reporting.md).
         """
         sums = ", ".join(f"coalesce(sum({f}),0)" for f in SUM_FIELDS)
         cols = ", ".join(SUM_FIELDS)

@@ -1,4 +1,4 @@
-"""Fetching providers' own cost data (docs/08-reporting.md, "Checking costs against the bills").
+"""Fetching providers' own cost data (docs/guides/reporting.md, "Checking costs against the bills").
 
 Each fetcher returns bill lines: one cost per UTC day and line item, in US dollars, with the provider's model name
 where the line carries one, the kind of charge (input, output, cache_read, cache_write, web_search, other, adjustment,

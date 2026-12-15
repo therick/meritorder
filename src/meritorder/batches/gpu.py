@@ -1,4 +1,4 @@
-"""Batch work on self-hosted GPUs (decision 49, docs/02-request-flow.md#batch-work-on-your-gpus).
+"""Batch work on self-hosted GPUs (decision 49, docs/reference/request-flow.md#batch-work-on-your-gpus).
 
 A GPU deployment that's running is already paid for by the hour, so a request that can wait costs it almost nothing while
 the deployment has room: the router prices a batch request there at the deployment's shadow price (router.py), which is

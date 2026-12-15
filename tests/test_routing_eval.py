@@ -24,7 +24,7 @@ def sim():
 
 def test_the_default_strategy_is_no_worse_than_the_baseline():
     """The default strategy on the standard population, with the frozen prices and scores, against the stored baseline.
-    A change that's worse on purpose: `uv run python scripts/routing_sim.py check --update` (docs/11-evals.md)."""
+    A change that's worse on purpose: `uv run python scripts/routing_sim.py check --update` (docs/guides/evals.md)."""
     now = ev.check_run(catalog=FROZEN)
     baseline = json.loads(ev.BASELINE.read_text())
     assert (now["tasks"], now["seed"], now["human_cost"]) == (baseline["tasks"], baseline["seed"], baseline["human_cost"])

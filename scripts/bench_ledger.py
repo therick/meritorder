@@ -1,4 +1,4 @@
-"""Load a synthetic ledger and time the reports on Postgres and on ClickHouse (docs/08-reporting.md, "Measured at scale").
+"""Load a synthetic ledger and time the reports on Postgres and on ClickHouse (docs/guides/reporting.md, "Measured at scale").
 
     # a throwaway Postgres migrated with `meritorder migrate`, and a ClickHouse
     uv run python scripts/bench_ledger.py seed --rows 20000000 --days 365      # into Postgres, a day at a time

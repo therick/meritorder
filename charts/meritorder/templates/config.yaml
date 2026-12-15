@@ -2,7 +2,7 @@
      before the release's own resources exist. Helm doesn't track hook resources. So: an upgrade replaces them BEFORE
      the migration has run (if it then fails, the old pods keep running, but one that restarts reads the new config and
      Secret), a rollback doesn't put the old ones back, and `helm uninstall` leaves both in the namespace (delete them by
-     hand). values.yaml (migrations) and docs/07-deployment.md say the same. */ -}}
+     hand). values.yaml (migrations) and docs/guides/deployment.md say the same. */ -}}
 {{- if .Values.configFiles }}
 apiVersion: v1
 kind: ConfigMap

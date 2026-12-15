@@ -1,5 +1,5 @@
-"""An optional ClickHouse copy of the ledger, for very large deployments (docs/08-reporting.md, "Storage and scale";
-docs/09-decisions.md, decision 47).
+"""An optional ClickHouse copy of the ledger, for very large deployments (docs/guides/reporting.md, "Storage and scale";
+docs/decisions/047-clickhouse-copy-of-the-ledger.md).
 
 Postgres stays the record. The gateway writes every ledger row there as it does without ClickHouse, so budgets, the
 request feed and an outage of ClickHouse never depend on it. The worker copies the rows here (``Copier``): every
@@ -185,7 +185,7 @@ _FIXED = {"Int64": "q", "Float64": "d"}  # never null, so a run of them is one s
 
 def _row_plan() -> list[tuple]:
     """How to write a row: each column's encoder, except that a run of token counts or costs is packed in one call. Half
-    the copy's time went to writing rows a value at a time (docs/08-reporting.md, "Measured at scale")."""
+    the copy's time went to writing rows a value at a time (docs/guides/reporting.md, "Measured at scale")."""
     plan: list[tuple] = []
     run: list[tuple[str, str]] = []
     for f, t in [*column_types(), ("", "")]:  # an empty last column ends the last run

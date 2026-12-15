@@ -1,4 +1,4 @@
-"""When a GPU deployment is kept warm by the clock (``serve.schedule``, docs/05-gpu-autoscaling.md#schedules).
+"""When a GPU deployment is kept warm by the clock (``serve.schedule``, docs/guides/gpus.md#schedules).
 
 A schedule is a list of windows, each in its own timezone: the weekdays it applies to, the hours (``"07:00-19:00"``; one
 that ends before it starts runs past midnight, into the next day), and how many replicas it keeps warm

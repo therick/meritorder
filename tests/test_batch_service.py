@@ -732,7 +732,7 @@ async def test_embeddings_batches_skip_batch_apis_that_take_none(setup):
 
 
 async def test_a_hipaa_batch_and_upload_are_kept_only_the_hipaa_retention(setup):
-    """Under HIPAA (docs/06-auth-and-spend.md#hipaa) the batch goes only where its batch API is stated covered, and what it
+    """Under HIPAA (docs/guides/speech-and-hipaa.md) the batch goes only where its batch API is stated covered, and what it
     leaves behind is deleted after batches.hipaa_retention_days (1 day), not retention_days (7)."""
     gw, fake, c = setup()
     hipaa = {**auth(), "x-meritorder-hipaa": "required"}

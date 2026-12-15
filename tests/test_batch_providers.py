@@ -1,5 +1,5 @@
 """Each provider's batch API against a fake of it (httpx.MockTransport), with payloads shaped like the providers' API
-references of November 2026 (docs/02-request-flow.md#batches-work-that-can-wait says which parts still need a real account to confirm)."""
+references of November 2026 (docs/reference/request-flow.md#batches-work-that-can-wait says which parts still need a real account to confirm)."""
 
 import json
 import re

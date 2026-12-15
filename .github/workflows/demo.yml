@@ -1,5 +1,5 @@
 name: demo
-# The static console demo (docs/07-deployment.md#the-console-demo) at https://dev.meritorder.dev: make its sample data
+# The static console demo (docs/guides/deployment.md#the-console-demo) at https://dev.meritorder.dev: make its sample data
 # again, build it, click through every page, check the gateway's own console has none of it, and on main upload it to
 # the demo's S3 bucket behind CloudFront (deploy/aws/). Pull requests build and test it without deploying.
 on:

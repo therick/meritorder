@@ -31,7 +31,7 @@ REASONING_HEADROOM = 2.0  # reasoning models write more than the visible answer
 
 # Evals cost real money, and the estimate is rough (a codebase run on Claude Haiku first came in at three times what
 # was estimated, before the estimate followed turns and counted long-context prices; today's estimate puts the tasks
-# that run finished at $4.81 against $3.80 spent, docs/11-evals.md). So every run has a spending cap: no new task starts once
+# that run finished at $4.81 against $3.80 spent, docs/guides/evals.md). So every run has a spending cap: no new task starts once
 # it has spent that much. It defaults to CAP_FACTOR times the estimate, and starting a run costing more than
 # CONFIRM_ABOVE_USD needs an explicit "I understand" (TYPE_YES_ABOVE_USD: the CLI wants "yes" typed out).
 CAP_FACTOR = 1.5

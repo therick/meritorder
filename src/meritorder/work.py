@@ -1,4 +1,4 @@
-"""Work types: what each task asks for, for reports (decision 78, docs/08-reporting.md#work-types).
+"""Work types: what each task asks for, for reports (decision 78, docs/guides/reporting.md#work-types).
 
 Routing already gives every request a task type (coding or general) and a level (classifier.py). Reports want more: is
 the organization's agent traffic writing features, fixing bugs, writing tests, reviewing code? This module labels each

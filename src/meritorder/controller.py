@@ -1,4 +1,4 @@
-"""Capacity controller (docs/05-gpu-autoscaling.md).
+"""Capacity controller (docs/guides/gpus.md).
 
 Every interval, for each self-hosted backend with a ``serve:`` section:
 

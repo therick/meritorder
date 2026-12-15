@@ -1,4 +1,4 @@
-"""Ledger files for `meritorder export`: JSON lines, CSV, or Parquet (docs/08-reporting.md).
+"""Ledger files for `meritorder export`: JSON lines, CSV, or Parquet (docs/guides/reporting.md).
 
 Rows arrive from the gateway's JSONL export one line at a time and are written as they come, so a month of requests
 never has to fit in memory. Parquet buffers one row group at a time and needs pyarrow (the `parquet` extra).
@@ -43,7 +43,7 @@ def need_pyarrow():
         import pyarrow.parquet  # noqa: F401
     except ImportError:
         raise SystemExit("Parquet export needs pyarrow, which the image doesn't include: run it from a clone of the repository "
-                         "after `uv sync --extra parquet`, or build the image with the extra (docs/07-deployment.md), "
+                         "after `uv sync --extra parquet`, or build the image with the extra (docs/guides/deployment.md), "
                          "or export --format jsonl or csv")
 
 

@@ -1,4 +1,4 @@
-"""Images: ``POST /v1/images/generations`` and ``POST /v1/images/edits`` (decision 86, docs/03-routing.md#images).
+"""Images: ``POST /v1/images/generations`` and ``POST /v1/images/edits`` (decision 86, docs/guides/routing.md#text-to-speech-images-and-rerank).
 
 OpenAI's images API (``model``, ``prompt``, ``n``, ``size``, ``quality``, ``background``, ``output_format``, ...), so
 OpenAI's SDKs and LiteLLM work unchanged; an edit takes JSON (``images: [{"image_url": ...}]``, ``mask``) or OpenAI's

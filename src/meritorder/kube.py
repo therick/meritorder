@@ -1,4 +1,4 @@
-"""Kubernetes GPU provisioner: vLLM on your own cluster's GPUs, through KServe or llm-d (docs/05-gpu-autoscaling.md#kubernetes).
+"""Kubernetes GPU provisioner: vLLM on your own cluster's GPUs, through KServe or llm-d (docs/guides/gpus.md#kubernetes).
 
 The controller drives it like the SkyPilot one: ``up``, ``scale``, ``down``, ``status`` (readiness, the endpoint, and
 where each replica runs, with each pod's address, which the controller reads vLLM's metrics from and gateways can send
@@ -201,7 +201,7 @@ def api_error(r: httpx.Response, method: str, path: str) -> KubeError:
         message += " (the API refused the service account token or kubeconfig credentials)"
     elif r.status_code == 403:
         message += (f" (the controller may not {VERBS.get(method, method)} {what}: turn on controller.kubernetes in the Helm chart "
-                    "for this namespace, or grant the Role in docs/07-deployment.md)")
+                    "for this namespace, or grant the Role in docs/guides/deployment.md)")
     return KubeError(f"{method} {what}: {message}", r.status_code, body.get("reason") or "")
 
 

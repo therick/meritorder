@@ -1,4 +1,4 @@
-{{- /* Model-based compression's service: LLMLingua-2 on the -compressor image (docs/04-caching-and-sessions.md).
+{{- /* Model-based compression's service: LLMLingua-2 on the -compressor image (docs/guides/caching-and-sessions.md).
      The gateways (and every other component, which validate the same config) get its address and model through
      MERITORDER_COMPRESSOR_URL and MERITORDER_COMPRESSOR_MODEL (_helpers.tpl). */}}
 {{- if .Values.compressor.enabled }}

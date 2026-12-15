@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 424" width="960" height="424" role="img" aria-labelledby="t d">
+  <title id="t">Layers of request security</title>
+  <desc id="d">An agent's request passes through normalization, which decodes hidden encodings and records screening findings, then secret scanning, which redacts or blocks keys, before reaching the model. Sessions that read untrusted content can be sent to safer models. Moderation runs in parallel with these steps. The model's answer is checked and risky tool calls are held back before the agent runs anything. Afterwards a security audit samples untrusted content. Every layer is opt-in per team and starts in shadow mode.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="424" rx="12"/>
+  <text class="t-title" x="32" y="44" text-anchor="start">Layers of request security</text>
+  <text class="t-muted" x="32" y="68" text-anchor="start">Every layer is opt-in per team. Start in shadow, then turn on what acts.</text>
+  <rect class="card" x="32" y="104" width="160" height="72" rx="10"/>
+  <text class="t-strong" x="112.0" y="134.0" text-anchor="middle">Agent request</text>
+  <text class="t-muted" x="112.0" y="156.0" text-anchor="middle">prompt · tool results</text>
+  <rect class="card" x="216" y="104" width="160" height="72" rx="10"/>
+  <text class="t-strong" x="296.0" y="134.0" text-anchor="middle">Normalize</text>
+  <text class="t-muted" x="296.0" y="156.0" text-anchor="middle">decode · flag findings</text>
+  <text class="t-muted" x="296.0" y="200" text-anchor="middle">opt-in · shadow first</text>
+  <rect class="card" x="400" y="104" width="160" height="72" rx="10"/>
+  <text class="t-strong" x="480.0" y="134.0" text-anchor="middle">Secrets</text>
+  <text class="t-muted" x="480.0" y="156.0" text-anchor="middle">redact or block</text>
+  <text class="t-muted" x="480.0" y="200" text-anchor="middle">opt-in · shadow first</text>
+  <rect class="card-accent" x="584" y="104" width="160" height="72" rx="10"/>
+  <text class="t-accent" x="664.0" y="134.0" text-anchor="middle">Model</text>
+  <text class="t-muted" x="664.0" y="156.0" text-anchor="middle">safer after untrusted</text>
+  <rect class="card" x="768" y="104" width="160" height="72" rx="10"/>
+  <text class="t-strong" x="848.0" y="134.0" text-anchor="middle">Check answer</text>
+  <text class="t-muted" x="848.0" y="156.0" text-anchor="middle">hold risky tool calls</text>
+  <text class="t-muted" x="848.0" y="200" text-anchor="middle">opt-in · shadow first</text>
+  <path class="line" d="M192,140 H216" marker-end="url(#arrow)"/>
+  <path class="line" d="M376,140 H400" marker-end="url(#arrow)"/>
+  <path class="line-accent" d="M560,140 H584" marker-end="url(#arrow-accent)"/>
+  <path class="line-accent" d="M744,140 H768" marker-end="url(#arrow-accent)"/>
+  <path class="line-muted" d="M112,176 V256 H216"/>
+  <rect class="card" x="216" y="232" width="344" height="48" rx="10"/>
+  <text class="t-strong" x="388.0" y="261.0" text-anchor="middle">Moderation, in parallel</text>
+  <path class="line-muted" d="M560,256 H664 V176" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="388" y="304" text-anchor="middle">opt-in · shadow first</text>
+  <rect class="card-muted" x="32" y="336" width="896" height="56" rx="10"/>
+  <text class="t-strong" x="56" y="369" text-anchor="start">After the fact: security audit</text>
+  <text class="t-muted" x="904" y="369" text-anchor="end">a cheap model checks a sample of untrusted content · opt-in · capped</text>
+</svg>

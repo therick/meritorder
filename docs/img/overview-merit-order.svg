@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 352" width="880" height="352" role="img" aria-labelledby="overview-merit-order-title overview-merit-order-desc">
+  <title id="overview-merit-order-title">Merit Order: your tools, one gateway, the cheapest route that is good enough</title>
+  <desc id="overview-merit-order-desc">Four tools on the left (Claude Code, Codex CLI, pi, SDKs and apps) send requests in the API they already speak to the Merit Order gateway. The gateway gives each request a level, keeps the models that qualify, and prices every route. On the right, routes in merit order: your own GPUs while they run, near free; small API models, cents per task; frontier API models for the hardest work. The request goes to the cheapest route that is good enough.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="880" height="352" rx="12"/>
+
+  <!-- Your tools -->
+  <text class="t-muted" x="32" y="44">YOUR TOOLS</text>
+  <rect class="card" x="32" y="64" width="176" height="48" rx="10"/>
+  <text class="t-strong" x="120" y="93" text-anchor="middle">Claude Code</text>
+  <rect class="card" x="32" y="128" width="176" height="48" rx="10"/>
+  <text class="t-strong" x="120" y="157" text-anchor="middle">Codex CLI</text>
+  <rect class="card" x="32" y="192" width="176" height="48" rx="10"/>
+  <text class="t-strong" x="120" y="221" text-anchor="middle">pi</text>
+  <rect class="card" x="32" y="256" width="176" height="48" rx="10"/>
+  <text class="t-strong" x="120" y="285" text-anchor="middle">SDKs and apps</text>
+  <text class="t-muted" x="120" y="332" text-anchor="middle">OpenAI or Anthropic API</text>
+
+  <path class="line" d="M208 88 H232 M208 152 H232 M208 216 H232 M208 280 H232 M232 88 V280"/>
+  <line class="line" x1="232" y1="184" x2="270" y2="184" marker-end="url(#arrow)"/>
+
+  <!-- The gateway -->
+  <rect class="card-accent" x="272" y="64" width="296" height="240" rx="10"/>
+  <text class="t-accent" x="420" y="94" text-anchor="middle">Merit Order gateway</text>
+
+  <rect class="card" x="292" y="112" width="256" height="52" rx="8"/>
+  <text class="t-accent" x="312" y="143">1</text>
+  <text class="t-strong" x="336" y="134">Level the work</text>
+  <text class="t-muted" x="336" y="153">coding:3, from the wording</text>
+
+  <rect class="card" x="292" y="172" width="256" height="52" rx="8"/>
+  <text class="t-accent" x="312" y="203">2</text>
+  <text class="t-strong" x="336" y="194">Keep models that qualify</text>
+  <text class="t-muted" x="336" y="213">score ≥ level, and it fits</text>
+
+  <rect class="card" x="292" y="232" width="256" height="52" rx="8"/>
+  <text class="t-accent" x="312" y="263">3</text>
+  <text class="t-strong" x="336" y="254">Pick the cheapest route</text>
+  <text class="t-muted" x="336" y="273">priced for the whole session</text>
+
+  <!-- Routes in merit order -->
+  <text class="t-muted" x="616" y="44">ROUTES, CHEAPEST FIRST</text>
+
+  <line class="line-muted" x1="568" y1="96" x2="614" y2="96"/>
+  <line class="line-accent" x1="568" y1="184" x2="612" y2="184" marker-end="url(#arrow-accent)"/>
+  <line class="line-muted" x1="568" y1="272" x2="614" y2="272"/>
+
+  <rect class="card" x="616" y="64" width="232" height="64" rx="10"/>
+  <text class="t-strong" x="636" y="92">Your GPUs</text>
+  <text class="t-muted" x="636" y="113">baseload: near free when on</text>
+  <rect class="fill-warn" x="820" y="86" width="12" height="4" rx="2"/>
+
+  <rect class="card-accent" x="616" y="152" width="232" height="64" rx="10"/>
+  <text class="t-accent" x="636" y="180">Small API models</text>
+  <text class="t-muted" x="636" y="201">good enough for most work</text>
+  <rect class="fill-warn" x="796" y="174" width="36" height="4" rx="2"/>
+
+  <rect class="card" x="616" y="240" width="232" height="64" rx="10"/>
+  <text class="t-strong" x="636" y="268">Frontier APIs</text>
+  <text class="t-muted" x="636" y="289">peakers: the hardest work</text>
+  <rect class="fill-warn" x="760" y="262" width="72" height="4" rx="2"/>
+
+  <text class="t-muted" x="732" y="332" text-anchor="middle">bars: price per token</text>
+</svg>

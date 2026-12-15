@@ -5,7 +5,7 @@ or an embeddings request), each with a key (``r<line>``; sent to Anthropic and O
 ``BatchAPI.wire_key``) that comes back with its result. Results come back the same way:
 an Anthropic message or a Chat Completions reply (embeddings: the embeddings reply), whatever the provider's own format.
 
-Written from the providers' API references as of November 2026 (docs/02-request-flow.md#batches-work-that-can-wait lists what was followed
+Written from the providers' API references as of November 2026 (docs/reference/request-flow.md#batches-work-that-can-wait lists what was followed
 and what still needs checking with a real account):
 
 * Anthropic Message Batches (``/v1/messages/batches``): requests inline; models may mix; results as JSON lines.

@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 324" width="880" height="324" role="img" aria-labelledby="concepts-route-funnel-title concepts-route-funnel-desc">
+  <title id="concepts-route-funnel-title">How a route is chosen for a request sent with model auto</title>
+  <desc id="concepts-route-funnel-desc">Four steps, left to right, with the shipped example: a request from a coding agent asking to add a dry-run flag, 30,000 tokens in, gets level coding 3 from its tools and wording, never its length. Models scoring at least 3 that fit and are allowed qualify: Claude Haiku 5.5 at 3.0, Gemini 4 Argon at 3.4, GPT-6.1 Terra at 4.2; Gemini 3.8 Flash at 1.7 is ruled out. Every route of those models is priced for three turns: Claude Haiku direct at 0.0060 dollars wins, ahead of Haiku on OpenRouter at 0.0064, Terra at 0.051 and Argon at 0.102.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="880" height="324" rx="12"/>
+
+  <text class="t-muted" x="32" y="44">1 · REQUEST</text>
+  <text class="t-muted" x="224" y="44">2 · LEVEL</text>
+  <text class="t-muted" x="376" y="44">3 · MODELS THAT QUALIFY</text>
+  <text class="t-muted" x="616" y="44">4 · CHEAPEST ROUTE</text>
+
+  <!-- 1 request -->
+  <rect class="card" x="32" y="64" width="168" height="200" rx="10"/>
+  <text class="t mono" x="48" y="96">model: "auto"</text>
+  <text class="t-muted" x="48" y="132">a coding agent</text>
+  <text class="t-muted" x="48" y="156">“add a dry-run flag”</text>
+  <text class="t-muted" x="48" y="180">30,000 tokens in</text>
+
+  <line class="line" x1="200" y1="164" x2="222" y2="164" marker-end="url(#arrow)"/>
+
+  <!-- 2 level -->
+  <rect class="card" x="224" y="64" width="128" height="200" rx="10"/>
+  <text class="t-accent" x="240" y="96">coding:3</text>
+  <text class="t-muted" x="240" y="132">tools: coding</text>
+  <text class="t-muted" x="240" y="156">plain wording</text>
+  <text class="t-muted" x="240" y="180">length ignored</text>
+
+  <line class="line" x1="352" y1="164" x2="374" y2="164" marker-end="url(#arrow)"/>
+
+  <!-- 3 qualifying models -->
+  <rect class="card" x="376" y="64" width="216" height="200" rx="10"/>
+  <text class="t-muted" x="392" y="96">score ≥ 3, fits, allowed</text>
+  <text class="t" x="392" y="132">Claude Haiku 5.5</text>
+  <text class="t-strong" x="576" y="132" text-anchor="end">3.0</text>
+  <text class="t" x="392" y="164">Gemini 4 Argon</text>
+  <text class="t-strong" x="576" y="164" text-anchor="end">3.4</text>
+  <text class="t" x="392" y="196">GPT-6.1 Terra</text>
+  <text class="t-strong" x="576" y="196" text-anchor="end">4.2</text>
+  <line class="line-muted" x1="392" y1="214" x2="576" y2="214"/>
+  <text class="t-muted" x="392" y="244">Gemini 3.8 Flash</text>
+  <text class="t-warn" x="576" y="244" text-anchor="end">1.7</text>
+
+  <line class="line" x1="592" y1="164" x2="614" y2="164" marker-end="url(#arrow)"/>
+
+  <!-- 4 cheapest route -->
+  <rect class="card" x="616" y="64" width="232" height="200" rx="10"/>
+  <text class="t-muted" x="632" y="96">3 turns of the session</text>
+  <rect class="card-accent" x="624" y="112" width="216" height="30" rx="6"/>
+  <text class="t-accent" x="632" y="132">Haiku, direct</text>
+  <text class="t-accent" x="832" y="132" text-anchor="end">$0.0060</text>
+  <text class="t" x="632" y="164">Haiku, OpenRouter</text>
+  <text class="t" x="832" y="164" text-anchor="end">$0.0064</text>
+  <text class="t" x="632" y="196">GPT-6.1 Terra</text>
+  <text class="t" x="832" y="196" text-anchor="end">$0.051</text>
+  <text class="t" x="632" y="228">Gemini 4 Argon</text>
+  <text class="t" x="832" y="228" text-anchor="end">$0.102</text>
+
+  <text class="t-muted" x="440" y="300" text-anchor="middle">Some of the candidates · shipped prices, 12 Nov 2026 · a new session, 3 turns</text>
+</svg>

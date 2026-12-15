@@ -1,4 +1,4 @@
-"""Sampled security audit, after the fact (decision 83, docs/06-auth-and-spend.md#security-audit).
+"""Sampled security audit, after the fact (decision 83, docs/guides/security.md#security-audit).
 
 Screening's rules see the shape of an attack (a risky call after untrusted content), not whether the content was one.
 For a sample of the untrusted content each team's agents read (web pages, search results, documents, tickets from an

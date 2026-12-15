@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Smoke tests for the static console demo (docs/07-deployment.md#the-console-demo): no gateway, only the demo build
+// Smoke tests for the static console demo (docs/guides/deployment.md#the-console-demo): no gateway, only the demo build
 // served as a static host would. Build it first (`npm run build:demo`). With DEMO_URL set, the same tests run against a
 // deployed copy instead (DEMO_URL=https://dev.meritorder.dev/ npm run e2e:demo), which also checks its headers' CSP.
 const PORT = 4174;

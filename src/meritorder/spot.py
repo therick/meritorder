@@ -1,4 +1,4 @@
-"""Whether a spot replica is worth starting, honestly (docs/05-gpu-autoscaling.md#spot-math).
+"""Whether a spot replica is worth starting, honestly (docs/guides/gpus.md#spot-math).
 
 A replica is worth starting when what it's expected to save over its expected life is more than its start costs:
 

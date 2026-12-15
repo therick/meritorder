@@ -1,4 +1,4 @@
-"""Agents sign in to the MCP gateway in the browser (OAuth 2.1, decision 85, docs/06-auth-and-spend.md#mcp-gateway).
+"""Agents sign in to the MCP gateway in the browser (OAuth 2.1, decision 85, docs/guides/security.md#mcp-gateway).
 
 An agent that finds no key gets a 401 naming where to read how to sign in (RFC 9728), registers itself (RFC 7591),
 and opens the person's browser at the gateway's authorization endpoint. The person approves it in the console, signed

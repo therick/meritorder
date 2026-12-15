@@ -74,7 +74,7 @@ def _entries(section: Any, path: str) -> list[tuple[str, dict]]:
 # backend's credential source (auth.value_env, value_file) and its base_url, and the backend sends what it reads to that
 # URL; ${NAME} is expanded anywhere, and GET /v1/admin/config shows some expanded fields. Without these rules an admin
 # could read any variable (the database URL, the SCIM token) or any readable file. The YAML file on disk is the
-# operator's and isn't checked. Docs: docs/06-auth-and-spend.md, "Secrets in a saved configuration".
+# operator's and isn't checked. Docs: docs/guides/access-and-budgets.md, "Secrets in a saved configuration".
 
 # Provider credentials the shipped configs and docs use. Any backend, or bill source, may read these.
 PROVIDER_KEY_ENVS = frozenset({

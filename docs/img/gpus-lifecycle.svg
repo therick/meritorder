@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 376" width="880" height="376" role="img" aria-labelledby="gpus-lifecycle-title gpus-lifecycle-desc">
+  <title id="gpus-lifecycle-title">Lifecycle of a GPU deployment</title>
+  <desc id="gpus-lifecycle-desc">Four states left to right: Stopped (API only), Starting (cold start, billed), Serving (warm replicas) and Draining (no new sessions). Demand that pays starts a deployment; it serves once ready; it drains when demand drops and serves again if demand returns. A spot preemption or lost readiness sends a serving deployment back to Starting. A failed or timed-out start returns to Stopped with a 30 minute cooldown, and a drained deployment releases its GPUs after drain_minutes.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="880" height="376" rx="12"/>
+  <text class="t-title" x="32" y="44" text-anchor="start">Lifecycle of a GPU deployment</text>
+  <text class="t-muted" x="32" y="68" text-anchor="start">The APIs carry the traffic whenever no replica is serving</text>
+  <rect class="card-muted" x="32" y="160" width="150" height="76" rx="10"/>
+  <text class="t-strong" x="107.0" y="194.0" text-anchor="middle">Stopped</text>
+  <text class="t-muted" x="107.0" y="215.0" text-anchor="middle">API only</text>
+  <rect class="card" x="254" y="160" width="150" height="76" rx="10"/>
+  <text class="t-strong" x="329.0" y="194.0" text-anchor="middle">Starting</text>
+  <text class="t-muted" x="329.0" y="215.0" text-anchor="middle">cold start, billed</text>
+  <rect class="card-accent" x="476" y="160" width="150" height="76" rx="10"/>
+  <text class="t-accent" x="551.0" y="194.0" text-anchor="middle">Serving</text>
+  <text class="t-muted" x="551.0" y="215.0" text-anchor="middle">warm replicas</text>
+  <rect class="card" x="698" y="160" width="150" height="76" rx="10"/>
+  <text class="t-strong" x="773.0" y="194.0" text-anchor="middle">Draining</text>
+  <text class="t-muted" x="773.0" y="215.0" text-anchor="middle">no new sessions</text>
+  <path class="line" d="M182 198.0 H252" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="218.0" y="172.0" text-anchor="middle">demand</text>
+  <text class="t-muted" x="218.0" y="188.0" text-anchor="middle">pays</text>
+  <path class="line-accent" d="M404 198.0 H474" marker-end="url(#arrow-accent)"/>
+  <text class="t-muted" x="440.0" y="188.0" text-anchor="middle">ready</text>
+  <path class="line" d="M626 186.0 H696" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="662.0" y="162.0" text-anchor="middle">demand</text>
+  <text class="t-muted" x="662.0" y="178.0" text-anchor="middle">drops</text>
+  <path class="line" d="M698 210.0 H628" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="662.0" y="230.0" text-anchor="middle">returns</text>
+  <path class="line" d="M551.0 160 V120 H329.0 V158" marker-end="url(#arrow)"/>
+  <text class="t-warn" x="440.0" y="112" text-anchor="middle">spot preempted or lost readiness: starts again</text>
+  <path class="line" d="M329.0 236 V276 H137.0 V238" marker-end="url(#arrow)"/>
+  <text class="t-warn" x="233.0" y="300" text-anchor="middle">failed or timed out</text>
+  <text class="t-muted" x="233.0" y="318" text-anchor="middle">30 min cooldown</text>
+  <path class="line" d="M773.0 236 V344 H77.0 V238" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="551.0" y="334" text-anchor="middle">drained, or after drain_minutes (15): GPUs released</text>
+</svg>

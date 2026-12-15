@@ -1,5 +1,5 @@
 """Batches in the gateway: create one from a client's requests, read it in the client's format, cancel it, and join its
-results back from the providers (docs/02-request-flow.md#batches-work-that-can-wait).
+results back from the providers (docs/reference/request-flow.md#batches-work-that-can-wait).
 
 Creating a batch:
 

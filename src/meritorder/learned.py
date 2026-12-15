@@ -1,4 +1,4 @@
-"""The learned router (decision 44, docs/03-routing.md#the-learned-router): a request's level, learned from this
+"""The learned router (decision 44, docs/guides/routing.md#the-learned-router): a request's level, learned from this
 organization's own outcomes. Opt-in; the rules (classifier.py) stay the default and the fallback.
 
 The rules give every request a level. The learned model corrects it: it estimates how hard the request really is,

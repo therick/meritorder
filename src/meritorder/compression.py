@@ -1,4 +1,4 @@
-"""Compression of large tool outputs (docs/04-caching-and-sessions.md).
+"""Compression of large tool outputs (docs/guides/caching-and-sessions.md).
 
 Rules:
 * Only tool results, only when they're large. Never user or assistant text.

@@ -1,4 +1,4 @@
-"""Speech to text: ``POST /v1/audio/transcriptions`` (decision 86, docs/03-routing.md#speech-to-text).
+"""Speech to text: ``POST /v1/audio/transcriptions`` (decision 86, docs/guides/routing.md#speech-to-text).
 
 OpenAI's transcription API (a multipart upload: ``file``, ``model``, ``language``, ``prompt``, ``response_format``, ...),
 so OpenAI's SDKs, LiteLLM and anything else that speaks it work unchanged. Behind it, two kinds of provider:

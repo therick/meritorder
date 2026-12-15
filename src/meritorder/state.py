@@ -53,7 +53,7 @@ async def release(state, key: str) -> None:
 class MemoryState:
     """Shared state in this process's memory: for development, tests and a single gateway without Redis. It never evicts
     (expired keys, sessions' and tasks' spend counters stay until the process restarts), so its memory grows with traffic;
-    production runs on Redis (MERITORDER_REDIS_URL), where keys expire (docs/07-deployment.md)."""
+    production runs on Redis (MERITORDER_REDIS_URL), where keys expire (docs/guides/deployment.md)."""
 
     def __init__(self) -> None:
         self._kv: dict[str, tuple[Any, float]] = {}

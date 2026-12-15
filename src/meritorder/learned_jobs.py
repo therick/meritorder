@@ -1,4 +1,4 @@
-"""Training the learned router, and the shadow report (decision 44, docs/03-routing.md#the-learned-router).
+"""Training the learned router, and the shadow report (decision 44, docs/guides/routing.md#the-learned-router).
 
 Training runs as a command (`meritorder router train`) or a worker job (``routing.learned.retrain_hours``), never on
 the request path. It reads the route_features rows the gateways recorded (one per task start: hashed words, named
@@ -7,7 +7,7 @@ labels, fits learned.Model, checks it against the rules alone on the most recent
 to the store as a new version. A model that doesn't predict those held-out outcomes better than the rules is kept but
 not used. Gateways load the active version on their next configuration reload.
 
-The labels are weak, and the weights below say how weak (docs/03-routing.md#what-it-learns-from):
+The labels are weak, and the weights below say how weak (docs/guides/routing.md#what-it-learns-from):
 
 * the client raised X-Route-Floor (or sent X-Route-Hint: smart) on the next request: it said the level was too low;
 * the client sent the same request again after an answer: often a regenerated answer, sometimes a client's own retry;

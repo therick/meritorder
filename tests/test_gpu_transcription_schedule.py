@@ -1,6 +1,6 @@
-"""Speech to text on self-hosted GPUs, kept warm by a schedule, on spot when the math says so (docs/05-gpu-autoscaling.md,
-"Transcription on GPUs", "Schedules", "Spot math"). SkyPilot, vLLM and every provider are stand-ins: nothing is
-launched and no API is called."""
+"""Speech to text on self-hosted GPUs, kept warm by a schedule, on spot when the math says so (docs/guides/gpus.md,
+"Schedules", "Spot math"; docs/guides/speech-and-hipaa.md). SkyPilot, vLLM and every provider are stand-ins: nothing
+is launched and no API is called."""
 
 from __future__ import annotations
 
@@ -663,15 +663,15 @@ async def test_the_gpus_page_gets_the_schedule_the_spot_math_and_the_units(clien
 
 
 def test_the_docs_example_loads_and_means_what_it_says(monkeypatch):
-    """docs/05's Whisper-on-AWS-spot example, as written there."""
+    """The speech guide's Whisper-on-AWS-spot example, as written there."""
     from pathlib import Path
 
     import yaml
 
     from meritorder.config import build_config
 
-    doc = (Path(__file__).parent.parent / "docs" / "05-gpu-autoscaling.md").read_text()
-    start = doc.index("```yaml\n", doc.index("**Example: Whisper on an AWS L4")) + 8
+    doc = (Path(__file__).parent.parent / "docs" / "guides" / "speech-and-hipaa.md").read_text()
+    start = doc.index("```yaml\n", doc.index("Example: Whisper on an AWS L4")) + 8
     raw = yaml.safe_load(doc[start: doc.index("```\n", start)])
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
     monkeypatch.setenv("AZURE_OPENAI_API_KEY", "k")

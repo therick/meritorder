@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 536" width="960" height="536" role="img" aria-labelledby="t d">
+  <title id="t">Merit Order's processes and what each owns</title>
+  <desc id="d">Harnesses, apps and the web console call the gateway, which handles auth, budgets, routing, translation and metering, and calls API providers and GPU replicas. The gateway, the worker and the GPU controller share Redis and Postgres. The controller starts and stops GPU replicas. ClickHouse, the compressor and the embedder are optional.</desc>
+  <!-- Copy this <style> and <defs> block verbatim into every diagram. Colours come only from these classes.
+       The website re-colours the same classes from its own theme (sync-docs.mjs inlines the SVG). -->
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="536" rx="12"/>
+  <text class="t-title" x="32" y="44">The processes and what each owns</text>
+  <text class="t-muted" x="32" y="68">Gateways answer requests in milliseconds. Slow work runs in the worker and the controller.</text>
+
+  <!-- callers -->
+  <rect class="card" x="32" y="104" width="176" height="64" rx="10"/>
+  <text class="t-strong" x="120" y="132" text-anchor="middle">Harnesses, apps</text>
+  <text class="t-muted" x="120" y="152" text-anchor="middle">OpenAI, Anthropic APIs</text>
+  <rect class="card" x="32" y="184" width="176" height="64" rx="10"/>
+  <text class="t-strong" x="120" y="212" text-anchor="middle">Web console</text>
+  <text class="t-muted" x="120" y="232" text-anchor="middle">/ui/, built on the APIs</text>
+  <line class="line-accent" x1="208" y1="136" x2="238" y2="136" marker-end="url(#arrow-accent)"/>
+  <line class="line-accent" x1="208" y1="216" x2="238" y2="216" marker-end="url(#arrow-accent)"/>
+
+  <!-- gateway -->
+  <rect class="card-accent" x="240" y="104" width="280" height="144" rx="10"/>
+  <text class="t-accent" x="380" y="136" text-anchor="middle">Gateway</text>
+  <text class="t-muted" x="380" y="162" text-anchor="middle">auth, budgets, rate limits</text>
+  <text class="t-muted" x="380" y="182" text-anchor="middle">routing and failover</text>
+  <text class="t-muted" x="380" y="202" text-anchor="middle">translation between APIs</text>
+  <text class="t-muted" x="380" y="222" text-anchor="middle">ledger rows, after the reply</text>
+
+  <!-- to the outside -->
+  <path class="line-accent" d="M520,176 H728"/>
+  <path class="line-accent" d="M728,176 V136 H742" marker-end="url(#arrow-accent)"/>
+  <path class="line-accent" d="M728,176 V216 H742" marker-end="url(#arrow-accent)"/>
+  <rect class="card" x="744" y="104" width="184" height="64" rx="10"/>
+  <text class="t-strong" x="836" y="132" text-anchor="middle">API providers</text>
+  <text class="t-muted" x="836" y="152" text-anchor="middle">chat, speech, images, …</text>
+  <rect class="card" x="744" y="184" width="184" height="64" rx="10"/>
+  <text class="t-strong" x="836" y="212" text-anchor="middle">GPU replicas</text>
+  <text class="t-muted" x="836" y="232" text-anchor="middle">vLLM, SGLang</text>
+
+  <!-- shared state -->
+  <path class="line" d="M380,248 V280"/>
+  <path class="line" d="M340,280 H564"/>
+  <path class="line" d="M340,280 V304"/>
+  <path class="line" d="M564,280 V304"/>
+  <rect class="card" x="240" y="304" width="200" height="64" rx="10"/>
+  <text class="t-strong" x="340" y="332" text-anchor="middle">Redis</text>
+  <text class="t-muted" x="340" y="352" text-anchor="middle">sessions, counters, state</text>
+  <rect class="card" x="464" y="304" width="200" height="64" rx="10"/>
+  <text class="t-strong" x="564" y="332" text-anchor="middle">Postgres</text>
+  <text class="t-muted" x="564" y="352" text-anchor="middle">ledger, config, people</text>
+
+  <path class="line" d="M340,368 V400"/>
+  <path class="line" d="M564,368 V400"/>
+  <path class="line" d="M340,400 H564"/>
+  <path class="line" d="M340,400 V424"/>
+  <path class="line" d="M564,400 V424"/>
+
+  <!-- background processes -->
+  <rect class="card" x="240" y="424" width="200" height="64" rx="10"/>
+  <text class="t-strong" x="340" y="452" text-anchor="middle">Worker</text>
+  <text class="t-muted" x="340" y="472" text-anchor="middle">prices, reports, batches</text>
+  <rect class="card" x="464" y="424" width="200" height="64" rx="10"/>
+  <text class="t-strong" x="564" y="452" text-anchor="middle">GPU controller</text>
+  <text class="t-muted" x="564" y="472" text-anchor="middle">which GPUs run · one active</text>
+
+  <path class="line" d="M664,456 H836 V250" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="848" y="352">starts,</text>
+  <text class="t-muted" x="848" y="370">stops</text>
+
+  <!-- optional -->
+  <rect class="card" x="32" y="304" width="176" height="64" rx="10" stroke-dasharray="4 4"/>
+  <text class="t" x="120" y="332" text-anchor="middle">ClickHouse</text>
+  <text class="t-muted" x="120" y="352" text-anchor="middle">optional ledger copy</text>
+  <rect class="card" x="32" y="424" width="176" height="64" rx="10" stroke-dasharray="4 4"/>
+  <text class="t" x="120" y="452" text-anchor="middle">Compressor, embedder</text>
+  <text class="t-muted" x="120" y="472" text-anchor="middle">optional models</text>
+</svg>

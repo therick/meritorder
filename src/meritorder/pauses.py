@@ -1,4 +1,4 @@
-"""How often sessions pause long enough to lose a 5-minute cache but not an hour's (decision 60, docs/03-routing.md).
+"""How often sessions pause long enough to lose a 5-minute cache but not an hour's (decision 60, docs/guides/routing.md).
 
 A Claude backend set to an hour (decision 53) costs more per write than a 5-minute one, and saves a rebuild each time a
 session comes back after 5 to 60 minutes. ``Router.estimate`` counts that saving from the share of later turns that

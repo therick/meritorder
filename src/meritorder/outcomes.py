@@ -1,4 +1,4 @@
-"""Coding outcomes from traffic the gateway already sees (decision 59, docs/03-routing.md#coding-outcomes).
+"""Coding outcomes from traffic the gateway already sees (decision 59, docs/guides/routing.md#coding-outcomes).
 
 An agent's next request carries the results of the tools its last answer called: the test run, the build, the edit.
 They say whether the answer worked, far more often than a person resending or raising a floor does. ``Tracker.update``

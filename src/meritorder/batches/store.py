@@ -146,7 +146,7 @@ CREATE TABLE IF NOT EXISTS batch_blobs (
 # other is told it's taken (ProviderIdTaken). Also the scan a lookup without a tag makes for the jobs that could own a
 # provider job (submitting, no provider id yet). A database that already has two jobs following one provider job (the
 # race this closes) stops at this migration with Postgres' "could not create unique index", naming the pair: see
-# docs/02-request-flow.md#batches-work-that-can-wait for how to settle it.
+# docs/reference/request-flow.md#batches-work-that-can-wait for how to settle it.
 BATCH_SCHEMA_31 = """
 CREATE UNIQUE INDEX IF NOT EXISTS batch_jobs_provider ON batch_jobs (backend, provider_id) WHERE provider_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS batch_jobs_intents ON batch_jobs (backend, created_at) WHERE status = 'submitting' AND provider_id IS NULL;

@@ -15,7 +15,7 @@ function GoogleGroups({ gg, set, toggle }: { gg: Doc | undefined; set: (path: st
         Google's tokens carry no groups, so the gateway asks Google's Cloud Identity API which groups each person is in, nested groups
         included: at sign-in, and again while they use the gateway, so a removal takes effect. Map groups by address in the group lists
         above. The gateway calls as a service account that has the Groups Reader admin role (Google Admin console → Account → Admin
-        roles), with a read-only scope and no domain-wide delegation. Setup steps: docs/06-auth-and-spend.md.
+        roles), with a read-only scope and no domain-wide delegation. Setup steps: docs/guides/access-and-budgets.md.
       </Text>
       {gg && (
         <SimpleGrid cols={{ base: 1, sm: 2 }}>

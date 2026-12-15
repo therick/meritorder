@@ -1,4 +1,4 @@
-"""Where a request's data goes, and a caller's policy about it (decision 72, docs/06-auth-and-spend.md#data-policy).
+"""Where a request's data goes, and a caller's policy about it (decision 72, docs/guides/security.md#data-policy).
 
 Each backend has a provider (who receives what's sent: anthropic, bedrock, azure_openai, vertex...) and two facts the
 operator states from their agreement with it: whether it keeps no prompts or outputs (zero retention) and whether it may
@@ -16,7 +16,7 @@ naming the rule. If a route the policy allows is only down or busy, that's an ou
 model the policy allows, and otherwise the answer is a 503 (with Retry-After) that names the routes the policy left out.
 GET /v1/routes lists each named route's candidates with these facts, so a caller can check its policy before sending.
 
-HIPAA (docs/06-auth-and-spend.md#hipaa): a backend is HIPAA-eligible only when the operator says so (``hipaa: true``:
+HIPAA (docs/guides/speech-and-hipaa.md): a backend is HIPAA-eligible only when the operator says so (``hipaa: true``:
 covered by a BAA they signed, for a service the provider lists as HIPAA-eligible); never from its provider's name, and a
 self-hosted one no more than any other, since the infrastructure under it may not be covered. ``X-MeritOrder-HIPAA:
 required``, or a team's ``data_policy.hipaa: required``, keeps the request to such backends, and the gateway keeps no

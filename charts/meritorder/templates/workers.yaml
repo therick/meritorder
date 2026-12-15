@@ -48,7 +48,7 @@ spec:
           image: {{ include "meritorder.image" $ }}{{ $v.imageSuffix | default "" }}
           {{- include "meritorder.containerCommon" $ctr | nindent 10 }}
           {{- if $metrics }}
-          {{- /* The batch requests the worker settles, as Prometheus metrics (docs/08-reporting.md#prometheus-and-grafana). */}}
+          {{- /* The batch requests the worker settles, as Prometheus metrics (docs/guides/reporting.md#prometheus-and-grafana). */}}
           ports:
             - name: metrics
               containerPort: {{ $v.metricsPort }}

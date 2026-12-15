@@ -1,4 +1,4 @@
-"""What was spent, with GPU time counted the way the GPUs bill it (docs/08-reporting.md, decision 64).
+"""What was spent, with GPU time counted the way the GPUs bill it (docs/guides/reporting.md, decision 64).
 
 A request served on a self-hosted GPU carries a share of the GPU's price in the ledger (pricing.chargeback: its tokens at
 the deployment's capacity, at the hourly price). That share is what its team and its person are charged, and what their

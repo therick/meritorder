@@ -52,7 +52,7 @@ const DEMO_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsaf
 // comments, so rollup-plugin-license writes every bundled package's license and NOTICE text to third-party-notices.txt
 // beside it (served at /ui/third-party-notices.txt, linked from the console's footer).
 //
-// `--mode demo` builds the static demo instead (docs/07-deployment.md#the-console-demo): the console with sample data and
+// `--mode demo` builds the static demo instead (docs/guides/deployment.md#the-console-demo): the console with sample data and
 // no gateway, into ui/dist-demo, served from DEMO_BASE (default /, as on its own domain; /meritorder/ for a project page).
 export default defineConfig(({ mode }) => {
   const demo = mode === "demo";

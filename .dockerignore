@@ -4,7 +4,6 @@
 **/__pycache__
 **/*.pyc
 .pytest_cache
-docs/html
 tests
 ui/node_modules
 src/meritorder/ui_dist

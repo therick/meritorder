@@ -224,7 +224,7 @@ def test_the_chart_and_compose_give_a_gateway_time_to_stop():
     the chart waits (preStop) for the Service to stop sending the pod requests. (CI renders the chart with helm.)
 
     Compose runs one gateway, and one that's stopping takes no new requests for as long as a stream is open: its
-    shutdown time is a minute, not the chart's ten (docs/07-deployment.md, "Stopping a gateway")."""
+    shutdown time is a minute, not the chart's ten (docs/guides/deployment.md, "Stopping a gateway")."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
@@ -241,6 +241,6 @@ def test_the_chart_and_compose_give_a_gateway_time_to_stop():
     assert gateway["stop_grace_period"] == "${MERITORDER_STOP_GRACE_PERIOD:-90s}"
     assert gateway["environment"]["MERITORDER_SHUTDOWN_SECONDS"] == "${MERITORDER_SHUTDOWN_SECONDS:-60}"
     assert 90 >= 60 + 30  # room for the drain: the cut streams' rows, then the rows that were waiting (10 s each at most)
-    doc = (root / "docs/07-deployment.md").read_text()
+    doc = (root / "docs/guides/deployment.md").read_text()
     assert "One gateway (Compose)" in doc and "`MERITORDER_STOP_GRACE_PERIOD=10m`" in doc
     assert "MERITORDER_SHUTDOWN_SECONDS=60 " in (root / ".env.example").read_text()

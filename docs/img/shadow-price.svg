@@ -1,43 +1,95 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 360" width="680" height="360" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-  <title>Shadow price vs replica load</title>
-  <desc>The fraction of the API price a self-hosted token costs in routing: 2% up to 60% load (routing.shadow_floor, routing.shadow_knee), then rising with the square of the load past the knee, reaching the API price at 100%. At 100% the replica takes nothing new while another route has room.</desc>
-  <!-- Solid background so the chart reads the same in GitHub's light and dark themes. -->
-  <rect width="680" height="360" rx="8" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 392" width="880" height="392" role="img" aria-labelledby="sp-title sp-desc">
+  <title id="sp-title">Shadow price vs replica load</title>
+  <desc id="sp-desc">The share of the API price a self-hosted token costs in routing: 2% up to 60% load (routing.shadow_floor, routing.shadow_knee), then rising with the square of the load past the knee: 27% at 80%, 57% at 90%, the full API price at 100%. At 100% the replica takes nothing new while another route has room; otherwise the request queues in vLLM, up to max_waiting.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="880" height="392" rx="12"/>
+  <text class="t-title" x="40" y="40">Shadow price of a GPU token</text>
+  <text class="t-muted" x="40" y="62">A share of the route's API-equivalent price, by replica load</text>
 
-  <!-- zones: 0-60%, 60-100%, full -->
-  <rect x="80" y="40" width="288" height="240" fill="#e8f5ec"/>
-  <rect x="368" y="40" width="192" height="240" fill="#fff6e0"/>
-  <rect x="560" y="40" width="100" height="240" fill="#fde8e8"/>
-  <text x="224" y="62" text-anchor="middle" font-size="13" fill="#1e6b3a" font-weight="600">Headroom: 2% of the API price</text>
-  <text x="464" y="62" text-anchor="middle" font-size="13" fill="#8a5a00" font-weight="600">Filling up</text>
-  <text x="610" y="62" text-anchor="middle" font-size="13" fill="#9b1c1c" font-weight="600">Full</text>
+  <rect class="card-muted" x="96" y="96" width="336" height="216"/>
+  <rect class="card-warn" x="432" y="96" width="224" height="216"/>
+  <rect class="card-warn" x="672" y="96" width="176" height="216" rx="10"/>
+  <text class="t-strong" x="264" y="88" text-anchor="middle">Headroom</text>
+  <text class="t-warn" x="544" y="88" text-anchor="middle">Filling up</text>
+  <text class="t-warn" x="760" y="88" text-anchor="middle">Full</text>
 
-  <!-- API price reference (multiplier 1.0) -->
-  <line x1="80" y1="90" x2="560" y2="90" stroke="#555555" stroke-width="1.5" stroke-dasharray="6 5"/>
-  <text x="86" y="112" font-size="12" fill="#333333">API price of the same model (1.0)</text>
+  <line class="line-muted" x1="96" y1="112" x2="656" y2="112"/>
+  <text class="t-muted" x="108" y="134">API price of the same model</text>
 
-  <!-- axes -->
-  <line x1="80" y1="280" x2="660" y2="280" stroke="#333333" stroke-width="1.5"/>
-  <line x1="80" y1="280" x2="80" y2="35" stroke="#333333" stroke-width="1.5"/>
-  <text x="370" y="330" text-anchor="middle" font-size="13" fill="#333333">Replica load: vLLM's KV-cache use (85%+ when requests queue), or in-flight / max_concurrency</text>
-  <text x="34" y="175" text-anchor="middle" font-size="13" fill="#333333" transform="rotate(-90 34 175)">Share of the API price</text>
-  <text x="80" y="298" text-anchor="middle" font-size="12" fill="#555555">0%</text>
-  <text x="368" y="298" text-anchor="middle" font-size="12" fill="#555555">60% (knee)</text>
-  <text x="464" y="298" text-anchor="middle" font-size="12" fill="#555555">80%</text>
-  <text x="560" y="298" text-anchor="middle" font-size="12" fill="#555555">100%</text>
-  <text x="72" y="280" text-anchor="end" font-size="11" fill="#555555">0</text>
-  <text x="72" y="94" text-anchor="end" font-size="11" fill="#555555">1</text>
+  <line class="line" x1="96" y1="312" x2="656" y2="312"/>
+  <line class="line" x1="96" y1="312" x2="96" y2="96"/>
+  <text class="t-muted" x="88" y="116" text-anchor="end">100%</text>
+  <text class="t-muted" x="88" y="316" text-anchor="end">0</text>
+  <text class="t-muted" x="96" y="334" text-anchor="middle">0%</text>
+  <text class="t-muted" x="432" y="334" text-anchor="middle">60% (knee)</text>
+  <text class="t-muted" x="544" y="334" text-anchor="middle">80%</text>
+  <text class="t-muted" x="600" y="334" text-anchor="middle">90%</text>
+  <text class="t-muted" x="656" y="334" text-anchor="middle">100%</text>
+  <text class="t" x="376" y="368" text-anchor="middle">Replica load: KV-cache use, or in-flight ÷ max_concurrency</text>
+  <text class="t" x="48" y="204" text-anchor="middle" transform="rotate(-90 48 204)">Share of API price</text>
 
-  <!-- curve: 0.02 below the knee, then 0.02 + 0.98 x ((load - 0.6) / 0.4)^2 -->
-  <path d="M80.0 276.2 L368.0 276.2 L377.6 275.7 L387.2 274.3 L396.8 272.0 L406.4 268.8 L416.0 264.6 L425.6 259.4 L435.2 253.4 L444.8 246.4 L454.4 238.5 L464.0 229.6 L473.6 219.9 L483.2 209.2 L492.8 197.5 L502.4 185.0 L512.0 171.5 L521.6 157.0 L531.2 141.7 L540.8 125.4 L550.4 108.2 L560.0 90.0"
-        fill="none" stroke="#2457c5" stroke-width="3.5" stroke-linejoin="round"/>
-  <circle cx="464" cy="229.6" r="4" fill="#2457c5"/>
-  <text x="472" y="236" font-size="11" fill="#1d3f8f">27% at 80%</text>
-  <circle cx="512" cy="171.5" r="4" fill="#2457c5"/>
-  <text x="502" y="166" text-anchor="end" font-size="11" fill="#1d3f8f">57% at 90%</text>
-  <circle cx="560" cy="90" r="5" fill="#c0392b"/>
-  <text x="610" y="130" text-anchor="middle" font-size="11" fill="#9b1c1c">nothing new while</text>
-  <text x="610" y="145" text-anchor="middle" font-size="11" fill="#9b1c1c">another route</text>
-  <text x="610" y="160" text-anchor="middle" font-size="11" fill="#9b1c1c">has room; else it</text>
-  <text x="610" y="175" text-anchor="middle" font-size="11" fill="#9b1c1c">queues (max_waiting)</text>
+  <path class="line-accent" stroke-width="3" stroke-linejoin="round" d="M96 308.0 L432.0 308.0 L437.6 307.9 L443.2 307.5 L448.8 306.9 L454.4 306.0 L460.0 304.9 L465.6 303.6 L471.2 302.0 L476.8 300.2 L482.4 298.1 L488.0 295.8 L493.6 293.2 L499.2 290.4 L504.8 287.3 L510.4 284.0 L516.0 280.4 L521.6 276.6 L527.2 272.6 L532.8 268.3 L538.4 263.8 L544.0 259.0 L549.6 254.0 L555.2 248.7 L560.8 243.2 L566.4 237.4 L572.0 231.4 L577.6 225.2 L583.2 218.7 L588.8 212.0 L594.4 205.0 L600.0 197.8 L605.6 190.3 L611.2 182.6 L616.8 174.6 L622.4 166.4 L628.0 157.9 L633.6 149.2 L639.2 140.3 L644.8 131.1 L650.4 121.7 L656.0 112.0"/>
+  <text class="t-accent" x="264" y="292" text-anchor="middle">2% of the API price</text>
+  <circle class="fill-accent" cx="544" cy="259" r="4.5"/>
+  <text class="t-accent" x="556" y="278">27% at 80%</text>
+  <circle class="fill-accent" cx="600" cy="197.8" r="4.5"/>
+  <text class="t-accent" x="588" y="194" text-anchor="end">57% at 90%</text>
+  <circle class="fill-warn" cx="656" cy="112" r="5.5"/>
+
+  <text class="t" x="760" y="176" text-anchor="middle">Takes nothing new</text>
+  <text class="t" x="760" y="196" text-anchor="middle">while another route</text>
+  <text class="t" x="760" y="216" text-anchor="middle">has room</text>
+  <text class="t-muted" x="760" y="248" text-anchor="middle">Else it queues in vLLM,</text>
+  <text class="t-muted" x="760" y="268" text-anchor="middle">up to <tspan class="mono">max_waiting</tspan></text>
 </svg>

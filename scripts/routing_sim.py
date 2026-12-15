@@ -1,4 +1,4 @@
-"""Offline routing simulator and scorecard (docs/03-routing.md#how-we-measure-routing). No model calls, no spend.
+"""Offline routing simulator and scorecard (docs/guides/routing.md#how-we-measure-routing). No model calls, no spend.
 
     uv run python scripts/routing_sim.py run                       # every strategy, the oracle, sensitivity: docs/routing-eval/
     uv run python scripts/routing_sim.py run --tasks 2000 --html   # a bigger run, with a static HTML report

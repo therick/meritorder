@@ -1,4 +1,4 @@
-"""Expected total cost to finish a task, and the chance of success it rests on (decision 62, docs/03-routing.md#expected-total-cost).
+"""Expected total cost to finish a task, and the chance of success it rests on (decision 62, docs/guides/routing.md#expected-total-cost-to-finish-the-task).
 
 With ``routing.model_choice: expected_cost`` an `auto` task goes to the model with the lowest expected cost to finish it:
 

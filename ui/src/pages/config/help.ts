@@ -1,7 +1,7 @@
 /**
  * What every configuration setting does, shown as the "?" tooltip next to its field. Kept in one place so the
  * wording stays consistent and is easy to review against the gateway's behavior (src/meritorder/config.py and
- * docs/10-how-it-decides.md). `backticks` render as code. Defaults here must match config.py.
+ * docs/reference/how-it-decides.md). `backticks` render as code. Defaults here must match config.py.
  */
 
 export const SECTION = {
@@ -284,7 +284,7 @@ export const ACCESS = {
   budget_usd_month: "This key's own monthly limit, replacing its team's per-person limit. Blank: the team's.",
 } as const;
 
-/** reporting.clickhouse (ClickHouseConfig in config.py; docs/08-reporting.md, "Storage and scale"). */
+/** reporting.clickhouse (ClickHouseConfig in config.py; docs/guides/reporting.md, "Storage and scale"). */
 export const REPORTING = {
   section: "Where the ledger lives and which store answers reports. Postgres holds every request and always answers budgets and the request list. With ClickHouse set up, the worker copies each new request there, and reports over more than 7 days and tag breakdowns read the copy once it covers their range. If ClickHouse is down or behind, Postgres answers.",
   url: "ClickHouse's HTTP interface: `http://clickhouse:8123`, or `https://<host>:8443` for ClickHouse Cloud. The shipped config reads `MERITORDER_CLICKHOUSE_URL`; while it's empty, ClickHouse is off.",

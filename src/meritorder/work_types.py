@@ -1,4 +1,4 @@
-"""The default work types (decision 78, docs/08-reporting.md#work-types): what a task asks for, for reports.
+"""The default work types (decision 78, docs/guides/reporting.md#work-types): what a task asks for, for reports.
 
 Each type has a description (what the labeling model reads, and the embedding classifier's first example), examples
 (the embedding classifier compares a task's first prompt with them), wording rules (regular expressions, case-insensitive,

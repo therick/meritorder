@@ -1,4 +1,4 @@
-"""Rerank: ``POST /v1/rerank`` and ``POST /v2/rerank`` (decision 86, docs/03-routing.md#rerank).
+"""Rerank: ``POST /v1/rerank`` and ``POST /v2/rerank`` (decision 86, docs/guides/routing.md#text-to-speech-images-and-rerank).
 
 The rerank API most clients speak (Cohere's v2, which Jina, vLLM, OpenRouter and LiteLLM share): ``model``, ``query``,
 ``documents`` (strings, or ``{"text": ...}``), ``top_n``, ``return_documents``, ``max_tokens_per_doc``. The reply is
