@@ -80,7 +80,7 @@ jobs:
           cosign sign --yes "${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}"
           cosign sign --yes "${{ steps.image.outputs.name }}@${{ steps.build-gpu.outputs.digest }}"
           cosign sign --yes "${{ steps.image.outputs.name }}@${{ steps.build-compressor.outputs.digest }}"
-      # What users run (docs/07-deployment.md#verifying-an-image): each signature, from this workflow on a v* tag, and each
+      # What users run (docs/guides/deployment.md#verifying-an-image): each signature, from this workflow on a v* tag, and each
       # image's SBOM and provenance attached. A release whose images don't verify fails here.
       - name: Verify the signatures and attestations
         env:

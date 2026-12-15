@@ -1,4 +1,4 @@
-"""Checking the ledger against providers' own cost data (docs/08-reporting.md, "Checking costs against the bills").
+"""Checking the ledger against providers' own cost data (docs/guides/reporting.md, "Checking costs against the bills").
 
 The worker fetches every configured source every ``billing.refresh_hours``: the last ``lookback_days`` each time, since
 providers restate recent days. A fetch replaces that range's stored lines, so a restated day replaces the old one. An

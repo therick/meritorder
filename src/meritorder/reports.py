@@ -1,4 +1,4 @@
-"""Reports API (docs/08-reporting.md). Metadata only; never prompt content.
+"""Reports API (docs/guides/reporting.md). Metadata only; never prompt content.
 
 Who sees what:
 * user       -> their own usage
@@ -131,7 +131,7 @@ def request_filter(
     cache_hit: bool | None = Query(None, description="read the prompt cache, or served from the response cache"),
     failover: bool | None = Query(None, description="another route was tried first and failed"),
 ) -> RequestFilter:
-    """The Requests view's filters (docs/08-reporting.md). `user` and `team` are clamped to the caller's role after this."""
+    """The Requests view's filters (docs/guides/reporting.md). `user` and `team` are clamped to the caller's role after this."""
     tags: dict[str, str | None] = {}
     for t in tag:
         m = _TAG_FILTER.match(t.strip())
@@ -403,11 +403,11 @@ def build_router(gateway) -> APIRouter:
                                      serve.weights_cache_infra, serve.weights_cache_gb, serve.weights_cache_usd_per_gb_month)
                                  if serve.weights_cache == "volume" else None,
                                  "kubernetes": kube_spec(serve) if serve.provisioner == "kubernetes" else None,
-                                 # Keep-warm windows (docs/05-gpu-autoscaling.md#schedules); the record's `schedule` says
+                                 # Keep-warm windows (docs/guides/gpus.md#schedules); the record's `schedule` says
                                  # what they mean now and when that changes next.
                                  "schedule": [w.model_dump() for w in serve.schedule],
                                  "holidays": [d.isoformat() for d in serve.holidays], "schedule_outside": serve.schedule_outside,
-                                 # Spot math inputs (docs/05-gpu-autoscaling.md#spot-math); the record's `spot` has the math.
+                                 # Spot math inputs (docs/guides/gpus.md#spot-math); the record's `spot` has the math.
                                  "spot_interruption_per_hour": serve.spot_interruption_per_hour,
                                  "on_demand_fallback": serve.on_demand_fallback,
                                  "kind": (gateway.cfg.model(serve.model).kind if gateway.cfg.model(serve.model) else None),
@@ -705,7 +705,7 @@ def build_router(gateway) -> APIRouter:
                     end: str | None = Query(None, description="YYYY-MM-DD, exclusive (default: tomorrow)"),
                     by: Literal["day", "month"] = "day"):
         """What the ledger recorded against what each provider billed, by day (or month), provider and model; the bill lines that
-        matched no model, and why; GPU time against the cloud bills; and spend no bill covers (docs/08-reporting.md)."""
+        matched no model, and why; GPU time against the cloud bills; and spend no bill covers (docs/guides/reporting.md)."""
         return await bills_report(request, start, end, by)
 
     @router.get("/bills.csv")
@@ -839,7 +839,7 @@ def build_router(gateway) -> APIRouter:
                        cursor: str | None = Query(None, description="`next` or `prev` from the page before"),
                        sort: SORTS = "time", order: Literal["desc", "asc"] = "desc"):
         """The ledger a page at a time, newest first unless sorted otherwise, with the Requests view's filters
-        (docs/08-reporting.md). Keyset paging on (sort value, ts, id): `next` and `prev` are opaque cursors, and rows
+        (docs/guides/reporting.md). Keyset paging on (sort value, ts, id): `next` and `prev` are opaque cursors, and rows
         written meanwhile never shift a page. `total` is exact up to 10,000 rows and the planner's estimate past that
         (`total_exact` false)."""
         f = await requests_scope(request, f, sort)

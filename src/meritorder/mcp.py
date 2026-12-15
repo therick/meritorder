@@ -1,4 +1,4 @@
-"""The MCP gateway (decision 75, docs/06-auth-and-spend.md#mcp-gateway): agents reach MCP tool servers through Merit Order.
+"""The MCP gateway (decision 75, docs/guides/security.md#mcp-gateway): agents reach MCP tool servers through Merit Order.
 
 An operator registers each server once (``mcp.servers``), with the gateway's credential for it. Agents connect to
 ``/mcp/<server>`` with their Merit Order key, as they do for models, so the same people, teams and roles apply:

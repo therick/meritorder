@@ -1,4 +1,4 @@
-"""Eval runner: measure each model's quality on graded tasks (docs/11-evals.md).
+"""Eval runner: measure each model's quality on graded tasks (docs/guides/evals.md).
 
 Results turn into measured quality scores on the scale `auto` routing uses (1-5, one decimal, the best model 5):
 for each task type, 5 x (a model's pass rate on hard tasks, levels 4 and 5 / the best measured model's), with a 90%

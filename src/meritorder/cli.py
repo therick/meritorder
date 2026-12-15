@@ -196,7 +196,7 @@ def cmd_clickhouse(args) -> None:
         try:
             cfg = await ConfigFollower(store, path=args.config).current()
             if cfg.reporting.clickhouse is None:
-                raise SystemExit("reporting.clickhouse isn't set (or its url is empty): see docs/08-reporting.md, \"Storage and scale\"")
+                raise SystemExit("reporting.clickhouse isn't set (or its url is empty): see docs/guides/reporting.md, \"Storage and scale\"")
             store.use_clickhouse(cfg.reporting.clickhouse)
             rep = store.clickhouse
             if args.ch_cmd == "status":
@@ -414,7 +414,7 @@ def _bills(gateway: str, key: str, args) -> None:
 
     print(f"Ledger against bills, {rep['start']} to {rep['end']} (totals cover settled days only)")
     if not rep["sources"]:
-        print("  no bill sources configured (billing.sources; docs/08-reporting.md)")
+        print("  no bill sources configured (billing.sources; docs/guides/reporting.md)")
     for s in rep["sources"]:
         t = s["settled"]
         state = "ok" if s["ok"] else f"failed: {s['error']}" if s["ok"] is False else "not fetched yet"

@@ -38,7 +38,7 @@ class ResponseCacheConfig(BaseModel):
 
 def wanted(cfg: ResponseCacheConfig, headers: dict[str, str]) -> bool:
     if datapolicy.no_content_kept(datapolicy.from_headers(headers)):
-        return False  # HIPAA (docs/06-auth-and-spend.md#hipaa): no copy of a reply is kept, whatever the team or the caller asks
+        return False  # HIPAA (docs/guides/speech-and-hipaa.md): no copy of a reply is kept, whatever the team or the caller asks
     h = (headers.get("x-meritorder-cache") or "").lower()
     if h == "off":
         return False

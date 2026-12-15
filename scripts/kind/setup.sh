@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Kubernetes GPU provisioner on a kind cluster without GPUs (docs/05-gpu-autoscaling.md#checked-on-kind):
+# The Kubernetes GPU provisioner on a kind cluster without GPUs (docs/guides/gpus.md#checked-on-kind):
 # KServe in Standard mode, the Gateway API Inference Extension's InferencePool for llm-d, a vLLM stand-in
 # (scripts/fake_vllm.py) on a node that advertises fake nvidia.com/gpu, and Merit Order from its Helm chart with the
 # controller in the cluster. Then `python scripts/kind/check.py` runs the checks.

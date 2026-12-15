@@ -1,4 +1,4 @@
-"""Throughput with each request-path feature on, against zero-latency mock backends (docs/07-deployment.md).
+"""Throughput with each request-path feature on, against zero-latency mock backends (docs/guides/deployment.md).
 
     uv run python scripts/bench_load.py all [--seconds 20] [--processes 1] [--out results.json]
     uv run python scripts/bench_load.py serve --feature compression-model --port 18100   # one gateway, to load by hand
@@ -86,7 +86,8 @@ def agent_body(marker: str = "") -> dict:
     """An agent's turn with 12 tool results (about 100k characters, 28k tokens) and 8 tools: docs pages (prose), source
     files, and a test log with terminal colours and repeated lines (what the rules shorten). ``marker`` goes into the
     last result, so each request can bring a new one."""
-    docs = _read("docs/09-decisions.md") + _read("docs/00-how-it-all-works.md")
+    docs = "".join(_read(os.path.join("docs/decisions", f)) for f in sorted(os.listdir(os.path.join(ROOT, "docs/decisions")))
+                   if f[:3].isdigit()) + _read("docs/concepts.md")
     code = _read("src/meritorder/router.py")
     log = "".join(f"\x1b[32mPASSED\x1b[0m tests/test_router.py::test_case_{i % 7}  \n" for i in range(160))
     results = []

@@ -1,4 +1,4 @@
-"""The request pipeline (docs/02-request-flow.md).
+"""The request pipeline (docs/reference/request-flow.md).
 
 auth -> budget -> session -> route -> shape/translate -> backend (with fallback)
 -> stream back -> account (ledger, spend counters, session metadata).
@@ -195,7 +195,7 @@ def check_service_tier(body: dict) -> None:
 # Request fields that raise every token price at the provider, and the values of each that don't: Claude's US-only
 # inference (``inference_geo: us``, 1.1 x) and fast mode (``speed: fast``). Like a priority tier they'd be billed above
 # what the ledger and the limits count, so a request with one goes only to a route that says what it multiplies the
-# price by (``price.option_multipliers``), and is refused where none does (docs/09-decisions.md, "What a provider bills on top of tokens").
+# price by (``price.option_multipliers``), and is refused where none does (docs/decisions/104-extra-billed-items-need-price.md).
 PRICE_OPTIONS = {"inference_geo": {"global"}, "speed": {"standard"}}
 
 

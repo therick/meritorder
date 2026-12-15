@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 368" width="800" height="368" role="img" aria-labelledby="concepts-baseload-peakers-title concepts-baseload-peakers-desc">
+  <title id="concepts-baseload-peakers-title">Your GPUs as baseload, APIs as peakers, over one day</title>
+  <desc id="concepts-baseload-peakers-desc">A day's load on one model. From about 9:00, once demand pays for a replica for 10 minutes, your GPU serves the steady part of the load up to its capacity. Everything above that, and the whole night when the GPU is off, goes to the APIs. Around 19:00 demand falls below break-even and the GPU drains.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="800" height="368" rx="12"/>
+
+  <text class="t-title" x="32" y="40">One day of load on one model</text>
+  <text class="t-muted" x="32" y="62">GPU takes the steady part; APIs take the rest</text>
+
+  <path class="fill-muted" d="M72.0,288 L72.0,260.0 L79.3,260.3 L86.7,260.8 L94.0,261.4 L101.3,262.0 L108.7,262.6 L116.0,263.2 L123.3,263.7 L130.7,264.0 L138.0,264.2 L145.3,264.4 L152.7,264.6 L160.0,264.6 L167.3,264.6 L174.7,264.5 L182.0,264.3 L189.3,264.0 L196.7,263.6 L204.0,263.2 L211.3,262.7 L218.7,262.1 L226.0,261.4 L233.3,260.5 L240.7,259.4 L248.0,258.0 L255.3,255.0 L262.7,251.4 L270.0,246.6 L277.3,240.0 L284.7,230.7 L292.0,219.4 L299.3,207.3 L306.7,196.0 L314.0,185.2 L321.3,174.5 L328.7,164.5 L336.0,156.0 L343.3,149.6 L350.7,144.8 L358.0,140.5 L365.3,136.0 L372.7,129.9 L380.0,123.0 L387.3,117.6 L394.7,116.0 L402.0,120.8 L409.3,130.0 L416.7,139.2 L424.0,144.0 L431.3,142.3 L438.7,136.8 L446.0,129.8 L453.3,124.0 L460.7,119.1 L468.0,114.0 L475.3,109.9 L482.7,108.0 L490.0,109.1 L497.3,112.5 L504.7,116.6 L512.0,120.0 L519.3,122.0 L526.7,123.5 L534.0,125.3 L541.3,128.0 L548.7,132.0 L556.0,136.8 L563.3,142.2 L570.7,148.0 L578.0,154.4 L585.3,161.5 L592.7,168.8 L600.0,176.0 L607.3,183.0 L614.7,190.0 L622.0,197.0 L629.3,204.0 L636.7,211.3 L644.0,218.8 L651.3,225.8 L658.7,232.0 L666.0,237.0 L673.3,241.2 L680.7,244.8 L688.0,248.0 L695.3,250.7 L702.7,252.8 L710.0,254.5 L717.3,256.0 L724.7,256.7 L732.0,257.4 L739.3,258.0 L746.7,258.5 L754.0,259.0 L761.3,259.4 L768.7,259.7 L776.0,260.0 L776.0,288 Z"/>
+  <path class="fill-soft" d="M336.0,288 L336.0,176.0 L343.3,176.0 L350.7,176.0 L358.0,176.0 L365.3,176.0 L372.7,176.0 L380.0,176.0 L387.3,176.0 L394.7,176.0 L402.0,176.0 L409.3,176.0 L416.7,176.0 L424.0,176.0 L431.3,176.0 L438.7,176.0 L446.0,176.0 L453.3,176.0 L460.7,176.0 L468.0,176.0 L475.3,176.0 L482.7,176.0 L490.0,176.0 L497.3,176.0 L504.7,176.0 L512.0,176.0 L519.3,176.0 L526.7,176.0 L534.0,176.0 L541.3,176.0 L548.7,176.0 L556.0,176.0 L563.3,176.0 L570.7,176.0 L578.0,176.0 L585.3,176.0 L592.7,176.0 L600.0,176.0 L607.3,183.0 L614.7,190.0 L622.0,197.0 L629.3,204.0 L629.3,288 Z"/>
+  <path class="line" d="M72.0,260.0 L79.3,260.3 L86.7,260.8 L94.0,261.4 L101.3,262.0 L108.7,262.6 L116.0,263.2 L123.3,263.7 L130.7,264.0 L138.0,264.2 L145.3,264.4 L152.7,264.6 L160.0,264.6 L167.3,264.6 L174.7,264.5 L182.0,264.3 L189.3,264.0 L196.7,263.6 L204.0,263.2 L211.3,262.7 L218.7,262.1 L226.0,261.4 L233.3,260.5 L240.7,259.4 L248.0,258.0 L255.3,255.0 L262.7,251.4 L270.0,246.6 L277.3,240.0 L284.7,230.7 L292.0,219.4 L299.3,207.3 L306.7,196.0 L314.0,185.2 L321.3,174.5 L328.7,164.5 L336.0,156.0 L343.3,149.6 L350.7,144.8 L358.0,140.5 L365.3,136.0 L372.7,129.9 L380.0,123.0 L387.3,117.6 L394.7,116.0 L402.0,120.8 L409.3,130.0 L416.7,139.2 L424.0,144.0 L431.3,142.3 L438.7,136.8 L446.0,129.8 L453.3,124.0 L460.7,119.1 L468.0,114.0 L475.3,109.9 L482.7,108.0 L490.0,109.1 L497.3,112.5 L504.7,116.6 L512.0,120.0 L519.3,122.0 L526.7,123.5 L534.0,125.3 L541.3,128.0 L548.7,132.0 L556.0,136.8 L563.3,142.2 L570.7,148.0 L578.0,154.4 L585.3,161.5 L592.7,168.8 L600.0,176.0 L607.3,183.0 L614.7,190.0 L622.0,197.0 L629.3,204.0 L636.7,211.3 L644.0,218.8 L651.3,225.8 L658.7,232.0 L666.0,237.0 L673.3,241.2 L680.7,244.8 L688.0,248.0 L695.3,250.7 L702.7,252.8 L710.0,254.5 L717.3,256.0 L724.7,256.7 L732.0,257.4 L739.3,258.0 L746.7,258.5 L754.0,259.0 L761.3,259.4 L768.7,259.7 L776.0,260.0"/>
+  <line class="line-muted" x1="336.0" y1="176.0" x2="629.3" y2="176.0"/>
+  <line class="line" x1="72" y1="288" x2="776" y2="288"/>
+
+  <line class="line-accent" x1="336.0" y1="80" x2="336.0" y2="288"/>
+  <line class="line-accent" x1="629.3" y1="80" x2="629.3" y2="288"/>
+  <text class="t-accent" x="328.0" y="86" text-anchor="end">GPU starts</text>
+  <text class="t-accent" x="637.3" y="86">GPU drains</text>
+
+  <text class="t-strong" x="482.7" y="230.0" text-anchor="middle">Your GPU: baseload</text>
+  <text class="t-muted" x="482.7" y="250.0" text-anchor="middle">~2% of API price while it has room</text>
+  <text class="t" x="174.7" y="224.0" text-anchor="middle">APIs</text>
+  <text class="t-muted" x="174.7" y="242.0" text-anchor="middle">GPU off at night</text>
+  <text class="t" x="705.6" y="208.0" text-anchor="middle">APIs</text>
+  <text class="t-muted" x="705.6" y="226.0" text-anchor="middle">after it drains</text>
+  <text class="t-muted" x="344.0" y="168.0">replica capacity</text>
+
+  <text class="t-muted" x="72.0" y="312" text-anchor="start">00:00</text>
+  <text class="t-muted" x="248.0" y="312" text-anchor="middle">06:00</text>
+  <text class="t-muted" x="424.0" y="312" text-anchor="middle">12:00</text>
+  <text class="t-muted" x="600.0" y="312" text-anchor="middle">18:00</text>
+  <text class="t-muted" x="776.0" y="312" text-anchor="end">24:00</text>
+
+  <rect class="fill-soft" x="72" y="336" width="14" height="10" rx="2"/>
+  <text class="t-muted" x="94" y="345">served by your GPU</text>
+  <rect class="fill-muted" x="250" y="336" width="14" height="10" rx="2"/>
+  <text class="t-muted" x="272" y="345">served by APIs (peaks and overflow)</text>
+</svg>

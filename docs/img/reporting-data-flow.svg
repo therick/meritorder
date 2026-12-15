@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 464" width="900" height="464" role="img" aria-labelledby="t d">
+  <title id="t">Where the numbers come from</title>
+  <desc id="d">The gateway writes one ledger row per request to Postgres, partitioned by month. The reports API reads the ledger and serves the console, the CLI and alerts, and exports to S3 as CSV, JSON lines or Parquet. The worker keeps an hourly rollup, sends digests and compares the ledger with providers' bills, fetched every 6 hours. Optionally it copies the ledger to ClickHouse every 30 seconds, which answers ranges over 7 days. The gateway also exports Prometheus metrics and OpenTelemetry traces.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="900" height="464" rx="12"/>
+  <text class="t-title" x="32" y="44" text-anchor="start">Where the numbers come from</text>
+  <text class="t-muted" x="32" y="68" text-anchor="start">One ledger row per request. Never any prompt or response text.</text>
+  <rect class="card" x="32" y="136" width="168" height="72" rx="10"/>
+  <text class="t-strong" x="116.0" y="166.0" text-anchor="middle">Gateway</text>
+  <text class="t-muted" x="116.0" y="188.0" text-anchor="middle">every request</text>
+  <path class="line-accent" d="M200,172 H248" marker-end="url(#arrow-accent)"/>
+  <rect class="card-accent" x="248" y="136" width="192" height="72" rx="10"/>
+  <text class="t-accent" x="344.0" y="166.0" text-anchor="middle">Ledger · Postgres</text>
+  <text class="t-muted" x="344.0" y="188.0" text-anchor="middle">monthly partitions</text>
+  <path class="line-accent" d="M440,172 H488" marker-end="url(#arrow-accent)"/>
+  <rect class="card" x="488" y="136" width="168" height="72" rx="10"/>
+  <text class="t-strong" x="572.0" y="166.0" text-anchor="middle">Reports API</text>
+  <text class="t-muted" x="572.0" y="188.0" text-anchor="middle">/v1/reports/…</text>
+  <path class="line" d="M656,172 H680"/>
+  <path class="line" d="M680,116 V228"/>
+  <path class="line" d="M680,116 H704" marker-end="url(#arrow)"/>
+  <rect class="card" x="704" y="96" width="164" height="40" rx="10"/>
+  <text class="t-strong" x="786.0" y="121.0" text-anchor="middle">Console</text>
+  <path class="line" d="M680,172 H704" marker-end="url(#arrow)"/>
+  <rect class="card" x="704" y="152" width="164" height="40" rx="10"/>
+  <text class="t-strong" x="786.0" y="177.0" text-anchor="middle">CLI · alerts</text>
+  <path class="line" d="M680,228 H704" marker-end="url(#arrow)"/>
+  <rect class="card" x="704" y="208" width="164" height="40" rx="10"/>
+  <text class="t-strong" x="786.0" y="233.0" text-anchor="middle">Exports</text>
+  <text class="t-muted" x="786" y="272" text-anchor="middle">S3 · CSV · JSONL · Parquet</text>
+  <path class="line" d="M344,208 V264"/>
+  <path class="line" d="M344,264 V208" marker-end="url(#arrow)"/>
+  <rect class="card" x="248" y="264" width="192" height="72" rx="10"/>
+  <text class="t-strong" x="344.0" y="294.0" text-anchor="middle">Worker</text>
+  <text class="t-muted" x="344.0" y="316.0" text-anchor="middle">hourly rollup · digests</text>
+  <path class="line-muted" d="M440,300 H488" marker-end="url(#arrow)"/>
+  <rect class="card-muted" x="488" y="264" width="168" height="72" rx="10"/>
+  <text class="t-strong" x="572.0" y="294.0" text-anchor="middle">ClickHouse copy</text>
+  <text class="t-muted" x="572.0" y="316.0" text-anchor="middle">every 30 s · optional</text>
+  <path class="line-muted" d="M572,264 V208" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="580" y="244" text-anchor="start">&gt; 7 days</text>
+  <rect class="card-warn" x="248" y="376" width="192" height="56" rx="10"/>
+  <text class="t-warn" x="344.0" y="398.0" text-anchor="middle">Providers' bills</text>
+  <text class="t-muted" x="344.0" y="420.0" text-anchor="middle">every 6 hours</text>
+  <path class="line" d="M344,376 V336" marker-end="url(#arrow)"/>
+  <path class="line" d="M116,208 V376" marker-end="url(#arrow)"/>
+  <rect class="card" x="32" y="376" width="168" height="56" rx="10"/>
+  <text class="t-strong" x="116.0" y="398.0" text-anchor="middle">Prometheus · OTel</text>
+  <text class="t-muted" x="116.0" y="420.0" text-anchor="middle">Grafana, Datadog</text>
+</svg>

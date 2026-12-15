@@ -1,4 +1,4 @@
-"""Model-based compression of tool results (LLMLingua-2), gateway side (docs/04-caching-and-sessions.md).
+"""Model-based compression of tool results (LLMLingua-2), gateway side (docs/guides/caching-and-sessions.md).
 
 A model isn't deterministic across versions or hardware, so compressing the same tool result again on the next turn,
 or on another gateway, could give different text and every later turn would miss the provider's prompt cache. So:
@@ -50,7 +50,7 @@ SEEN = 20_000  # tool results whose prose ranges a gateway process remembers, so
 
 class CompressorConfig(BaseModel):
     """The service model-based compression calls: ``meritorder compressor``, or anything that speaks its API
-    (POST /v1/compress, docs/04-caching-and-sessions.md)."""
+    (POST /v1/compress, docs/guides/caching-and-sessions.md)."""
 
     url: str = ""  # e.g. http://compressor:8090; empty: model-based compression is off for everyone
     # The model the service must have loaded. Part of every cache key, so switching models never mixes decisions.

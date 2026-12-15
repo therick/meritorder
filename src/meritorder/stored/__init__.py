@@ -1,4 +1,4 @@
-"""The Responses API's stored mode (decision 51, docs/04-caching-and-sessions.md#stateful-apis): opt-in per team, where
+"""The Responses API's stored mode (decision 51, docs/guides/caching-and-sessions.md#stateful-apis): opt-in per team, where
 the gateway holds conversation content.
 
 With a team's ``stored_responses`` on, ``/v1/responses`` keeps each response (``store: true``, OpenAI's default), so

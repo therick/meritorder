@@ -1,6 +1,6 @@
 """What differs between the clouds SkyPilot launches on, as far as Merit Order's replicas care (SkyPilot 0.14.2).
 
-Every replica relies on the same chain (docs/05-gpu-autoscaling.md#which-clouds): the gate stops vLLM when its lease
+Every replica relies on the same chain (docs/guides/gpus.md#which-clouds): the gate stops vLLM when its lease
 runs out, the task ends, and SkyPilot's skylet on the machine deletes it (autostop with ``down``) using the cloud
 credentials SkyPilot put there at launch. This table holds only what makes a cloud behave differently in that chain,
 read from SkyPilot 0.14.2's source (``sky/clouds/<cloud>.py`` and ``sky/provision/<cloud>/``):

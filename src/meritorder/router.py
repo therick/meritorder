@@ -1,4 +1,4 @@
-"""Marginal-cost router (docs/03-routing.md).
+"""Marginal-cost router (docs/guides/routing.md).
 
 For each candidate backend b over the session's expected remaining turns:
 

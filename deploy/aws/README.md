@@ -1,7 +1,7 @@
 # The console demo on AWS
 
 `demo-site.yaml` is a CloudFormation stack that hosts the static console demo
-([docs/07-deployment.md](../../docs/07-deployment.md#the-console-demo)) at https://dev.meritorder.dev: a private S3
+([docs/guides/deployment.md](../../docs/guides/deployment.md#the-console-demo)) at https://dev.meritorder.dev: a private S3
 bucket, CloudFront with Origin Access Control and security headers, an ACM certificate, Route 53 alias records, and an
 IAM role GitHub Actions deploys with. No servers. Plain CloudFormation, no other tooling.
 
@@ -86,7 +86,7 @@ DEMO_URL=https://dev.meritorder.dev/ npm run e2e:demo     # the smoke test again
 About $0.50 a month at a demo's traffic: the Route 53 hosted zone. CloudFront's free tier (1 TB and 10 million
 requests a month) covers the traffic, S3 storage is a few MB, the certificate is free, and one `/*` invalidation per
 deploy is well inside the 1,000 free paths a month. See
-[docs/07-deployment.md](../../docs/07-deployment.md#hosting-it-devmeritorderdev-on-aws) for the numbers.
+[docs/guides/deployment.md](../../docs/guides/deployment.md#hosting-it-devmeritorderdev-on-aws) for the numbers.
 
 ## Removing it
 

@@ -32,7 +32,7 @@ Role = Literal["user", "team_lead", "finance", "admin"]
 Priority = Literal["cost", "balanced", "speed"]
 PRIORITIES = ("cost", "balanced", "speed")
 # How `auto` chooses among the models for a request's level: the cheapest whose score meets it, or the lowest expected
-# cost per solved task (router.py, docs/10-how-it-decides.md).
+# cost per solved task (router.py, docs/reference/how-it-decides.md).
 ModelChoice = Literal["threshold", "cost_per_success", "expected_cost"]
 
 
@@ -101,7 +101,7 @@ class Price(BaseModel):
     # styleFont, queryFields): dollars a page each, added to ``per_page``. An add-on with no price here isn't sent to
     # the route (ocr.py). A price that sets only this keeps the listed price for the rest.
     per_page_addons: dict[str, Annotated[float, Field(ge=0)]] = {}
-    # Media models (media.py, docs/03-routing.md#media-endpoints), by what their provider charges for:
+    # Media models (media.py, docs/guides/routing.md#media-endpoints), by what their provider charges for:
     per_second: float | None = Field(default=None, ge=0)  # dollars a second of audio: heard (transcription) or spoken (speech)
     per_character: float | None = Field(default=None, ge=0)  # speech: dollars a character of the text spoken
     per_image: float | None = Field(default=None, ge=0)  # image generation: dollars an image made
@@ -283,7 +283,7 @@ def read_secret_file(path: str) -> str | None:
 
 
 class KubernetesServe(BaseModel):
-    """provisioner=kubernetes: how one deployment runs on the cluster (docs/05-gpu-autoscaling.md#kubernetes)."""
+    """provisioner=kubernetes: how one deployment runs on the cluster (docs/guides/gpus.md#kubernetes)."""
 
     # kserve: an InferenceService (serving.kserve.io/v1beta1) whose predictor is the vLLM server. llm-d: a Deployment of
     # vLLM pods that an InferencePool you installed with llm-d's router selects; its endpoint picker spreads requests.
@@ -335,7 +335,7 @@ class KubernetesConfig(BaseModel):
 
 class ScheduleWindow(BaseModel):
     """One window of ``serve.schedule``: on these weekdays, between these hours in this timezone, keep at least
-    ``min_replicas`` warm (schedule.py, docs/05-gpu-autoscaling.md#schedules)."""
+    ``min_replicas`` warm (schedule.py, docs/guides/gpus.md#schedules)."""
 
     model_config = ConfigDict(extra="forbid")
     tz: str = "UTC"  # an IANA timezone (America/New_York): the window follows its daylight-saving changes
@@ -366,7 +366,7 @@ class ServeConfig(BaseModel):
     served_model_name: str | None = None  # name vLLM exposes; defaults to the route's model id
     # One replica's GPUs ("H100:8"), or on SkyPilot a list of choices (["L4:1", "A10G:1", "L40S:1"]), each with the same
     # GPU count: the first is the one capacity is measured on; the spot math picks among them, and after a preemption tries
-    # the others too (docs/05-gpu-autoscaling.md#other-gpu-types). Given as a list, this holds the first, and
+    # the others too (docs/guides/gpus.md#other-gpu-types). Given as a list, this holds the first, and
     # accelerator_choices all of them.
     accelerators: str = "H100:8"
     accelerator_choices: list[str] = []
@@ -425,14 +425,14 @@ class ServeConfig(BaseModel):
     # The gateways reach this deployment's replicas over a private network only, never the internet: SkyPilot with
     # aws.use_internal_ips in its config and the gateways in that VPC (checked before each launch); Kubernetes with the
     # gateways in the cluster; static servers on your own network. A hipaa backend needs this, or (SkyPilot) ssh_tunnel:
-    # always, or (static) https URLs (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus).
+    # always, or (static) https URLs (docs/guides/speech-and-hipaa.md#hipaa-on-self-hosted-gpus).
     private_network: bool = False
     # How long a start takes, from the launch until vLLM answers, until the controller has measured it (the average of
     # this deployment's last starts replaces it). A start pays for this time without serving, so the break-even counts
-    # it: a replica that isn't running yet must pay for it over hold_minutes (docs/05-gpu-autoscaling.md#the-break-even-test).
+    # it: a replica that isn't running yet must pay for it over hold_minutes (docs/guides/gpus.md#the-break-even-test).
     cold_start_minutes: float = Field(default=12.0, ge=0)
     # How vLLM loads the weights (`--load-format`). auto: vLLM's default loader, which every model works with. Others
-    # (runai_streamer, fastsafetensors) read safetensors faster where the image has them (docs/05, "Faster starts").
+    # (runai_streamer, fastsafetensors) read safetensors faster where the image has them (docs/guides/gpus.md#faster-starts).
     load_format: str = "auto"
     # skypilot: keep the Hugging Face cache on a SkyPilot volume where the GPUs run, so a start after the first loads the
     # weights from it instead of downloading them. Volumes are on Kubernetes (a PVC) and RunPod (a network volume) only,
@@ -444,7 +444,7 @@ class ServeConfig(BaseModel):
     weights_cache_infra: str | None = None
     weights_cache_gb: int | None = Field(default=None, ge=1)
     weights_cache_usd_per_gb_month: float | None = Field(default=None, ge=0)
-    # Keep replicas warm by the clock (docs/05-gpu-autoscaling.md#schedules): one window or a list. Inside a window, and
+    # Keep replicas warm by the clock (docs/guides/gpus.md#schedules): one window or a list. Inside a window, and
     # for the expected cold start before it opens, at least its min_replicas run whatever the demand; holidays are dates
     # (in each window's timezone) on which no window opens. Outside every window: demand decides (``demand``, the
     # break-even test with min_replicas), or no GPU runs (``off``).
@@ -550,7 +550,7 @@ class ServeConfig(BaseModel):
             raise ValueError(
                 f"kv_events on Kubernetes makes each vLLM pod publish every prompt's token ids on port {self.kv_events_port}, "
                 "without authentication, to anything that can reach the pod. Limit that port to the controller with a "
-                "NetworkPolicy (docs/05-gpu-autoscaling.md, \"KV events on Kubernetes\"), then set "
+                "NetworkPolicy (docs/guides/gpus.md, \"KV events on Kubernetes\"), then set "
                 "kv_events_private_network: true; or leave kv_events off, and eviction is estimated from vLLM's metrics")
         bad = sky_clouds.unusable(self.clouds) if self.provisioner == "skypilot" else []
         if bad:
@@ -583,7 +583,7 @@ BATCH_DISCOUNTS = {"moonshot": 0.4, "xai": 0.2}
 
 
 class BatchBackend(BaseModel):
-    """A backend's batch API (docs/02-request-flow.md#batches-work-that-can-wait). Found from the backend's address unless ``api`` says.
+    """A backend's batch API (docs/reference/request-flow.md#batches-work-that-can-wait). Found from the backend's address unless ``api`` says.
     Bedrock and Vertex AI read a batch's input from a bucket and write its results there, so they need ``bucket``."""
 
     enabled: bool | None = None  # None: on wherever the backend has a batch API the gateway speaks (and its bucket is set)
@@ -638,7 +638,7 @@ class BackendConfig(BaseModel):
     provider: str | None = None
     zero_retention: bool | None = None  # the provider keeps no prompts or outputs (your agreement or its ZDR terms say so)
     trains_on_data: bool | None = None  # the provider may train on what's sent
-    # HIPAA (docs/06-auth-and-spend.md#hipaa): true only when a BAA you signed covers this backend's account and the
+    # HIPAA (docs/guides/speech-and-hipaa.md): true only when a BAA you signed covers this backend's account and the
     # service is on the provider's HIPAA-eligible list. Never inferred from the provider; self-hosted is no exception
     # (the machines under it may not be covered). None (unknown) or false: requests that require HIPAA aren't sent here.
     hipaa: bool | None = None
@@ -676,7 +676,7 @@ class BackendConfig(BaseModel):
     # self-hosted economics
     gpu_cost_per_hour: float = 0.0  # per replica
     capacity_tokens_per_second: float = 2000.0  # per replica, measured at your latency target
-    # A replica serving a transcription model (docs/05-gpu-autoscaling.md#transcription-on-gpus): seconds of audio it
+    # A replica serving a transcription model (docs/guides/speech-and-hipaa.md#step-4-your-own-gpu-on-a-schedule): seconds of audio it
     # transcribes per second of wall time from uploaded files (its real-time factor, measured on your audio), and how many
     # live streams (/v1/realtime) it carries at once. The controller sizes such a deployment in these, not in tokens.
     capacity_audio_seconds_per_second: float = Field(default=60.0, gt=0)
@@ -924,7 +924,7 @@ class RateLimits(BaseModel):
 
 
 class StoredResponsesConfig(BaseModel):
-    """A team's stored mode for OpenAI's Responses API (decision 51, docs/04-caching-and-sessions.md#stateful-apis): the
+    """A team's stored mode for OpenAI's Responses API (decision 51, docs/guides/caching-and-sessions.md#stateful-apis): the
     gateway keeps each response's input and output, encrypted, so clients can chain turns with ``previous_response_id``
     or ``conversation`` and read responses back. This is where the gateway holds conversation content, so it's off by
     default and needs a retention the operator chose: there is no default that keeps content."""
@@ -999,7 +999,7 @@ class JudgedLabelsConfig(BaseModel):
 
 
 class ExplorationConfig(BaseModel):
-    """Exploration (decision 59, docs/03-routing.md#exploration): a small, random share of the team's `auto` task starts
+    """Exploration (decision 59, docs/guides/routing.md#exploration): a small, random share of the team's `auto` task starts
     is routed one level down or up from the level the rules (or the learned router) gave, so the outcome report can say,
     without bias, whether a level is too high or too low for the work. Off by default: it knowingly sends some work to a
     weaker model, and some to a dearer one. Acts only while the learned router records outcomes (routing.learned.mode
@@ -1319,7 +1319,7 @@ class AuditConfig(BaseModel):
 
 
 class TeamDataPolicy(BaseModel):
-    """A team's data policy (decision 72; HIPAA: docs/06-auth-and-spend.md#hipaa): applied to every request of the team,
+    """A team's data policy (decision 72; HIPAA: docs/guides/speech-and-hipaa.md): applied to every request of the team,
     whatever its headers say. A request's X-MeritOrder-* policy headers can tighten it (narrow the providers, add a
     requirement), never loosen it. Unset: no rule beyond the team's allowed_backends."""
 
@@ -1415,7 +1415,7 @@ GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")  # Googl
 
 class GoogleGroupsConfig(BaseModel):
     """Google sign-in only: read each person's Google Groups from the Cloud Identity Groups API and map them with
-    team_from_groups and role_from_groups, keyed by group address (docs/06-auth-and-spend.md#google-groups). The gateway
+    team_from_groups and role_from_groups, keyed by group address (docs/guides/access-and-budgets.md#google-groups). The gateway
     calls as a service account holding the Groups Reader admin role; no domain-wide delegation."""
 
     enabled: bool = True
@@ -1694,7 +1694,7 @@ class BenchmarkConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A recommendation needs at least this many recorded task starts on each side compared (the level and the one below
-    # or above it), and the difference has to be clear of chance (docs/03-routing.md#the-outcome-report).
+    # or above it), and the difference has to be clear of chance (docs/guides/routing.md#the-outcome-report).
     min_outcomes: int = Field(default=200, ge=20)
     # "Does as well": the explored level's success rate is at least this share of the served level's, at the lower end
     # of its 90% interval.
@@ -1892,7 +1892,7 @@ BillType = Literal["anthropic", "openai", "aws", "aws_cur", "gcp", "azure", "azu
 
 
 class BillSource(BaseModel):
-    """Where one provider's own cost data comes from, to check the ledger against (docs/08-reporting.md, "Checking
+    """Where one provider's own cost data comes from, to check the ledger against (docs/guides/reporting.md, "Checking
     costs against the bills"). The fields after ``ignore`` apply to some types only."""
 
     name: str = ""
@@ -1962,7 +1962,7 @@ class BillingConfig(BaseModel):
 
 
 class ClickHouseConfig(BaseModel):
-    """A ClickHouse copy of the ledger for very large deployments (docs/08-reporting.md, "Storage and scale"). Postgres
+    """A ClickHouse copy of the ledger for very large deployments (docs/guides/reporting.md, "Storage and scale"). Postgres
     stays the record: the worker copies new ledger rows here, and long-range reports and tag breakdowns read them."""
 
     url: str  # ClickHouse's HTTP interface, e.g. http://clickhouse:8123 or https://<host>:8443 (ClickHouse Cloud)
@@ -2038,7 +2038,7 @@ class GpuBatchSettings(BaseModel):
 
 
 class BatchesConfig(BaseModel):
-    """Batches (docs/02-request-flow.md#batches-work-that-can-wait): what the gateway holds for them, for how long, and how often the worker
+    """Batches (docs/reference/request-flow.md#batches-work-that-can-wait): what the gateway holds for them, for how long, and how often the worker
     asks the providers how they're doing."""
 
     enabled: bool = True
@@ -2046,7 +2046,7 @@ class BatchesConfig(BaseModel):
     # the objects in Bedrock's and Vertex AI's buckets, what it holds for GPU work. Also how long an uploaded input file no
     # batch used is kept.
     retention_days: float = Field(default=7.0, gt=0)
-    # A batch made under HIPAA (docs/06-auth-and-spend.md#hipaa), and an upload made under it: deleted this long after the
+    # A batch made under HIPAA (docs/guides/speech-and-hipaa.md), and an upload made under it: deleted this long after the
     # batch ends (or, unused, after the upload), at the gateway and the providers, if it's shorter than retention_days.
     hipaa_retention_days: float = Field(default=1.0, gt=0)
     # The most requests in one batch, and the largest input file a batch is made from. Planning a batch (routing and
@@ -2359,7 +2359,7 @@ class Config(BaseModel):
     def _speech_models_get_an_image_that_decodes_audio(self) -> "Config":
         """A speech model's deployment with no image of its own gets SPEECH_IMAGE: vLLM 0.32's images decode audio with
         torchcodec only (vllm[audio]'s soundfile and PyAV aren't installed), and the CUDA 12.9 build's torchcodec can't
-        load, so the gate removes it (docs/05-gpu-autoscaling.md#transcription-on-gpus)."""
+        load, so the gate removes it (docs/guides/speech-and-hipaa.md#step-4-your-own-gpu-on-a-schedule)."""
         for b in self.backends:
             s = b.serve
             model = next((m for m in self.models if s is not None and m.name == s.model), None)
@@ -2368,7 +2368,7 @@ class Config(BaseModel):
             if "voxtral" in (model.hf_id or "").lower() and s.provisioner != "static":
                 raise ValueError(f"backend {b.name} serves {model.hf_id}, which needs mistral_common[audio]; vLLM's images don't "
                                  f"have it. Build one (FROM {SPEECH_IMAGE}, then pip install 'mistral_common[audio]') and set "
-                                 "serve.image (docs/05-gpu-autoscaling.md#transcription-on-gpus)")
+                                 "serve.image (docs/guides/gpus.md#transcription-on-gpus)")
             s.image = SPEECH_IMAGE
         return self
 
@@ -2376,7 +2376,7 @@ class Config(BaseModel):
     def _hipaa_gpus_run_on_aws_only(self) -> "Config":
         """A self-hosted backend marked ``hipaa`` (the data policy's flag) that SkyPilot launches must launch on AWS alone:
         of the clouds SkyPilot reaches, AWS signs a BAA covering EC2 and EBS, and SkyPilot's ``any_of`` would otherwise
-        place a replica wherever is cheapest (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus). Kubernetes and static
+        place a replica wherever is cheapest (docs/guides/speech-and-hipaa.md#hipaa-on-self-hosted-gpus). Kubernetes and static
         deployments are yours to place; the docs list what they need."""
         for b in self.backends:
             s = b.serve
@@ -2384,7 +2384,7 @@ class Config(BaseModel):
                 continue
             why = hipaa_transport_problem(s, b.base_url)
             if why:
-                raise ValueError(f"backend {b.name} is marked hipaa, but {why} (docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus)")
+                raise ValueError(f"backend {b.name} is marked hipaa, but {why} (docs/guides/gpus.md#hipaa-on-self-hosted-gpus)")
             if s.provisioner == "skypilot" and [c.lower() for c in s.clouds] != ["aws"]:
                 raise ValueError(f"backend {b.name} is marked hipaa, so its SkyPilot replicas must run on AWS only, under your BAA: "
                                  f"set serve.clouds: [aws] (it's {s.clouds or 'any cloud'})")

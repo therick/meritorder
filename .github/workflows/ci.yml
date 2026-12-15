@@ -41,7 +41,7 @@ jobs:
       - run: uv sync --frozen --extra embedder  # Model2Vec (no torch): the embedder's tests load a real model
       - name: Tests (memory and real Redis/Postgres) with a coverage floor
         run: uv run pytest -q --cov --cov-report=term-missing:skip-covered --cov-fail-under=95
-      - name: Routing regression (offline simulator against the stored baseline; docs/11-evals.md)
+      - name: Routing regression (offline simulator against the stored baseline; docs/guides/evals.md)
         run: uv run python scripts/routing_sim.py check
       - name: Audit Python dependencies
         run: uv export --frozen --no-dev --no-hashes --no-emit-project --extra embedder -o requirements.txt && uvx pip-audit==2.10.1 -r requirements.txt --strict

@@ -24,7 +24,7 @@ spec:
       {{- /* Stopping a gateway (a rollout, a scale-in, a node drain): the pod leaves the Service's endpoints while preStop
            sleeps, so no new request lands on it; then SIGTERM, and open streams get shutdownSeconds to finish; the ones
            still open are cut and recorded (status 499), and the ledger rows are written, before the grace period ends
-           and the kubelet kills what's left. docs/07-deployment.md#stopping-a-gateway */}}
+           and the kubelet kills what's left. docs/guides/deployment.md#stopping-a-gateway */}}
       {{- $grace := int .Values.gateway.terminationGracePeriodSeconds }}
       {{- $preStop := int .Values.gateway.preStopSeconds }}
       {{- $shutdown := int (.Values.gateway.shutdownSeconds | default (sub (sub $grace $preStop) 25)) }}

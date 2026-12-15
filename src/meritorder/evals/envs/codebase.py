@@ -12,7 +12,7 @@ sandbox. Grading runs the tests as they were after the commit (the model's own e
 Both lists come from running the tests in the same sandbox image, before and after (scripts/build_codebase_suite.py).
 The tasks were built while the repository was private and newer than every model's training data. It's public since
 release 0.0.1, so a model trained after that may have seen these changes: a strong result from a newer model may be
-memory, not skill (docs/11-evals.md). Nothing here depends on the repository being unseen; the sandbox has no network,
+memory, not skill (docs/guides/evals.md). Nothing here depends on the repository being unseen; the sandbox has no network,
 so a model can't fetch the answer during a run.
 
 fixtures/codebase/ holds the data: blobs.json (each file's text once, by hash: the snapshots share most files) and

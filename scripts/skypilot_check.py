@@ -328,7 +328,7 @@ def main() -> int:
     ap.add_argument("--key", default=os.environ.get("MERITORDER_API_KEY"), help="an admin's API key")
     ap.add_argument("--backend", default="gpu-small", help="the SkyPilot deployment to cycle (default gpu-small)")
     ap.add_argument("--cloud", default="lambda", help="the cloud it must be set to launch on (default lambda): any SkyPilot cloud a "
-                                                      "replica can run on (docs/05-gpu-autoscaling.md#which-clouds)")
+                                                      "replica can run on (docs/guides/gpus.md#which-clouds)")
     ap.add_argument("--accelerators", help="the GPU it must use (default: the cheapest that holds the model on that cloud, from "
                                            "SkyPilot's catalog, e.g. A10:1 on Lambda)")
     ap.add_argument("--stop-controller", default="docker compose stop controller")

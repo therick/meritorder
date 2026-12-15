@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 512" width="800" height="512" role="img" aria-labelledby="t d">
+  <title id="t">Who can spend what</title>
+  <desc id="d">The organization budget sits at the top, next to org-wide safeguards: the per-request cost cap, the GPU budget and the GPU burn rate. Below it are team budgets with session caps, rate limits and model policy. Below each team are people, each with their own limit or the team default, and below each person their keys, which act at most with the person's role. A request must fit every level above it.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="800" height="512" rx="12"/>
+  <text class="t-title" x="32" y="44" text-anchor="start">Who can spend what</text>
+  <text class="t-muted" x="32" y="68" text-anchor="start">A request must fit every level above it</text>
+  <rect class="card-accent" x="32" y="96" width="352" height="72" rx="10"/>
+  <text class="t-accent" x="208.0" y="126.0" text-anchor="middle">Organization budget</text>
+  <text class="t-muted mono" x="208.0" y="148.0" text-anchor="middle">org_budget_usd_month</text>
+  <rect class="card-warn" x="416" y="96" width="352" height="72" rx="10"/>
+  <text class="t-warn" x="592.0" y="126.0" text-anchor="middle">Org-wide safeguards</text>
+  <text class="t-muted" x="592.0" y="148.0" text-anchor="middle">per-request cap · GPU budget · burn rate</text>
+  <path class="line-muted" d="M384,132 H416"/>
+  <path class="line" d="M208,168 V192 H592 V216" marker-end="url(#arrow)"/>
+  <path class="line" d="M208,192 V216" marker-end="url(#arrow)"/>
+  <rect class="card" x="32" y="216" width="352" height="80" rx="10"/>
+  <text class="t-strong" x="208.0" y="239.0" text-anchor="middle">Team: platform</text>
+  <text class="t-muted" x="208.0" y="261.0" text-anchor="middle">budget_usd_month · max_session_usd</text>
+  <text class="t-muted" x="208.0" y="283.0" text-anchor="middle">rate limits · allowed models</text>
+  <rect class="card" x="416" y="216" width="352" height="80" rx="10"/>
+  <text class="t-strong" x="592.0" y="239.0" text-anchor="middle">Team: research</text>
+  <text class="t-muted" x="592.0" y="261.0" text-anchor="middle">budget_usd_month · max_session_usd</text>
+  <text class="t-muted" x="592.0" y="283.0" text-anchor="middle">rate limits · allowed models</text>
+  <path class="line" d="M208,296 V316 H116 V336" marker-end="url(#arrow)"/>
+  <path class="line" d="M208,316 H300 V336" marker-end="url(#arrow)"/>
+  <path class="line" d="M592,296 V316 H500 V336" marker-end="url(#arrow)"/>
+  <path class="line" d="M592,316 H684 V336" marker-end="url(#arrow)"/>
+  <rect class="card" x="32" y="336" width="168" height="64" rx="10"/>
+  <text class="t-strong" x="116.0" y="362.0" text-anchor="middle">Person</text>
+  <text class="t-muted" x="116.0" y="384.0" text-anchor="middle">own limit or team default</text>
+  <path class="line" d="M116,400 V424" marker-end="url(#arrow)"/>
+  <rect class="card-muted" x="32" y="424" width="168" height="56" rx="10"/>
+  <text class="t-strong" x="116.0" y="446.0" text-anchor="middle">Keys</text>
+  <text class="t-muted" x="116.0" y="468.0" text-anchor="middle">act at most as the person</text>
+  <rect class="card" x="216" y="336" width="168" height="64" rx="10"/>
+  <text class="t-strong" x="300.0" y="362.0" text-anchor="middle">Person</text>
+  <text class="t-muted" x="300.0" y="384.0" text-anchor="middle">own limit or team default</text>
+  <path class="line" d="M300,400 V424" marker-end="url(#arrow)"/>
+  <rect class="card-muted" x="216" y="424" width="168" height="56" rx="10"/>
+  <text class="t-strong" x="300.0" y="446.0" text-anchor="middle">Keys</text>
+  <text class="t-muted" x="300.0" y="468.0" text-anchor="middle">act at most as the person</text>
+  <rect class="card" x="416" y="336" width="168" height="64" rx="10"/>
+  <text class="t-strong" x="500.0" y="362.0" text-anchor="middle">Person</text>
+  <text class="t-muted" x="500.0" y="384.0" text-anchor="middle">own limit or team default</text>
+  <path class="line" d="M500,400 V424" marker-end="url(#arrow)"/>
+  <rect class="card-muted" x="416" y="424" width="168" height="56" rx="10"/>
+  <text class="t-strong" x="500.0" y="446.0" text-anchor="middle">Keys</text>
+  <text class="t-muted" x="500.0" y="468.0" text-anchor="middle">act at most as the person</text>
+  <rect class="card" x="600" y="336" width="168" height="64" rx="10"/>
+  <text class="t-strong" x="684.0" y="362.0" text-anchor="middle">Person</text>
+  <text class="t-muted" x="684.0" y="384.0" text-anchor="middle">own limit or team default</text>
+  <path class="line" d="M684,400 V424" marker-end="url(#arrow)"/>
+  <rect class="card-muted" x="600" y="424" width="168" height="56" rx="10"/>
+  <text class="t-strong" x="684.0" y="446.0" text-anchor="middle">Keys</text>
+  <text class="t-muted" x="684.0" y="468.0" text-anchor="middle">act at most as the person</text>
+</svg>

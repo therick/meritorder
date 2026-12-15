@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 528" width="960" height="528" role="img" aria-labelledby="t d">
+  <title id="t">Production: Kubernetes with the Helm chart</title>
+  <desc id="d">Harnesses reach a load balancer, which spreads requests over several stateless gateways. Gateways call API providers and GPU servers, and share managed Postgres and Redis with the worker and the GPU controller, of which one is active. ClickHouse, the compressor and the embedder are optional.</desc>
+  <!-- Copy this <style> and <defs> block verbatim into every diagram. Colours come only from these classes.
+       The website re-colours the same classes from its own theme (sync-docs.mjs inlines the SVG). -->
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="528" rx="12"/>
+  <text class="t-title" x="32" y="44">Production: Kubernetes (Helm)</text>
+  <text class="t-muted" x="32" y="68">Gateways scale out on CPU. One controller is active, the others stand by.</text>
+
+  <!-- clients and load balancer -->
+  <rect class="card" x="32" y="136" width="144" height="64" rx="10"/>
+  <text class="t-strong" x="104" y="164" text-anchor="middle">Your tools</text>
+  <text class="t-muted" x="104" y="184" text-anchor="middle">harnesses, apps</text>
+  <line class="line-accent" x1="176" y1="168" x2="206" y2="168" marker-end="url(#arrow-accent)"/>
+  <rect class="card" x="208" y="136" width="136" height="64" rx="10"/>
+  <text class="t-strong" x="276" y="164" text-anchor="middle">Load balancer</text>
+  <text class="t-muted" x="276" y="184" text-anchor="middle">ingress, TLS</text>
+  <line class="line-accent" x1="344" y1="168" x2="374" y2="168" marker-end="url(#arrow-accent)"/>
+
+  <!-- gateways, stacked -->
+  <rect class="card" x="392" y="120" width="176" height="64" rx="10"/>
+  <rect class="card" x="384" y="128" width="176" height="64" rx="10"/>
+  <rect class="card-accent" x="376" y="136" width="176" height="64" rx="10"/>
+  <text class="t-accent" x="464" y="164" text-anchor="middle">gateways × N</text>
+  <text class="t-muted" x="464" y="184" text-anchor="middle">stateless, 2 to 10 pods</text>
+
+  <!-- to the outside -->
+  <path class="line-accent" d="M552,168 H744"/>
+  <path class="line-accent" d="M744,168 V128 H766" marker-end="url(#arrow-accent)"/>
+  <path class="line-accent" d="M744,168 V232 H766" marker-end="url(#arrow-accent)"/>
+  <rect class="card" x="768" y="96" width="160" height="64" rx="10"/>
+  <text class="t-strong" x="848" y="124" text-anchor="middle">API providers</text>
+  <text class="t-muted" x="848" y="144" text-anchor="middle">any cloud or API</text>
+  <rect class="card" x="768" y="200" width="160" height="64" rx="10"/>
+  <text class="t-strong" x="848" y="228" text-anchor="middle">GPU replicas</text>
+  <text class="t-muted" x="848" y="248" text-anchor="middle">SkyPilot, KServe, llm-d</text>
+
+  <!-- bus above storage -->
+  <path class="line" d="M464,200 V272"/>
+  <path class="line" d="M464,272 H664"/>
+  <path class="line" d="M464,272 V296"/>
+  <path class="line" d="M664,272 V296"/>
+
+  <rect class="card" x="376" y="296" width="176" height="64" rx="10"/>
+  <text class="t-strong" x="464" y="324" text-anchor="middle">Postgres</text>
+  <text class="t-muted" x="464" y="344" text-anchor="middle">managed · the record</text>
+  <rect class="card" x="576" y="296" width="176" height="64" rx="10"/>
+  <text class="t-strong" x="664" y="324" text-anchor="middle">Redis 6.2+</text>
+  <text class="t-muted" x="664" y="344" text-anchor="middle">managed · no snapshots</text>
+
+  <!-- bus below storage -->
+  <path class="line" d="M464,360 V384"/>
+  <path class="line" d="M664,360 V384"/>
+  <path class="line" d="M464,384 H664"/>
+  <path class="line" d="M464,384 V432"/>
+  <path class="line" d="M664,384 V432"/>
+
+  <rect class="card" x="376" y="432" width="176" height="64" rx="10"/>
+  <text class="t-strong" x="464" y="460" text-anchor="middle">worker</text>
+  <text class="t-muted" x="464" y="480" text-anchor="middle">one or more</text>
+  <rect class="card" x="576" y="432" width="176" height="64" rx="10"/>
+  <text class="t-strong" x="664" y="460" text-anchor="middle">GPU controller</text>
+  <text class="t-muted" x="664" y="480" text-anchor="middle">one active</text>
+
+  <!-- controller starts and stops GPUs -->
+  <path class="line" d="M752,464 H848 V266" marker-end="url(#arrow)"/>
+  <text class="t-muted" x="860" y="380">starts,</text>
+  <text class="t-muted" x="860" y="398">stops</text>
+
+  <!-- optional -->
+  <text class="t-muted" x="32" y="284">Optional</text>
+  <rect class="card" x="32" y="296" width="312" height="64" rx="10" stroke-dasharray="4 4"/>
+  <text class="t" x="188" y="324" text-anchor="middle">ClickHouse</text>
+  <text class="t-muted" x="188" y="344" text-anchor="middle">a ledger copy for long reports</text>
+  <rect class="card" x="32" y="432" width="312" height="64" rx="10" stroke-dasharray="4 4"/>
+  <text class="t" x="188" y="460" text-anchor="middle">compressor, embedder</text>
+  <text class="t-muted" x="188" y="480" text-anchor="middle">models the gateways call</text>
+</svg>

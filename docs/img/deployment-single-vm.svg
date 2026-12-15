@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 464" width="960" height="464" role="img" aria-labelledby="t d">
+  <title id="t">One machine: Docker Compose</title>
+  <desc id="d">Your tools call the gateway on port 8080. Inside docker compose, the gateway and the worker share Postgres and Redis. Profiles add the GPU controller, compressor, embedder, ClickHouse and Caddy. The gateway calls API providers and GPU servers.</desc>
+  <style>
+    .bg{fill:#FFFFFF}
+    .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
+    .card-muted{fill:#F7F7F9;stroke:#E7E7EC;stroke-width:1.25}
+    .card-accent{fill:#EEEDFD;stroke:#4F46E5;stroke-width:1.5}
+    .card-warn{fill:#FFF6E6;stroke:#F0D6A8;stroke-width:1.25}
+    .t{fill:#3B3E4A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px}
+    .t-strong{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:15px;font-weight:600}
+    .t-title{fill:#0E0F14;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:19px;font-weight:600}
+    .t-muted{fill:#62677A;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}
+    .t-accent{fill:#4338CA;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .t-warn{fill:#9A5B00;font-family:Geist,Inter,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;font-weight:600}
+    .mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+    .line{stroke:#9A9EAE;stroke-width:1.5;fill:none}
+    .line-muted{stroke:#D6D6DE;stroke-width:1.25;fill:none;stroke-dasharray:4 4}
+    .line-accent{stroke:#4F46E5;stroke-width:2;fill:none}
+    .fill-accent{fill:#4F46E5}
+    .fill-soft{fill:#C9C6F8}
+    .fill-muted{fill:#C4C6D2}
+    .fill-warn{fill:#E8A23A}
+    .arrowhead{fill:#9A9EAE}
+    .arrowhead-accent{fill:#4F46E5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0D1117}
+      .card{fill:#14151B;stroke:#30333F}
+      .card-muted{fill:#101116;stroke:#23252E}
+      .card-accent{fill:#1C1B36;stroke:#8C88FF}
+      .card-warn{fill:#211A0E;stroke:#4A3815}
+      .t{fill:#C3C6D2}
+      .t-strong,.t-title{fill:#EDEEF3}
+      .t-muted{fill:#9A9EAE}
+      .t-accent{fill:#A9A6FF}
+      .t-warn{fill:#F2B860}
+      .line{stroke:#6B7080}
+      .line-muted{stroke:#30333F}
+      .line-accent{stroke:#8C88FF}
+      .fill-accent{fill:#8C88FF}
+      .fill-soft{fill:#3B3880}
+      .fill-muted{fill:#3E4150}
+      .fill-warn{fill:#F2B860}
+      .arrowhead{fill:#6B7080}
+      .arrowhead-accent{fill:#8C88FF}
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" class="arrowhead-accent"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="960" height="464" rx="12"/>
+  <text class="t-title" x="32" y="44">One machine: Docker Compose</text>
+  <text class="t-muted" x="32" y="68">docker compose up -d starts the solid boxes. Profiles add the dashed ones.</text>
+
+  <!-- Your tools -->
+  <rect class="card" x="32" y="120" width="152" height="64" rx="10"/>
+  <text class="t-strong" x="108" y="148" text-anchor="middle">Your tools</text>
+  <text class="t-muted" x="108" y="168" text-anchor="middle">Claude Code, SDKs</text>
+
+  <!-- compose frame -->
+  <rect class="card-muted" x="216" y="96" width="512" height="336" rx="12"/>
+  <text class="t-muted mono" x="708" y="124" text-anchor="end">docker compose</text>
+
+  <!-- gateway -->
+  <line class="line-accent" x1="184" y1="152" x2="239" y2="152" marker-end="url(#arrow-accent)"/>
+  <rect class="card-accent" x="240" y="120" width="240" height="64" rx="10"/>
+  <text class="t-accent" x="360" y="148" text-anchor="middle">gateway</text>
+  <text class="t-muted" x="360" y="168" text-anchor="middle">port 8080 · console at /ui/</text>
+
+  <!-- gateway to the outside -->
+  <path class="line-accent" d="M480,152 H744"/>
+  <path class="line-accent" d="M744,152 H758" marker-end="url(#arrow-accent)"/>
+  <path class="line-accent" d="M744,152 V248 H758" marker-end="url(#arrow-accent)"/>
+
+  <rect class="card" x="760" y="120" width="168" height="64" rx="10"/>
+  <text class="t-strong" x="844" y="148" text-anchor="middle">API providers</text>
+  <text class="t-muted" x="844" y="168" text-anchor="middle">Anthropic, OpenAI, …</text>
+  <rect class="card" x="760" y="216" width="168" height="64" rx="10"/>
+  <text class="t-strong" x="844" y="244" text-anchor="middle">GPU servers</text>
+  <text class="t-muted" x="844" y="264" text-anchor="middle">vLLM, SkyPilot</text>
+
+  <!-- shared bus -->
+  <path class="line" d="M360,184 V216"/>
+  <path class="line" d="M320,216 H640"/>
+  <path class="line" d="M320,216 V240"/>
+  <path class="line" d="M488,216 V240"/>
+  <path class="line" d="M640,216 V240"/>
+
+  <rect class="card" x="240" y="240" width="160" height="64" rx="10"/>
+  <text class="t-strong" x="320" y="268" text-anchor="middle">worker</text>
+  <text class="t-muted" x="320" y="288" text-anchor="middle">prices, reports, batches</text>
+  <rect class="card" x="416" y="240" width="144" height="64" rx="10"/>
+  <text class="t-strong" x="488" y="268" text-anchor="middle">Postgres</text>
+  <text class="t-muted" x="488" y="288" text-anchor="middle">ledger, config</text>
+  <rect class="card" x="576" y="240" width="128" height="64" rx="10"/>
+  <text class="t-strong" x="640" y="268" text-anchor="middle">Redis</text>
+  <text class="t-muted" x="640" y="288" text-anchor="middle">counters, state</text>
+
+  <!-- profiles -->
+  <text class="t-muted" x="240" y="332">Profiles: docker compose --profile NAME up -d</text>
+  <g>
+    <rect class="card" x="240" y="344" width="86" height="64" rx="10" stroke-dasharray="4 4"/>
+    <text class="t" style="font-size:13px" x="283" y="372" text-anchor="middle">controller</text>
+    <text class="t-muted" x="283" y="392" text-anchor="middle">gpu</text>
+    <rect class="card" x="334" y="344" width="86" height="64" rx="10" stroke-dasharray="4 4"/>
+    <text class="t" style="font-size:13px" x="377" y="372" text-anchor="middle">compressor</text>
+    <text class="t-muted" x="377" y="392" text-anchor="middle">compressor</text>
+    <rect class="card" x="428" y="344" width="86" height="64" rx="10" stroke-dasharray="4 4"/>
+    <text class="t" style="font-size:13px" x="471" y="372" text-anchor="middle">embedder</text>
+    <text class="t-muted" x="471" y="392" text-anchor="middle">embedder</text>
+    <rect class="card" x="522" y="344" width="86" height="64" rx="10" stroke-dasharray="4 4"/>
+    <text class="t" style="font-size:13px" x="565" y="372" text-anchor="middle">ClickHouse</text>
+    <text class="t-muted" x="565" y="392" text-anchor="middle">clickhouse</text>
+    <rect class="card" x="616" y="344" width="88" height="64" rx="10" stroke-dasharray="4 4"/>
+    <text class="t" style="font-size:13px" x="660" y="372" text-anchor="middle">Caddy</text>
+    <text class="t-muted" x="660" y="392" text-anchor="middle">tls</text>
+  </g>
+</svg>

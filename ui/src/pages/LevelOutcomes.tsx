@@ -176,7 +176,7 @@ export function LevelOutcomesPanel({ api, admin }: { api: Api; admin: boolean })
               Exploration). Comparing how often those succeed with the ones served at the level says whether a level is too high (the level
               below does as well, for less) or too low (the level above clearly does better). Success is a task start without a failure
               signal: no correction in the next prompt, no tests failing at the end, not sent again, and the rest
-              (docs/03-routing.md#the-outcome-report). Each arm is weighted by the inverse of its chance, so teams exploring at different
+              (docs/guides/routing.md#the-outcome-report). Each arm is weighted by the inverse of its chance, so teams exploring at different
               shares pool fairly. Nothing is recommended below {num(d.settings.min_outcomes)} task starts on each side.
             </Text>
             {!d.recording && <Status kind="warn">The learned router is off, so no outcomes are recorded. Set Config → Routing →

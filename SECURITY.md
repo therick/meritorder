@@ -23,7 +23,7 @@ the same license, along with new images.
 
 ## What we do
 
-- **Dependencies:** a small, deliberate set (see `docs/07-deployment.md`). New
+- **Dependencies:** a small, deliberate set (see `docs/guides/deployment.md`). New
   dependencies need a written justification in the pull request.
 - **Lockfiles:** `uv.lock` and `ui/package-lock.json` pin exact versions with hashes.
   `exclude-newer` keeps Python resolution off releases from the last few days; npm
@@ -31,7 +31,7 @@ the same license, along with new images.
 - **Updates:** Renovate waits 7 days before proposing a new release, and CI runs
   `pip-audit` and `npm audit` on every change.
 - **Releases:** container images are multi-arch, signed with Sigstore cosign (verify them as
-  in docs/07-deployment.md, "Verifying an image"), and
+  in docs/guides/deployment.md, "Verifying an image"), and
   published with an SBOM and build provenance.
 - **CI actions** are pinned to commit SHAs (Renovate updates them), so a moved tag can't
   change what runs in the release job that signs images.

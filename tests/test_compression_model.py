@@ -156,7 +156,7 @@ def test_the_guard_keeps_what_the_real_models_cut():
     assert not {text[s:e] for s, e in protected("- The list item. Then: Another one", 0, 34)} & {"The", "Then:", "Another"}
     # Lines an agent quotes back or edits from aren't prose: search results, test ids, compiler output, diffs, errors.
     line = "explains how the gateway keeps each session on the model it started with, so caches stay warm\n"
-    for prefix in ("docs/03-routing.md:141:", "src\\router.py:12: ", "tests/test_x.py::test_y[a b c] PASSED ", "router.py:12:5: "):
+    for prefix in ("docs/guides/routing.md:141:", "src\\router.py:12: ", "tests/test_x.py::test_y[a b c] PASSED ", "router.py:12:5: "):
         assert segments((prefix + line) * 6) == []
     diff = "diff --git a/d.md b/d.md\n@@ -1,6 +1,6 @@\n" + "".join(f"{c}{line}" for c in " -+ +-")
     assert segments(diff) == [] and segments(diff + "\n" + line * 4) == [(len(diff) + 1, len(diff) + len(line) * 4)]

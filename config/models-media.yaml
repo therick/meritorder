@@ -1,4 +1,4 @@
-# Media models (media.py; docs/03-routing.md#media-endpoints): speech to text, text to speech, images, rerank.
+# Media models (media.py; docs/guides/routing.md#media-endpoints): speech to text, text to speech, images, rerank.
 #
 # Like embedding and OCR models, never substituted for one another: a request goes only to backends serving the model
 # it names, the cheapest healthy one first, with fallback. A kind's name as the model (or no model) is its tier: the
@@ -22,7 +22,7 @@ backends:
     base_url: https://api.jina.ai/v1
     auth: {type: api_key, value_env: JINA_API_KEY}
 
-  # Live speech to text only (/v1/realtime?intent=transcription; docs/03-routing.md#live-sessions). OpenAI, Azure OpenAI
+  # Live speech to text only (/v1/realtime?intent=transcription; docs/guides/speech-and-hipaa.md). OpenAI, Azure OpenAI
   # and a self-hosted vLLM take live sessions on their usual backends; these two speak their own streaming protocols.
   aws-transcribe-medical:        # Amazon Transcribe Medical streaming; off unless MERITORDER_TRANSCRIBE_MEDICAL=true
     # The service is HIPAA-eligible, but a HIPAA team's sessions come here only once you set `hipaa: true`, which says

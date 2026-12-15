@@ -1,4 +1,4 @@
-"""Bill sources read from the providers' export files (docs/08-reporting.md, "Checking costs against the bills"):
+"""Bill sources read from the providers' export files (docs/guides/reporting.md, "Checking costs against the bills"):
 
 * ``aws_cur``: AWS Data Exports' CUR 2.0 table (COST_AND_USAGE_REPORT) in S3, gzipped CSV or Parquet.
 * ``azure_export``: Azure Cost Management's scheduled exports in Blob Storage, FOCUS or actual (or amortized) cost,

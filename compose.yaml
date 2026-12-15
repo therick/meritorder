@@ -52,7 +52,7 @@ services:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     # No persistence: a Redis that restarts empty has its spend counters seeded again from the ledger, while one restored
-    # from an old snapshot would have counters behind it (docs/07-deployment.md). Nothing else in it needs to outlive it.
+    # from an old snapshot would have counters behind it (docs/guides/deployment.md). Nothing else in it needs to outlive it.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -110,9 +110,9 @@ services:
     profiles: ["gpu"]
     # SkyPilot needs your cloud credentials and keeps its state in ~/.sky (its API server, the SSH keys and configs of
     # its clusters). Each replica stops by itself when its lease runs out, so losing ~/.sky leaves nothing billing for
-    # long, but keep it on a volume so a restarted controller sees its clusters at once (docs/07-deployment.md#skypilot-gpus).
+    # long, but keep it on a volume so a restarted controller sees its clusters at once (docs/guides/deployment.md#skypilot-gpus).
     # Mount only the clouds you launch on: SkyPilot copies every cloud credential it finds here to every replica, and
-    # on most clouds the replica deletes itself with it (docs/05-gpu-autoscaling.md#which-clouds). A key made for
+    # on most clouds the replica deletes itself with it (docs/guides/gpus.md#which-clouds). A key made for
     # SkyPilot alone, which you can revoke, is the safest. The config load warns about each one it finds.
     # volumes:
     #   - ./config:/app/config:ro
@@ -139,7 +139,7 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
 
-  # Model-based compression of tool results (docs/04-caching-and-sessions.md). Its own image: torch and the model stay
+  # Model-based compression of tool results (docs/guides/caching-and-sessions.md). Its own image: torch and the model stay
   # out of the gateway's. The model (2.2 GB for XLM-RoBERTa, 0.7 GB for multilingual BERT) downloads on first start into
   # the hf-cache volume. Then set MERITORDER_COMPRESSOR_URL=http://compressor:8090 in .env and turn it on per team.
   # MERITORDER_COMPRESSOR_KEY (a long random string) goes in .env too: the gateways send it, and this service doesn't
@@ -199,7 +199,7 @@ services:
       start_period: 180s   # the first start downloads the model
     restart: unless-stopped
 
-  # The ledger's copy for very large deployments (docs/08-reporting.md, "Storage and scale"). Postgres stays the record:
+  # The ledger's copy for very large deployments (docs/guides/reporting.md, "Storage and scale"). Postgres stays the record:
   # the worker copies new rows here, and long-range reports read them. Turn it on with MERITORDER_CLICKHOUSE_URL in .env.
   clickhouse:
     image: clickhouse/clickhouse-server:26.3@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf

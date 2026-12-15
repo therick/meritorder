@@ -1,4 +1,4 @@
-"""Request screening, in shadow mode (decision 71, docs/06-auth-and-spend.md#request-screening).
+"""Request screening, in shadow mode (decision 71, docs/guides/security.md#request-screening).
 
 What an agent's conversation shows that a security team would want to know, from traffic the gateway already sees: an
 agent's next request carries the tool calls its last answer made and their results. Like outcomes.py, only what's new

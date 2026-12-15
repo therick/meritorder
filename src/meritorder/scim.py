@@ -185,7 +185,7 @@ def build_router(gateway) -> APIRouter:
                     "object ID, so each person gets two records: one from provisioning and one from sign-in. Deactivating "
                     "someone still disables both when they share an email address, but group changes reach the sign-in "
                     "record only to lower a role. In Entra: Provisioning → Attribute mapping → Provision Microsoft Entra ID "
-                    "Users → map objectId to externalId (docs/06-auth-and-spend.md, SCIM provisioning).",
+                    "Users → map objectId to externalId (docs/guides/access-and-budgets.md, SCIM provisioning).",
                     state=gateway.state, title="SCIM: externalId isn't the Entra object ID", page="people")
         except Exception as e:  # noqa: BLE001 (the alert is extra: provisioning goes on)
             log.warning("couldn't raise the SCIM externalId alert: %s", e)

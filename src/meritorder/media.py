@@ -1,4 +1,4 @@
-"""The media endpoints: speech to text, text to speech, images and rerank (docs/03-routing.md#media-endpoints).
+"""The media endpoints: speech to text, text to speech, images and rerank (docs/guides/routing.md#media-endpoints).
 
 Each speaks the API its clients already use (OpenAI's for audio and images, Cohere's for rerank), and each is routed the
 way embeddings and OCR are: a model of the endpoint's kind is never swapped for another, so a request goes only to the
@@ -386,7 +386,7 @@ def eligible(gw, team, headers: dict, job: Job, model, fmt: str = "openai", cost
     # every route is over capacity, the one that frees up first is tried rather than refuse (the embeddings rule).
     def on_gpu(r) -> bool:
         """A self-hosted replica that's up (a backend is available only while its deployment is warm) and not full: the
-        GPU is already paid for, so it goes first, and the APIs take the overflow (docs/05-gpu-autoscaling.md#overflow).
+        GPU is already paid for, so it goes first, and the APIs take the overflow (docs/guides/gpus.md#overflow).
         Full: max_concurrency requests in flight per replica, counted by this gateway."""
         b = gw.backends[r.backend]
         if b.kind != "self_hosted":

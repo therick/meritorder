@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  The Merit Order console demo (docs/07-deployment.md#the-console-demo) as a static site: a private S3 bucket behind
+  The Merit Order console demo (docs/guides/deployment.md#the-console-demo) as a static site: a private S3 bucket behind
   CloudFront, a certificate and DNS for the demo's name, and a role GitHub Actions deploys with. Deploy in us-east-1
   (CloudFront takes certificates from there only). See deploy/aws/README.md.
 

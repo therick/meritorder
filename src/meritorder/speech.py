@@ -1,4 +1,4 @@
-"""Text to speech: ``POST /v1/audio/speech`` (decision 86, docs/03-routing.md#text-to-speech).
+"""Text to speech: ``POST /v1/audio/speech`` (decision 86, docs/guides/routing.md#text-to-speech-images-and-rerank).
 
 OpenAI's speech API (``model``, ``input``, ``voice``, ``instructions``, ``response_format``, ``speed``), answering with the
 audio itself, so OpenAI's SDKs and LiteLLM work unchanged. Behind it, three kinds of provider:

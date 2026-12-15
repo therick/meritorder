@@ -1,4 +1,4 @@
-"""Google Groups mapped to teams and roles, read from the Cloud Identity Groups API (docs/06-auth-and-spend.md#google-groups).
+"""Google Groups mapped to teams and roles, read from the Cloud Identity Groups API (docs/guides/access-and-budgets.md#google-groups).
 
 Google's ID tokens carry no groups, so the gateway asks Google which groups a person is in: at sign-in, and again every
 ``refresh_seconds`` while they use the gateway, so a removal takes effect as an Entra group change does (the user record

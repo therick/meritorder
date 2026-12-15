@@ -1,4 +1,4 @@
-"""Provider batch APIs: work that can wait up to a day, for about half the price (docs/02-request-flow.md#batches-work-that-can-wait).
+"""Provider batch APIs: work that can wait up to a day, for about half the price (docs/reference/request-flow.md#batches-work-that-can-wait).
 
 Clients use OpenAI's Batch API (``/v1/files``, ``/v1/batches``) or Anthropic's Message Batches (``/v1/messages/batches``)
 as they would at the provider. The gateway routes each request of a batch on its own, at batch prices, splits the batch

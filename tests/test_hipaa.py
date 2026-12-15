@@ -1,4 +1,4 @@
-"""HIPAA routing (docs/06-auth-and-spend.md#hipaa): only backends the operator states are covered by a BAA, a
+"""HIPAA routing (docs/guides/speech-and-hipaa.md): only backends the operator states are covered by a BAA, a
 team policy no header can loosen, and no copy of the content kept by the gateway or sent anywhere else."""
 
 import asyncio

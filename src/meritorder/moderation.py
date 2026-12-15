@@ -1,4 +1,4 @@
-"""Moderation of what people ask, per team (decision 82, docs/06-auth-and-spend.md#moderation).
+"""Moderation of what people ask, per team (decision 82, docs/guides/security.md#moderation).
 
 OpenAI's moderation endpoint (``omni-moderation-latest``, free with an OpenAI key) reads what a person wrote (never tool
 results) each time a new prompt arrives: every message of theirs the session hasn't had checked yet, newest first, up to

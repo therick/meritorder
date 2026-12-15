@@ -1,4 +1,4 @@
-"""SkyPilot: one plain cluster per replica, which Merit Order runs itself (docs/05-gpu-autoscaling.md#how-skypilot-runs-a-deployment).
+"""SkyPilot: one plain cluster per replica, which Merit Order runs itself (docs/guides/gpus.md#how-skypilot-runs-a-deployment).
 
 SkyPilot launches each replica (finding capacity across the allowed clouds and regions, setting up the image, port, disk
 and labels), prices it from its catalog, and tears it down. Everything else is Merit Order's: the controller decides how
@@ -23,7 +23,7 @@ Nothing runs unwatched:
 Cluster names are ``mo-<install id>-<deployment>-<n>``, so two installs on one cloud account never touch each other's.
 
 Clouds differ in how a replica is reached (its IP and port, a port SkyPilot maps, or only SSH) and in what's left on the
-machine to delete it; sky_clouds.py has the differences, and docs/05-gpu-autoscaling.md#which-clouds the audit.
+machine to delete it; sky_clouds.py has the differences, and docs/guides/gpus.md#which-clouds the audit.
 
 SkyPilot runs in its own Python (the -gpu image's /opt/skypilot), so the calls go through a small script run there, or
 in-process when SkyPilot is importable here: the SDK's ``status``, ``launch``, ``down``, ``endpoints``, ``autostop`` and
@@ -80,7 +80,7 @@ AUTODOWN_RETRY_SECONDS = 600  # how often autodown is set again on a cluster tha
 NO_FIREWALL = {("lambda", "us-south-1")}  # SkyPilot 0.14.2 skips opening ports there: Lambda has no firewall rules in it
 _INSTALL_ID = re.compile(r"^[a-z0-9]{1,12}$")
 CACHE_MOUNT = "/mnt/meritorder-cache"  # where the weights cache volume is mounted in the container
-# Set on every replica (docs/05, "Faster starts"). The Hub serves weights through Xet now, and huggingface_hub 1.x ignores
+# Set on every replica (docs/guides/gpus.md#faster-starts). The Hub serves weights through Xet now, and huggingface_hub 1.x ignores
 # HF_HUB_ENABLE_HF_TRANSFER (the vLLM image has no hf_transfer either); Xet's high-performance mode is its successor:
 # every core and the whole network link for the download. vLLM 0.32 turns it on itself when the variable is unset
 # (model_executor/model_loader/weight_utils.py); it's set here so it holds for any image.
@@ -575,7 +575,7 @@ class SkyPilotProvisioner:
         self._timeouts: dict[str, int] = {}  # cluster -> cycles in a row its port timed out from here
         self._tunnels: dict[str, Tunnel] = {}
         self._expected: dict[bool, tuple[float, dict | None]] = {}  # spot or not -> (when, the catalog's placements)
-        # Spot (docs/05-gpu-autoscaling.md#spot-math): what the controller chose for the next launches (None: serve.use_spot);
+        # Spot (docs/guides/gpus.md#spot-math): what the controller chose for the next launches (None: serve.use_spot);
         # (cloud, region) -> until when it isn't launched in, after a preemption there; and the preemptions since the
         # controller last looked, whose replicas wait for its decision (scale()) before they're launched again.
         self.spot: bool | None = None
@@ -812,7 +812,7 @@ class SkyPilotProvisioner:
                for k in ("disk_encrypted",) + (("use_internal_ips",) if s.ssh_tunnel != "always" else ()) if not (v or {}).get(k)]
         if bad or not found:
             raise SkyError("HIPAA: not launched, SkyPilot's config doesn't set aws " + ("; ".join(bad) or "disk_encrypted")
-                           + " to true where the controller runs (~/.sky/config.yaml, docs/05-gpu-autoscaling.md#hipaa-on-self-hosted-gpus)")
+                           + " to true where the controller runs (~/.sky/config.yaml, docs/guides/gpus.md#hipaa-on-self-hosted-gpus)")
 
     async def _pairs(self) -> list[list[str]] | None:
         """The (cloud, region) pairs a launch may go to: with serve.regions, or after a preemption set some aside (so the

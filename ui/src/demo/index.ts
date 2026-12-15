@@ -1,4 +1,4 @@
-/** The console demo (docs/07-deployment.md#the-console-demo): the real console with no gateway behind it. Only the demo
+/** The console demo (docs/guides/deployment.md#the-console-demo): the real console with no gateway behind it. Only the demo
  * build loads this (main.tsx, behind __DEMO__): it sets the clock to when the sample data was recorded, answers the
  * console's calls to the gateway in the browser (server.ts), and starts the sample traffic. */
 import { startClock } from "./clock";

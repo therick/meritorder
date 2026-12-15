@@ -1,6 +1,6 @@
 """GPU tier: provisioners, vLLM metrics, and the break-even state machine.
 
-Lifecycle per self-hosted deployment (docs/05-gpu-autoscaling.md):
+Lifecycle per self-hosted deployment (docs/guides/gpus.md):
 
     api_only -> provisioning -> warm <-> draining -> api_only
 
@@ -414,7 +414,7 @@ def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: st
         # upgrades to send at a lower priority. vLLM picks the transcription task from the model's config.
         args += speech_args(model.hf_id, serve)
     if serve.load_format != "auto":
-        args += ["--load-format", serve.load_format]  # docs/05, "Faster starts": not every model loads every way
+        args += ["--load-format", serve.load_format]  # docs/guides/gpus.md#faster-starts: not every model loads every way
     if serve.kv_events:
         # Publish block stored / removed events (tagged with the session the gateway sends in X-Session-ID) for
         # the controller's KV-event subscriber (kv_events.py). The socket has no authentication and the events carry
@@ -425,7 +425,7 @@ def vllm_command(backend: BackendConfig, cfg: Config, port: int = 8000, host: st
 
 
 def speech_args(hf_id: str, serve: ServeConfig) -> list[str]:
-    """What vLLM needs to serve a speech model, per its model docs (docs/05-gpu-autoscaling.md#transcription-on-gpus):
+    """What vLLM needs to serve a speech model, per its model docs (docs/guides/speech-and-hipaa.md#step-4-your-own-gpu-on-a-schedule):
     Mistral's Voxtral in Mistral's own format (the model card's `--tokenizer_mode mistral --config_format mistral
     --load_format mistral`; the realtime model only the tokenizer mode). Whisper needs nothing. Anything set in vllm_args
     is left to it (Qwen3-ASR's realtime architecture, which vLLM doesn't detect, goes there: `--hf-overrides`)."""

@@ -245,7 +245,7 @@ def test_the_docs_name_every_standard_option():
 
     from meritorder import capabilities
 
-    docs = Path(__file__).resolve().parents[1].joinpath("docs/03-routing.md").read_text()
+    docs = Path(__file__).resolve().parents[1].joinpath("docs/guides/routing.md").read_text()
     missing = [f"{kind}:{f}" for kind, opts in capabilities.OPTIONS.items() for f in opts
                if f"`{f.split(':')[0] if f.startswith('format:') else f}" not in docs]
     assert not missing, missing

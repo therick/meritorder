@@ -676,7 +676,7 @@ def test_the_controller_is_replaced_not_rolled_and_only_metrics_services_are_scr
 
 def test_the_docs_say_what_a_hook_made_secret_and_configmap_do():
     values = (CHART / "values.yaml").read_text()
-    docs = (ROOT / "docs" / "07-deployment.md").read_text()
+    docs = (ROOT / "docs" / "guides" / "deployment.md").read_text()
     for text in (values, docs):
         assert "helm uninstall" in text and "hook" in text
     assert "docker:pinDigests" in json.loads((ROOT / "renovate.json").read_text())["extends"]

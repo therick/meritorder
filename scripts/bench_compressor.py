@@ -1,4 +1,4 @@
-"""Measure model-based compression (LLMLingua-2) on real tool outputs (docs/04-caching-and-sessions.md).
+"""Measure model-based compression (LLMLingua-2) on real tool outputs (docs/guides/caching-and-sessions.md).
 
 Start the service (the ``compressor`` extra), then point this at it:
 

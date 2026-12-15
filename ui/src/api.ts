@@ -315,7 +315,7 @@ export type Deployment = {
     lease_minutes?: number | null; autostop_minutes?: number | null;
     cold_start_minutes?: number; hold_minutes?: number; load_format?: string; weights_cache?: "none" | "volume";
     weights_cache_infra?: string | null; weights_cache_gb?: number | null; weights_cache_usd_per_month?: number | null;
-    /** Keep-warm windows (docs/05-gpu-autoscaling.md#schedules), holidays (ISO dates), and what happens outside them. */
+    /** Keep-warm windows (docs/guides/gpus.md#schedules), holidays (ISO dates), and what happens outside them. */
     schedule?: { tz: string; weekdays: string | string[]; hours: string; min_replicas: number }[]; holidays?: string[];
     schedule_outside?: "demand" | "off"; spot_interruption_per_hour?: number | null; on_demand_fallback?: boolean;
     kind?: string | null; capacity_audio_seconds_per_second?: number; capacity_streams?: number; hipaa?: boolean;
@@ -330,7 +330,7 @@ export type Deployment = {
   /** What the schedule says now and when that changes next. */
   schedule?: { min_replicas: number; in_window: boolean; warming: boolean; window: string | null; warmup_minutes: number;
     outside: "demand" | "off"; next_change: { at: number; min_replicas: number; iso: string } | null; remaining_seconds: number | null } | null;
-  /** The spot math for the next replica (docs/05-gpu-autoscaling.md#spot-math). */
+  /** The spot math for the next replica (docs/guides/gpus.md#spot-math). */
   spot?: { mode: "spot" | "on_demand" | "api"; replica: number; api_usd_per_hour: number; horizon_hours: number; reason: string;
     required: boolean; usd_per_hour: number | null; avoided: string[][];
     /** With several GPU types: the one chosen, the launch order, and each type's choice and expected savings. */

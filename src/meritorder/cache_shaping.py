@@ -1,6 +1,6 @@
 """Prompt shaping that makes provider cache hits likely without rewriting history.
 
-Rules (see docs/04-caching-and-sessions.md):
+Rules (see docs/guides/caching-and-sessions.md):
 * Never change earlier turns. Anything we add goes at the top level or the end.
 * If the client already placed cache breakpoints, leave caching to the client.
 * A backend set to an hour (``cache_ttl_seconds`` 3600 or more) gets Claude's 1-hour caching from a session's second turn

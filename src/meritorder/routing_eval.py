@@ -1,4 +1,4 @@
-"""Offline routing simulator and scorecard (docs/03-routing.md#how-we-measure-routing).
+"""Offline routing simulator and scorecard (docs/guides/routing.md#how-we-measure-routing).
 
 Routing is measured here before any real traffic, and without a single model call: a population of tasks with a known
 difficulty is run through each strategy's choices, every turn priced as the gateway prices it, and each model's success
@@ -24,7 +24,7 @@ Four parts:
 * **Replay** (``replay``): real task starts from an exported ledger, explored at random (decision 59), score other level
   policies with inverse-propensity weights, without spending anything.
 
-Every number the simulation assumes, and where it comes from, is in docs/03-routing.md#how-we-measure-routing.
+Every number the simulation assumes, and where it comes from, is in docs/guides/routing.md#how-we-measure-routing.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ from .router import Router, RoutingError
 from .sessions import Session
 from .success import track
 
-# ------------------------------------------------------------------ calibration (docs/03-routing.md#how-we-measure-routing)
+# ------------------------------------------------------------------ calibration (docs/guides/routing.md#how-we-measure-routing)
 
 # Epoch's ability scale: a model of ability t solves a task of difficulty d with chance sigmoid(slope x (t - d)). A
 # benchmark's slope is shallower than one task's, because its tasks spread in difficulty; a task's own is steeper.
@@ -1108,7 +1108,7 @@ def markdown(card: dict) -> str:
              f"{s['pause_share']:.0%} of later turns after a 5-60 minute pause, up to {s['max_attempts']} attempts per task. "
              f"Prices and quality scores from prices.json ({card['config'].get('prices_updated') or 'unknown'}). "
              "No model was called: outcomes are drawn from each model's published ability against each task's difficulty "
-             "(docs/03-routing.md#how-we-measure-routing).", "", EXPLAIN, "",
+             "(docs/guides/routing.md#how-we-measure-routing).", "", EXPLAIN, "",
              "## All tasks", "", "| Strategy | " + " | ".join(h for _, h, _ in _COLUMNS) + " |", "|---" * (len(_COLUMNS) + 1) + "|"]
     order = [n for n in card.get("order") or card["strategies"] if n in card["strategies"]]
     for name in order:

@@ -1,0 +1,690 @@
+# Deployment
+
+Merit Order runs from one container image under Docker Compose or Kubernetes (Helm). Start on Compose on one machine,
+move to the chart when you need several gateways, rolling upgrades and managed Postgres and Redis.
+
+![One machine running Docker Compose: harnesses call the gateway, which shares Postgres and Redis with the worker, and calls API backends and GPUs](../img/deployment-single-vm.svg)
+
+To try it on your laptop in five minutes, follow the [quickstart](../quickstart.md). This page is for operators.
+
+## Two ways to run it
+
+| | Docker Compose | Kubernetes (Helm) |
+|---|---|---|
+| **For** | Trying it out, small teams, a single VM | Production at organizations with real spend |
+| **Setup** | `docker compose up`, minutes | A cluster and Helm |
+| **Availability** | One machine | Several gateways, restarts, rolling upgrades |
+| **Scaling** | Manual | Gateway autoscales on CPU |
+| **Postgres / Redis** | Containers in the compose file | Usually managed services (Redis 6.2 or newer) |
+| **Secrets** | `.env` | A Secret, ideally synced by External Secrets ([Secrets](#secrets)) |
+
+Both run Merit Order the same way:
+
+- **Config** is environment variables plus one YAML file. Health checks are `/healthz` and `/readyz`. Logs go to stdout.
+- **Migrations are a command**, `meritorder migrate`: a one-off service in Compose, a pre-install/pre-upgrade hook in
+  Helm. Two runs at once are safe: each migration takes an advisory lock and checks again whether it was applied. A
+  migration waits at most 10 seconds for a table's lock (`MERITORDER_MIGRATE_LOCK_SECONDS`), tries six times, then fails
+  with nothing changed, to be run again.
+- **CI checks both**: a Compose smoke test, and a Helm lint plus kubeconform. Nomad, ECS and Swarm aren't supported.
+
+## Containers
+
+One image runs every process; the command picks which. Two variants add heavy extras: `-gpu` adds SkyPilot for the
+controller, `-compressor` adds torch and llmlingua. Compose builds all three from the repo (`meritorder:dev`,
+`meritorder:gpu`, `meritorder:compressor`; `MERITORDER_IMAGE` renames them).
+
+**Published images.** The release workflow runs on a pushed `v*` tag. Tag `v0.1.0` publishes
+`ghcr.io/therick/meritorder:0.1.0`, `:0.1.0-gpu` and `:0.1.0-compressor`, and moves `:latest`, `:latest-gpu` and
+`:latest-compressor`. The chart's default tag is its `appVersion`, `0.1.0`. Until the first tag is pushed, no images are
+published: build them yourself (Compose does) and push them to your own registry for Kubernetes.
+
+| Service | Command | Required? |
+|---|---|---|
+| gateway | `meritorder serve`: the APIs, console at `/ui/`, reports, admin, SCIM | Yes |
+| worker | `meritorder worker`: rollups, alerts, live prices, quality scores, bills, eval runs, batches, retention | Yes, for reports, alerts and live prices |
+| migrate | `meritorder migrate`, once per upgrade | Yes |
+| postgres | People, keys, config versions, prices, scores, ledger, GPU cost, eval runs | Yes |
+| redis | Sessions, counters, GPU state, live feed, alerts | Yes |
+| controller (profile `gpu`) | `meritorder controller` on the `-gpu` image | Only for the GPU tier |
+| compressor (profile `compressor`) | `meritorder compressor` on the `-compressor` image, port 8090 | Only for `compression.model` |
+| embedder (profile `embedder`) | `meritorder embedder`, port 8091: Model2Vec embeddings on CPU | No |
+| clickhouse (profile `clickhouse`) | A copy of the ledger for long-range reports ([reporting](reporting.md)) | No |
+| caddy (profile `tls`) | HTTPS for single-machine installs | No |
+
+What the worker does, and when, is in [architecture](../reference/architecture.md). The `-gpu` image carries SkyPilot
+0.14.2 (`--build-arg SKYPILOT=<version>`) in its own environment, with the extras of every cloud a replica can run on
+(`SKYPILOT_EXTRAS`, about 2.0 GB, half of it Azure's CLI) plus ssh and rsync. GPUs on Kubernetes alone don't need it.
+In Compose every service but the compressor is built with SkyPilot (`SKYPILOT_VERSION`, default 0.14.2; empty leaves it
+out), so the gateway prices GPUs for the console's break-even itself, with the smaller `aws,gcp,kubernetes,lambda`
+extras. In the chart only the controller has it, and it publishes those prices.
+
+### Redis
+
+- **6.2 or newer.** The gateways use `GETEX`. An older server answers it with an error. Compose runs Redis 7.
+- **A worker needs it.** Alerts live in Redis, and the console reads them there. A worker
+  without `MERITORDER_REDIS_URL` sends alerts to the log and the webhook only. Compose and the chart set it.
+- **Nothing on disk.** Compose starts it with `--save "" --appendonly no`. The ledger in Postgres is the source of
+  truth: an empty Redis seeds each spend counter from the ledger. A Redis restored from an old snapshot has counters
+  that are behind, and people over budget get through until the worker's check corrects them (about two minutes). With a
+  managed Redis, turn snapshots and AOF off, or accept those two minutes.
+- **GPU state survives a flush.** The controller keeps it in Postgres too, publishes it again on its next cycle, and the
+  gateways route to the GPUs again within a minute ([GPUs](gpus.md)).
+
+`MemoryState` (no `MERITORDER_REDIS_URL`) is for development and a single gateway. It never evicts, so its memory grows
+until the process restarts.
+
+### The compressor and the embedder
+
+Both load a model and serve it to the gateways; neither gets provider keys or the database address.
+
+```bash
+docker compose --profile compressor up -d     # then in .env: MERITORDER_COMPRESSOR_URL=http://compressor:8090
+docker compose --profile embedder up -d       # then in .env: MERITORDER_EMBEDDER=true
+```
+
+| Variable | What it does |
+|---|---|
+| `MERITORDER_COMPRESSOR_URL` | Where gateways reach it. Every process reads it: a team can't turn on model-based compression without it |
+| `MERITORDER_COMPRESSOR_KEY`, `MERITORDER_EMBEDDER_KEY` | A shared secret (any long random string). Required unless the service listens on `127.0.0.1` only |
+| `MERITORDER_COMPRESSOR_MODEL` | Default XLM-RoBERTa large (`microsoft/llmlingua-2-xlm-roberta-large-meetingbank`). Gateways ask for the same one |
+| `MERITORDER_COMPRESSOR_DEVICE`, `MERITORDER_COMPRESSOR_THREADS` | `auto` (a GPU when there is one); threads default to the container's CPU limit |
+| `MERITORDER_EMBEDDER_MODELS` | Default `minishlab/potion-base-32M` (129 MB) |
+| `MERITORDER_COMPRESSOR_REVISION`, `MERITORDER_EMBEDDER_REVISION` | A Hugging Face commit. Empty: the commit the service pins. `main` follows the repository |
+| `MERITORDER_COMPRESSOR_MAX_BODY_BYTES`, `_MAX_TEXTS`, `_MAX_CHARS` | 32 MB, 4,096 texts, 8 million characters per request; past that, 413 and the results go uncompressed |
+
+Each service gets only its own key and `HF_TOKEN` from `.env` or the chart's Secret. Models download on first start into
+the `hf-cache` volume (2.2 GB for XLM-RoBERTa large, 0.7 GB for multilingual BERT). The compressor handles one request at
+a time and needs 4–5 GiB at its largest batch. On a CPU, XLM-RoBERTa large takes about half a second per 512-token
+chunk, so most results miss the 1-second deadline: use multilingual BERT on CPUs, or a GPU
+([measured](caching-and-sessions.md#measured-on-the-published-models)). Outside Docker: `uv sync --extra compressor`,
+then `uv run meritorder compressor --model … --device cuda`.
+
+## Compose: turning on more
+
+```bash
+docker compose -f compose.yaml -f compose.aws.yaml up -d   # your ~/.aws profile (SSO too) for Bedrock
+docker compose --profile gpu up -d                         # the GPU capacity controller
+docker compose --profile tls up -d                         # Caddy for HTTPS (MERITORDER_DOMAIN)
+docker compose --profile clickhouse up -d                  # ClickHouse for very large ledgers
+```
+
+`docker compose up -d` alone starts postgres, redis, migrate (once), gateway and worker.
+
+| To add | Set in `.env` |
+|---|---|
+| ClickHouse | `MERITORDER_CLICKHOUSE_URL=http://clickhouse:8123`, then `docker compose exec worker meritorder clickhouse backfill`. User and password `meritorder` unless `MERITORDER_CLICKHOUSE_USER`/`_PASSWORD` |
+| Entra sign-in | `MERITORDER_OIDC_ISSUER`, `MERITORDER_OIDC_CLIENT_ID` |
+| Google sign-in | Also `MERITORDER_OIDC_CLIENT_SECRET`, `MERITORDER_OIDC_HOSTED_DOMAINS`; groups: `MERITORDER_GOOGLE_GROUPS=true`, `MERITORDER_GOOGLE_GROUPS_CREDENTIALS` ([access](access-and-budgets.md#google-groups)) |
+| Vertex AI | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS` (absolute path; mounted read-only at `/run/secrets/google-credentials.json`). `MERITORDER_VERTEX=false` turns it off; `MERITORDER_VERTEX_GEMINI_NATIVE=true` adds `vertex-gemini-native` |
+| The Gemini API | `GEMINI_API_KEY` |
+| Several copies on one machine | A distinct `COMPOSE_PROJECT_NAME`, `MERITORDER_IMAGE` and `MERITORDER_PORT` each, or the builds replace each other's images |
+
+## Topology: production
+
+![Production on Kubernetes: a load balancer in front of several stateless gateways, which share managed Postgres and Redis with the worker and one active GPU controller; ClickHouse, the compressor and the embedder are optional](../img/deployment-production.svg)
+
+- **Gateways are stateless.** Scale them on CPU (HPA, 2 to 10 pods by default). A stopped pod lets its streams finish
+  ([Stopping a gateway](#stopping-a-gateway)).
+- **One controller is active**, by Postgres advisory lock; extra replicas stand by.
+- **ClickHouse is optional** (`reporting.clickhouse.url`): ClickHouse Cloud or your own; the chart doesn't run it.
+
+CI renders the chart and validates it with kubeconform on every change, and it has been installed on a local kind
+cluster. Managed clusters (EKS, GKE, AKS) and External Secrets, Reloader and workload identity in a real cluster are
+not yet checked: see [status](../reference/status.md).
+
+## GPUs on your Kubernetes cluster
+
+The controller can run open models on the cluster's own GPUs (`provisioner: kubernetes`, through KServe or llm-d). How
+it decides is in [GPUs](gpus.md#kubernetes). To set it up, install KServe in Standard mode (for `api: kserve`) or llm-d's
+router with its Gateway and `InferencePool` (for `api: llm-d`), pick a namespace for the GPU pods (with an `HF_TOKEN`
+Secret for gated models), then:
+
+```yaml
+controller:
+  enabled: true
+  imageSuffix: ""            # Kubernetes alone doesn't need the SkyPilot image
+  kubernetes:
+    enabled: true
+    namespaces: [gpus]       # a Role in each; the first becomes MERITORDER_GPU_NAMESPACE
+    apis: [kserve]           # or [llm-d], or both (the default)
+    readNodes: true          # optional: price each replica at its node's type
+```
+
+Then price each GPU node type under `kubernetes.node_types` and add a backend with
+`serve: {provisioner: kubernetes, kubernetes: {...}}` (Config → YAML). The controller runs as its own ServiceAccount
+(`<release>-meritorder-controller`), the only one bound to these Roles:
+
+| Resources | Verbs | When |
+|---|---|---|
+| `inferenceservices.serving.kserve.io` | get, list, create, update, patch, delete | `apis` has `kserve` |
+| `deployments.apps` | get, list, create, update, patch, delete for llm-d; list for KServe | Always |
+| `inferencepools.inference.networking.k8s.io` (and `.x-k8s.io`) | get | `apis` has `llm-d` |
+| `pods` | list | Always |
+| `nodes` (ClusterRole) | get | `readNodes: true` |
+
+These are exactly the calls it makes: no watches, events or services. It must reach the API server and the pods' port
+(8000, or the InferencePool's target port); allow that in NetworkPolicies. Outside the cluster it uses a kubeconfig.
+To try it without GPUs, `scripts/kind/setup.sh` builds a kind cluster with eight fake GPUs and `scripts/kind/check.py`
+drives every lifecycle step ([what it verified](gpus.md#checked-on-kind)).
+
+## SkyPilot GPUs
+
+The controller launches one SkyPilot cluster per replica on your cloud accounts
+([how](gpus.md#how-skypilot-runs-a-deployment)). It needs the `-gpu` image, the clouds' credentials and a writable
+`~/.sky`. Replicas delete themselves when their lease isn't renewed, but keep `~/.sky`: a restarted controller then finds
+and stops its clusters at once.
+
+| Shared setting | Environment | What it is |
+|---|---|---|
+| `gpu_install_id` | `MERITORDER_INSTALL_ID` | 8 characters in every cluster name (`mo-<install id>-...`): two installs on one account never collide |
+| `gpu_replica_secret` | `MERITORDER_GPU_KEY` | Replica keys derive from it: the controller, gateways and worker must share it |
+
+The first process to need them stores them in Postgres; set them in the environment to pin them.
+
+**Credentials.** Mount only the clouds you launch on: SkyPilot copies every credential it finds to every replica
+([what replicas hold](gpus.md#which-clouds)). In Compose, uncomment the controller's `volumes:` and mount
+`~/<path>:/home/meritorder/<path>:ro` per cloud, plus the `sky-state` volume. In Helm, list
+`{secret: <name>, path: <path>}` under `controller.skypilot.credentials`.
+
+| Cloud | `<path>` and its files | Contents |
+|---|---|---|
+| AWS | `.aws/credentials`, `.aws/config` | An IAM user's key (or none, with a role) |
+| GCP | `.config/gcloud/` | Application default login, or a service-account key |
+| Azure | `.azure/` (writable, not `:ro`) | `az login --service-principal`; in Helm, run it in the pod once, home on a claim |
+| Lambda | `.lambda_cloud/lambda_keys` | `api_key = <key>` |
+| RunPod | `.runpod/config.toml` | `api_key = "<key>"` |
+| Nebius | `.nebius/credentials.json`, `NEBIUS_TENANT_ID.txt` | Service-account key, tenant id |
+| Kubernetes, CoreWeave | `.kube/config` | A context that can make pods and services |
+| Vast, Fluidstack, Seeweb | `.config/vastai/vast_api_key`, `.fluidstack/api_key`, `.seeweb_cloud/seeweb_keys` | The API key |
+| Paperspace, DigitalOcean, Mithril | `.paperspace/config.json`, `.config/doctl/config.yaml`, `.config/mithril/config.yaml` | The CLI's config with its key |
+| SkyPilot config | `.sky-config/config.yaml` | `remote_identity` per cloud; set `SKYPILOT_GLOBAL_CONFIG=/home/meritorder/.sky-config/config.yaml` |
+
+Then `docker compose exec controller sky check` lists the usable clouds. OCI, Cudo, Shadeform, SCP, vSphere, IBM,
+Hyperbolic, PrimeIntellect, Verda and Yotta can't run a replica in SkyPilot 0.14.2 and are refused. Where the controller
+tunnels to replicas (always on Vast and Mithril), set `MERITORDER_TUNNEL_HOST=controller` (`MERITORDER_TUNNEL_BIND` sets
+the listen address).
+
+**Helm.** The root filesystem is read-only, so `controller.skypilot` gives the controller a writable home:
+
+```yaml
+controller:
+  enabled: true
+  skypilot:
+    home:
+      persistence: true        # a 1 Gi claim the chart makes (kept on uninstall); or existingClaim: <yours>
+    credentials:
+      - {secret: lambda-keys, path: .lambda_cloud}   # kubectl create secret generic lambda-keys --from-file=lambda_keys
+      - {secret: aws-files, path: .aws}              # --from-file=credentials --from-file=config
+```
+
+Without a claim the home is an emptyDir, and a restarted pod forgets its clusters until their leases run out. With a
+ReadWriteOnce claim, keep `controller.replicas: 1`. A cloud identity on
+`controller.kubernetes.serviceAccountAnnotations`, or your own SkyPilot API server (`SKYPILOT_API_SERVER_ENDPOINT`),
+also work. Gateways must reach each replica's port (8000, or what SkyPilot maps it to).
+
+## Performance and scaling
+
+Measured against zero-latency mock backends with real Postgres and Redis on one laptop (Apple M4 Max), so these are
+Merit Order's own costs. Benchmark: `scripts/bench_gateway.py`.
+
+| Request | Added before the request goes upstream |
+|---|---|
+| Chat, short or 2k-token prompt | ~0.6 ms |
+| Agent turn, 30k tokens of history + tools | ~2 ms |
+| Agent turn, 120k tokens of history + tools | ~6.5 ms (mostly parsing and hashing a ~500 KB body) |
+
+Add the network hop and **two Redis round trips**: one pipeline for budgets, rate limits, session and GPU load, one to
+save the session. With Redis in the same zone that should be about 0.5–2 ms (an estimate, not measured). Ledger writes,
+counters and telemetry happen after the response. Models take 0.3–2 s to first token.
+
+**Throughput:** about **1,100 requests/s per process** (one CPU core), scaling nearly linearly: 7,100 requests/s with 8
+processes on one machine also running Redis, Postgres and the load generator. Gateways share only Redis and Postgres, so
+add pods or `--workers` (`MERITORDER_WORKERS`). Open streams are cheap; CPU per request is the limit.
+
+<details><summary>CPU cost of each feature (<code>scripts/bench_load.py</code>, 14 November)</summary>
+
+One process, 64 connections, in-memory state (about three times the requests of a Redis-backed process, so compare rows
+with each other). Load average about 5 at the start.
+
+| Turned on | Short chat turn: requests/s, CPU | Agent turn, 12 tool results (100 KB): requests/s, CPU |
+|---|---|---|
+| Nothing, the code of 9 November (`6b5886c`) | 3,703, 0.27 ms | 508, 1.98 ms |
+| Nothing | 2,951, 0.34 ms | 540, 1.87 ms |
+| Token counts calibrated | 2,932, 0.34 ms | 534, 1.89 ms |
+| `routing.levels` with three times the word lists | 2,784, 0.36 ms | 523, 1.93 ms |
+| `model_choice: cost_per_success` | 2,885, 0.35 ms | 521, 1.93 ms |
+| Learned router, shadow mode | 2,172, 0.46 ms | 520, 1.94 ms |
+| Learned router, route mode | 2,047, 0.48 ms | 506, 1.99 ms |
+| Rule-based compression | | 508, 1.98 ms |
+| Model-based compression, results already decided | | 476, 2.11 ms |
+| Model-based compression, a new result every request | | 219, 4.55 ms |
+| GPU deployment (mock, two replicas), affinity off / on | 2,846 / 2,809, 0.35 / 0.36 ms | |
+
+The learned router adds 35–40% to a short turn's CPU. Model-based compression adds 13% when results are decided and
+more than doubles a turn with a new result (once per result). The rest are within the noise.
+- Expected total cost (decision 62, 15 November): a chat turn 0.72 → 0.82 ms of CPU, a growing agent turn 3.50 → 3.55 ms.
+
+</details>
+
+**Sizing for 10,000 requests/s:** 10–16 gateway cores, one Redis node (~20 commands per request in three pipelines),
+and Postgres taking 10,000 ledger inserts/s, the first part that would need work (batched inserts). An organization
+spending $300k a month on LLMs makes about 5–50 requests/s. For months of report rows, add ClickHouse
+([reporting](reporting.md)).
+
+| Pool, per process | Default | Setting |
+|---|---|---|
+| Upstream, per backend (a stream holds one) | 500 | `MERITORDER_UPSTREAM_MAX_CONNECTIONS`, `MERITORDER_UPSTREAM_KEEPALIVE` (100) |
+| Redis (waits for a free connection) | 200 | `MERITORDER_REDIS_MAX_CONNECTIONS` |
+| Postgres | 10 | `MERITORDER_DB_POOL_SIZE`; with many processes, put PgBouncer in front |
+
+| Body limit | Size |
+|---|---|
+| Requests (`MERITORDER_MAX_BODY_MB`, Anthropic's own limit) | 32 MB |
+| Sign-in and OAuth (`/auth/*`, `/oauth/*`) | 64 KB |
+| SCIM | 1 MB |
+| `/v1/files` / `/v1/messages/batches` | 512 MB / 256 MB; a batch input file `batches.max_file_mb` (200 MB) |
+| A backend's answer, decompressed | 512 MB, then the connection is dropped as broken |
+
+Larger bodies get a 413 before the handler reads them. The admin API checks the key or session before reading a body.
+An ingress in front needs room too (nginx: `nginx.ingress.kubernetes.io/proxy-body-size`).
+
+## Stopping a gateway
+
+A rollout, a scale-in, a node drain or `docker compose up` after a change stops gateways with streams open. On SIGTERM a
+gateway:
+
+1. Refuses new connections and closes idle ones.
+2. Lets open requests finish for `MERITORDER_SHUTDOWN_SECONDS` (570; 60 in `compose.yaml`; `--shutdown-seconds`). A
+   Responses WebSocket is handled per turn: idle ones close (code 1012), a running turn finishes first, and a
+   `response.create` sent meanwhile gets an error event (503, `gateway_stopping`) so the client reconnects.
+3. Cuts what's still open. Each is written to the ledger as status 499 with what it used so far, marked
+   `gateway stopping`. A request with no answer yet gets a 503.
+4. Finishes background work: ledger rows, counters, telemetry, rows waiting to be retried.
+
+Whatever stops the process must wait longer than that, or the streams and their ledger rows die anyway:
+
+| Where | Grace period | Default |
+|---|---|---|
+| Helm | `gateway.terminationGracePeriodSeconds` | 600. The chart sets `MERITORDER_SHUTDOWN_SECONDS` to that minus `gateway.preStopSeconds` minus 25 (570), or to `gateway.shutdownSeconds` |
+| Compose | `stop_grace_period` (`MERITORDER_STOP_GRACE_PERIOD`) | 90s, with `MERITORDER_SHUTDOWN_SECONDS` 60. Docker's own default is 10 seconds |
+| Anything else (systemd, ECS, Nomad) | Its stop timeout | Above `MERITORDER_SHUTDOWN_SECONDS` plus half a minute |
+
+On Kubernetes the chart's `preStop` hook sleeps `gateway.preStopSeconds` (5) so proxies stop sending to the pod before
+it closes its listener. With nothing open a gateway stops at once.
+
+**One gateway (Compose).** A stopping gateway takes no new requests, and Compose starts the new container only when the
+old one has gone. So every new request is refused for as long as a stream stays open, up to the shutdown time. That is
+why `compose.yaml` uses 60 seconds: a restart refuses requests for a minute at most and cuts longer streams (status 499;
+the client retries). To let long streams finish and accept the gap, set both in `.env`:
+`MERITORDER_SHUTDOWN_SECONDS=570`, `MERITORDER_STOP_GRACE_PERIOD=10m`. To avoid both, run two gateways behind a load
+balancer and stop them one at a time, as the chart does.
+
+WebSocket turns are held open through uvicorn's signal handler. Under another ASGI server they're cut at once (status
+499). A live transcription session commits the turn being heard, tells the client how far its audio is transcribed, and
+closes (1012); the client reconnects to another gateway ([speech and HIPAA](speech-and-hipaa.md)).
+`tests/test_shutdown.py` checks all of this with a real process and SIGTERM.
+
+## WebSockets behind a load balancer
+
+`/v1/responses` (Codex) and `/v1/realtime` (live transcription) are WebSockets. Each connection is long-lived and
+carries its own state; none needs stickiness. A proxy in front must:
+
+- **Pass the upgrade** (`Upgrade: websocket` over HTTP/1.1). ALB, ingress-nginx and Caddy do it by themselves; an NLB
+  passes TCP through.
+- **Not cut a quiet connection.** uvicorn pings every 20 seconds, so any idle timeout above 20 s works. Set it well
+  above anyway:
+
+  | Proxy | Idle timeout |
+  |---|---|
+  | AWS ALB | `idle_timeout.timeout_seconds` (default 60, up to 4000) |
+  | AWS NLB | TCP idle timeout (default 350 s, 60 to 6000) |
+  | ingress-nginx | `nginx.ingress.kubernetes.io/proxy-read-timeout` (the chart sets 900) and `proxy-send-timeout` (default 60) |
+  | Caddy | None by default; `stream_close_delay` keeps WebSockets open across a reload |
+
+- **Drain slowly.** Deregistration delay at or above `MERITORDER_SHUTDOWN_SECONDS` (ALB:
+  `deregistration_delay.timeout_seconds`, default 300).
+- **Allow large messages.** A second of audio is about 64 kB of base64; the gateway takes messages up to
+  `MERITORDER_MAX_BODY_MB` (32 MB).
+
+Count sessions per gateway with `meritorder_transcription_sessions_open`. The chart's autoscaler scales on CPU.
+
+## Ingress and TLS
+
+Merit Order is a plain HTTP service behind whatever you already use: a cloud load balancer, an ingress controller,
+NGINX, Envoy. For HTTPS on one machine, use the Caddy profile (`MERITORDER_DOMAIN` is the certificate's hostname). The
+chart can create an Ingress (`ingress.enabled`).
+
+- **Exposure.** Compose publishes the gateway on `127.0.0.1`; `MERITORDER_BIND=0.0.0.0` opens it to your network.
+- **`/metrics`** shows spend and traffic totals, not prompts. Require a token with `MERITORDER_METRICS_TOKEN` (Helm
+  `metrics.tokenKey`).
+- **The console** has a strict Content-Security-Policy, refuses framing and loads nothing from elsewhere (fonts bundled).
+- **`/docs` and `/redoc` are off**: they load scripts from a CDN on the console's origin. `MERITORDER_API_DOCS=on` serves
+  them for development. `/openapi.json` is always served.
+- **Forwarded headers.** Pass `Host` through: links the gateway writes (a batch's `results_url`) use it. `X-Forwarded-Host`
+  is never read. `X-Forwarded-Proto` and `X-Forwarded-For` are applied only from `FORWARDED_ALLOW_IPS` (default
+  `127.0.0.1`); set it to your load balancer's addresses.
+
+**Network policies.** `networkPolicy.enabled` (off by default; needs a CNI that enforces them) limits who connects: the
+gateways' port 8080 from `networkPolicy.gatewayFrom` (empty: any source), the worker's metrics port from
+`networkPolicy.metricsFrom`, and the worker, controller, compressor and embedder from the release's own pods only. The
+release's pods are always added to `gatewayFrom`. List Prometheus's namespace in `metricsFrom`, or its scrapes are
+dropped. Egress isn't limited.
+
+```yaml
+networkPolicy:
+  enabled: true
+  gatewayFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  metricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+```
+
+## Configuration
+
+`config/meritorder.yaml`, plus `include:`d files and environment variables, describes everything. The image ships the
+default. Compose mounts the repo's `config/` over it read-only; in Helm, use `--set-file configFiles.<name>=...`.
+
+**Stored versions win.** Once a configuration is saved from the console, the stored version in Postgres is what
+gateways, the worker and the controller use, within seconds. The YAML is the starting point and the import/export
+format. Config → History rolls back.
+
+**Prices and scores aren't typed in.** The worker refreshes prices every 15 minutes from OpenRouter's catalog and
+LiteLLM's price list; `price:` on a route overrides them (a negotiated discount). Quality scores come from Epoch AI by
+default, daily ([evals](evals.md)).
+
+```yaml
+baseline_model: claude-sonnet          # counterfactual for savings reports
+include: [models-open.yaml, models-embeddings.yaml]
+quality: {source: epoch}
+
+models:
+  claude-opus:
+    aliases: ["claude-opus-[0-9]*"]   # never a bare *, which takes a sibling model too
+    quality: {coding: 5, general: 5}   # used with quality.source: config
+    routes:
+      - {backend: anthropic, model: claude-opus-5-5}
+      - {backend: bedrock, model: anthropic.claude-opus-5-5}
+teams:
+  platform: {budget_usd_month: 20000, user_budget_usd_month: 500, allowed_backends: ["*", "!openrouter-free"]}
+```
+
+| Command | What it does |
+|---|---|
+| `meritorder check` | Which backends and models work with the current credentials |
+| `meritorder prices refresh` | Write live prices, limits and quality scores to `prices.json`; holds back a price below a tenth or above ten times the stored one |
+| `meritorder models discover` | Model IDs each enabled backend serves |
+| `meritorder keys create / list / revoke` | API keys |
+| `meritorder export --out file.jsonl` or `s3://…` | Export the ledger (`--format csv` or `parquet`) |
+| `meritorder worker --backfill` | Rebuild hourly rollups from the ledger |
+| `meritorder clickhouse backfill` / `status` | Copy ledger rows to ClickHouse / show the copy's state |
+| `meritorder controller [--once] [--interval 60]` | Run the GPU capacity controller |
+| `meritorder gpu volumes [list \| delete <name> --yes]` | Weights cache volumes and what they cost; nothing else deletes them |
+
+Batches, evals, the learned router and harness setup have their own commands: see
+[request flow](../reference/request-flow.md#batches-work-that-can-wait), [evals](evals.md), [routing](routing.md) and
+[connect your tools](connect-your-tools.md).
+
+## Secrets
+
+Merit Order never stores provider keys. It reads them from the environment (`value_env`) or a file (`value_file`). A
+configuration saved from the console is refused if it contains a literal key, and may read only the variables and files
+the [saved-config rules](access-and-budgets.md#secrets-in-a-saved-configuration) allow. The YAML on disk isn't limited.
+Widen the rules on the gateways and the worker:
+
+| Variable | What it does |
+|---|---|
+| `MERITORDER_CONFIG_SECRET_ENVS` | More variables secret fields may read: names, a trailing `*` for a prefix (`CORP_LLM_KEY,VAULT_*`) |
+| `MERITORDER_CONFIG_ENVS` | More variables `${NAME}` may name outside secret fields (a `base_url`, a region) |
+| `MERITORDER_SECRETS_DIR` | Where `*_file` fields may read. Default `/run/secrets/meritorder`, where `secrets.mountAsFiles` mounts the Secret |
+
+| Secret | Where | Notes |
+|---|---|---|
+| Provider keys | Environment or mounted file | From your secret store |
+| `MERITORDER_DATABASE_URL`, `MERITORDER_REDIS_URL` | Environment | Same Secret |
+| `MERITORDER_GOOGLE_GROUPS_CREDENTIALS` (optional) | Environment or file | None with GKE Workload Identity |
+| `MERITORDER_CLICKHOUSE_PASSWORD` (ClickHouse only) | Environment or file | Also read from `/run/secrets/meritorder/`, so rotation needs no restart |
+| Merit Order keys (`mo-…`) | Postgres | Shown once; stored as a SHA-256 hash of a random 256-bit token |
+| Entra / Google / OIDC tokens | Not stored | Verified against the issuer's keys, exchanged for a short-lived `mo-` key |
+| `MERITORDER_BATCH_KEY` | Environment, same on every gateway and worker | Seals batch uploads and GPU batch work. Without it, a gateway on Postgres refuses uploads. Rotate via `MERITORDER_BATCH_KEY_PREVIOUS` (read for `batches.key_grace_days`) |
+| `MERITORDER_RESPONSES_KEY`, `MERITORDER_RESPONSES_OLD_KEYS` | Environment or file (`response_store.key_file`), same everywhere | Seals stored Responses. Without it, stored-mode requests get 503. Rotate by moving the old key to `_OLD_KEYS`; Config → Teams says when it's free |
+| `MERITORDER_AUTH_KEY` (optional) | Environment, same on every gateway | Seals two-factor secrets. Changing it forces a recovery code or reset |
+| `MERITORDER_FEATURE_KEY` (optional) | Environment, same on every gateway and worker | The learned router's hashing key. Unset: generated and kept in Postgres. Changing it voids recorded features |
+
+Any long random string works for these keys: `openssl rand -base64 32`.
+
+**The best key is no key.** For each cloud's own models, use the workload's identity:
+
+| Models | Config | Identity |
+|---|---|---|
+| Claude on Bedrock | `auth: {type: aws_sigv4, service: bedrock-mantle, region: …}` | IRSA or EKS Pod Identity, allowed to invoke the models |
+| Claude and Gemini on Vertex | `auth: {type: google}` | GKE Workload Identity with `roles/aiplatform.user` |
+| Azure OpenAI, Foundry | `auth: {type: azure_ad}` | AKS Workload Identity with *Cognitive Services OpenAI User* |
+
+In Helm, put the identity on `serviceAccount.annotations` (AKS also needs `podLabels: {azure.workload.identity/use:
+"true"}`). Third-party providers (Anthropic direct, OpenAI, the Gemini API, OpenRouter, xAI, DeepSeek, Moonshot, Z.ai,
+MiniMax, Mistral) always need a key.
+
+<details><summary>Bucket permissions for batches</summary>
+
+- **Bedrock batches** (`batch.bucket`): the workload's role needs `bedrock:CreateModelInvocationJob`,
+  `GetModelInvocationJob`, `StopModelInvocationJob`, `iam:PassRole` on `batch.role_arn`, and `s3:PutObject`, `GetObject`,
+  `ListBucket`, `DeleteObject` on the prefix. The role Bedrock assumes reads and writes the same prefix.
+- **Vertex AI batches**: `roles/aiplatform.user` and `roles/storage.objectAdmin` on the bucket.
+- **`batches.storage.bucket`**: put, get, list and delete under the prefix. S3 the four actions above; Cloud Storage
+  `roles/storage.objectAdmin`; Azure Blob *Storage Blob Data Contributor* on the container.
+
+</details>
+
+### Kubernetes: three ways to provide the Secret
+
+Every component reads its environment from one Secret. Set exactly one of these (the chart refuses more):
+
+| Value | What it does | Use for |
+|---|---|---|
+| `externalSecret.enabled` | The chart creates an `ExternalSecret`; [External Secrets Operator](https://external-secrets.io) syncs it from AWS, GCP, Azure, Vault… | Production (recommended) |
+| `existingSecret` | A Secret you manage (Sealed Secrets, SOPS, CSI, by hand) | Production |
+| `secretEnv` | The chart creates it from values | Trying it out: values land in Helm's release history |
+
+The `ExternalSecret`, and with `migrations.enabled` the chart-made Secret and ConfigMap, are pre-install/pre-upgrade
+hooks, because the migration needs `MERITORDER_DATABASE_URL` first. Helm doesn't track what a hook made, so:
+
+- If an upgrade's migration fails, the old pods stay, but a pod that restarts reads the new Secret and config with the
+  old image. Fix the migration and upgrade again, or upgrade back to the old values.
+- `helm rollback` doesn't restore them: roll back by upgrading with the old values.
+- `helm uninstall` leaves `<release>-meritorder-env` and `<release>-meritorder-config` (and the synced Secret). Delete
+  them by hand.
+
+### Rotating keys
+
+| Approach | Values | When a key changes |
+|---|---|---|
+| **Rolling restart** (default) | `secrets.reloadOnChange: true` and [Stakater Reloader](https://github.com/stakater/Reloader) | Reloader rolls the pods. Works for every secret |
+| **No restart** | `secrets.mountAsFiles: true` and `value_file:` on each backend | Files under `/run/secrets/meritorder/` refresh about a minute later. Provider keys only |
+
+External Secrets syncs within `externalSecret.refreshInterval` (default 1 h; annotate with `force-sync` to pull at once).
+Keep the old key valid until the new one is everywhere, then revoke it.
+
+```yaml
+# meritorder.yaml: the file when it's there, the environment otherwise
+backends:
+  openrouter:
+    auth: {type: api_key, value_file: /run/secrets/meritorder/OPENROUTER_API_KEY, value_env: OPENROUTER_API_KEY}
+```
+
+### Cloud secret stores
+
+Each example is a `ClusterSecretStore` (once per cluster) plus the chart's values. External Secrets signs in with its
+own workload identity. The `serviceAccount` annotation gives Merit Order keyless access to that cloud's models.
+
+**AWS Secrets Manager**: one JSON secret holding every variable.
+
+```bash
+aws secretsmanager create-secret --name meritorder/prod --secret-string '{
+  "MERITORDER_DATABASE_URL": "postgresql://…", "MERITORDER_REDIS_URL": "rediss://…",
+  "ANTHROPIC_API_KEY": "…", "OPENROUTER_API_KEY": "…"}'
+```
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata: {name: aws-secrets-manager}
+spec:
+  provider:
+    aws: {service: SecretsManager, region: us-east-1}   # ESO's IRSA role may read meritorder/*
+---
+# values.yaml
+externalSecret:
+  enabled: true
+  secretStoreRef: {kind: ClusterSecretStore, name: aws-secrets-manager}
+  dataFrom:
+    - extract: {key: meritorder/prod}       # every JSON key becomes an environment variable
+serviceAccount:
+  annotations: {eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/meritorder}  # keyless Bedrock
+```
+
+**GCP Secret Manager and Azure Key Vault** hold one value per secret, so map each to a variable with `data` instead of
+`dataFrom`. Key Vault names allow only letters, digits and dashes.
+
+```bash
+printf '%s' "$ANTHROPIC_API_KEY" | gcloud secrets create meritorder-anthropic-api-key --data-file=-
+az keyvault secret set --vault-name my-vault --name anthropic-api-key --value "$ANTHROPIC_API_KEY"
+```
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata: {name: gcp-secret-manager}
+spec: {provider: {gcpsm: {projectID: my-project}}}
+---
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata: {name: azure-key-vault}
+spec:
+  provider:
+    azurekv:
+      vaultUrl: https://my-vault.vault.azure.net
+      authType: WorkloadIdentity
+      serviceAccountRef: {name: external-secrets, namespace: external-secrets}
+---
+# values.yaml, for GCP (Azure: its store's name and its own key names)
+externalSecret:
+  enabled: true
+  secretStoreRef: {kind: ClusterSecretStore, name: gcp-secret-manager}
+  data:
+    - {secretKey: MERITORDER_DATABASE_URL, remoteRef: {key: meritorder-database-url}}
+    - {secretKey: MERITORDER_REDIS_URL,    remoteRef: {key: meritorder-redis-url}}
+    - {secretKey: ANTHROPIC_API_KEY,       remoteRef: {key: meritorder-anthropic-api-key}}
+serviceAccount:
+  annotations: {iam.gke.io/gcp-service-account: meritorder@my-project.iam.gserviceaccount.com}  # keyless Vertex
+  # Azure: {azure.workload.identity/client-id: <id>}, plus podLabels: {azure.workload.identity/use: "true"}
+env: {GOOGLE_CLOUD_PROJECT: my-project}
+```
+
+| Without Kubernetes | Do this |
+|---|---|
+| ECS | Secret ARNs in the task definition's `secrets` (`valueFrom`); Bedrock permissions on the task role |
+| Cloud Run | `--set-secrets ANTHROPIC_API_KEY=meritorder-anthropic-api-key:latest`, as a service account with `roles/aiplatform.user` |
+| Container Apps | Key Vault references: `--secrets name=keyvaultref:<secret-uri>,identityref:<identity>` |
+| Compose | `.env` (git-ignored, plain text): fine for development, not for shared machines. Read into every Merit Order container, not Postgres, Redis, ClickHouse or Caddy |
+
+## Helm values worth knowing
+
+| Value | Default | Notes |
+|---|---|---|
+| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`, `""` | Empty tag: the chart's `appVersion`, `0.1.0` |
+| `env` | `{}` | Non-secret environment for every component (`MERITORDER_GATEWAY_URL` defaults to the gateway Service) |
+| `externalSecret` / `existingSecret` / `secretEnv` | off / `""` / `{}` | Where the env Secret comes from ([Secrets](#secrets)) |
+| `secrets.reloadOnChange`, `secrets.mountAsFiles` | `true`, `false` | [Rotating keys](#rotating-keys) |
+| `configFiles` | `{}` | Files mounted over `/app/config/<name>` |
+| `gateway.autoscaling` | on, 2 to 10 pods at 70% CPU | `gateway.podDisruptionBudget.minAvailable` is 1 |
+| `gateway.terminationGracePeriodSeconds`, `.preStopSeconds`, `.shutdownSeconds` | 600, 5, blank (570) | [Stopping a gateway](#stopping-a-gateway) |
+| `worker.metricsPort` | `9464` | The worker's batch metrics; `0` turns it off |
+| `controller.enabled` | `false` | Extra replicas stand by. Replaced, not rolled (`strategy: Recreate`) |
+| `controller.imageSuffix` | `-gpu` | `""` for GPUs on Kubernetes alone |
+| `controller.kubernetes.*` | `enabled: false`, `namespaces: []`, `apis: [kserve, llm-d]`, `readNodes: false` | [GPUs on your Kubernetes cluster](#gpus-on-your-kubernetes-cluster) |
+| `controller.skypilot.*` | `enabled: true`, `home`: an emptyDir, `credentials: []` | [SkyPilot GPUs](#skypilot-gpus); `enabled: false` with Kubernetes alone |
+| `compressor.enabled` / `embedder.enabled` | `false` | The service and its Service; needs `MERITORDER_COMPRESSOR_KEY` / `MERITORDER_EMBEDDER_KEY` in the Secret |
+| `compressor.model`, `.device`, `.cache.existingClaim` | XLM-RoBERTa large, `auto`, `""` | For a GPU add `nvidia.com/gpu: 1` to `compressor.resources.limits`; a claim keeps the model across restarts |
+| `compressor.replicas`, `.resources` | 1; 2 CPUs, 4–6 GiB | One request at a time per pod |
+| `migrations.enabled` | `true` | `meritorder migrate` as a pre-install/pre-upgrade hook |
+| `serviceAccount.annotations`, `podLabels` | `{}` | Workload identity for keyless Bedrock, Vertex, Azure |
+| `metrics.serviceMonitor`, `.tokenKey`, `.grafanaDashboard.enabled` | `false`, `""`, `false` | Scrape the gateway and worker Services (with the Secret key holding `MERITORDER_METRICS_TOKEN`); a dashboard ConfigMap ([reporting](reporting.md)) |
+| `networkPolicy.enabled`, `.gatewayFrom`, `.metricsFrom` | `false`, `[]`, `[]` | [Ingress and TLS](#ingress-and-tls) |
+| `ingress.enabled`, `.host`, `.tls` | `false`, `meritorder.example.com`, `[]` | An Ingress for the gateway |
+| `reporting.clickhouse.url`, `.database`, `.user` | `""`, `meritorder`, `default` | External ClickHouse; password as `MERITORDER_CLICKHOUSE_PASSWORD` in the Secret |
+
+## The console demo
+
+[dev.meritorder.dev](https://dev.meritorder.dev) is the real console (`ui/`) built with `vite build --mode demo`. It
+needs no gateway: `ui/src/demo/` answers every call from `ui/src/demo/data.json`, signed in as a demo admin. Changes
+work in memory until reload, a new request arrives every two to four seconds, and its clock starts when the data was
+recorded. The demo code sits behind `__DEMO__` (false in the normal build), and the workflow checks the production
+bundle has none of it.
+
+### The sample data
+
+`scripts/build_demo_data.py` writes `data.json` (about 2 MB, committed) without inventing numbers: it builds a gateway in
+memory from the shipped config and prices, adds an invented organization (four teams, 17 people at example.com), sends
+six weeks of invented traffic through the real router and pricing, and records every console call's answer. Nothing
+leaves the machine. The same `--seed` gives the same organization.
+
+```bash
+uv run python scripts/build_demo_data.py            # after a change to what the console shows
+cd ui && npm run build:demo && npm run preview:demo  # http://127.0.0.1:4174/
+npm run e2e:demo                                     # every page and tab, no console error, no failed request
+```
+
+"The demo has no sample answer for …" means: run the script again, and add the call to `Demo.calls()` if it's new.
+
+### Hosting it: dev.meritorder.dev on AWS
+
+`deploy/aws/demo-site.yaml` is one CloudFormation stack (`meritorder-demo-site`, us-east-1) with no servers: a private
+S3 bucket behind CloudFront (Origin Access Control), an ACM certificate, DNS aliases, strict security headers and CSP
+(`tests/test_demo_site.py` keeps it equal to `vite preview`'s), and a GitHub OIDC deploy role that trusts only pushes to
+`main`. `.github/workflows/demo.yml` rebuilds the data, tests and deploys on pushes to `main`, monthly on the 1st, and
+by hand; PRs build and test only. Setup, the role and the repository variables: [deploy/aws/README.md](../../deploy/aws/README.md).
+
+**Cost:** about **$0.50 a month** (the Route 53 zone). CloudFront's free tier covers 1 TB and 10 million requests a
+month: over a million 0.7 MB visits. Past it, about $0.085 per GB and $0.01 per 10,000 HTTPS requests (North America and
+Europe, November 2026). Any static host works: serve `ui/dist-demo`, send unknown paths to `404.html`, send the CSP. For
+GitHub Pages, build with `DEMO_BASE=/meritorder/ npm run build:demo`.
+
+## License and privacy
+
+- **AGPL-3.0.** Running it unchanged inside your organization adds no obligations. If you change it and people use your
+  version over a network, offer them its source: point `console.source_url` (`MERITORDER_SOURCE_URL`) at your
+  repository. The console footer and `GET /about` link there.
+- The `-compressor` image includes NVIDIA's CUDA libraries under NVIDIA's license ([NOTICE](../../NOTICE)).
+- **No phone-home.** Metrics stay with you (`/metrics`, your OpenTelemetry endpoint). The worker downloads public price
+  and benchmark data and sends nothing about your traffic. With `billing.sources`, it reads your own cost data.
+
+## Supply-chain security
+
+A gateway holds every provider credential an organization has, so the repo keeps its supply chain tight:
+
+| Area | Policy |
+|---|---|
+| **Dependencies** | A small core (FastAPI, uvicorn, httpx, pydantic, PyYAML, redis, asyncpg, PyJWT + cryptography, botocore) plus opt-in extras. SkyPilot lives only in the `-gpu` image, in its own environment. ClickHouse and Kubernetes are reached over plain HTTP, with no client library. New dependencies need a written justification |
+| **Lockfile** | `uv.lock` with hashes. `exclude-newer` in `pyproject.toml` is a fixed cutoff a few days back, bumped deliberately |
+| **Updates** | Renovate waits 7 days. `pip-audit` (pinned, `uvx pip-audit==2.10.1`) and `npm audit` in CI. npm dependencies pinned exactly, install scripts off |
+| **Releases** | `.github/workflows/release.yml`, on a `v*` tag: three images for linux/amd64 and arm64 on `ghcr.io/therick/meritorder` (`<version>`, `<version>-gpu`, `<version>-compressor`, and their `latest`). Each carries an SBOM and provenance (`provenance: mode=max`) and is signed keyless with cosign. The workflow verifies what it published and fails otherwise. No chart or PyPI package is published |
+| **Images** | `python:3.14-slim`, non-root (uid 10001); the chart adds a read-only root filesystem and drops all capabilities. Base images, Compose images and CI services pinned by digest, Actions by commit SHA; Renovate (`docker:pinDigests`, `helpers:pinGitHubActionDigests`) proposes updates. SkyPilot's own dependencies are not yet pinned |
+| **Models** | The compressor and embedder load at a fixed Hugging Face commit with `trust_remote_code` off, and hold no provider keys |
+| **Reporting issues** | `SECURITY.md`: GitHub's private vulnerability reporting |
+
+### Verifying an image
+
+Check that this repository's release workflow built and signed an image from a `v*` tag, and see what's inside. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2 and Docker Buildx:
+
+```bash
+IMAGE=ghcr.io/therick/meritorder:0.1.0      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
+cosign verify "$IMAGE" \
+  --certificate-identity-regexp '^https://github.com/therick/meritorder/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM }}'        # the packages inside (SPDX)
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance }}'  # how and from which commit (SLSA)
+```
+
+An image built anywhere else (a fork, a laptop) fails `cosign verify`. Clusters can enforce this at admission with
+Sigstore's policy-controller or Kyverno's `verifyImages`, using the same identity and issuer.

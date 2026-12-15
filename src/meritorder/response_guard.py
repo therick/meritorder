@@ -1,4 +1,4 @@
-"""What a model's answer does, read before the client gets it (decision 80, docs/06-auth-and-spend.md#tool-calls-in-answers).
+"""What a model's answer does, read before the client gets it (decision 80, docs/guides/security.md#tool-calls-in-answers).
 
 Request screening (screening.py) sees an agent's tool calls only on its next request, after the agent has run them. This
 reads the answer itself, in the backend's format, before it's translated for the client:

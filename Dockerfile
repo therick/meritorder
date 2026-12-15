@@ -29,7 +29,7 @@ RUN mkdir -p /app/tiktoken && if /app/.venv/bin/python -c "import llmlingua" 2>/
       /app/.venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"; fi
 # The GPU controller image (`-gpu` tag) adds SkyPilot in its own environment, so its dependencies never touch the
 # gateway's: --build-arg SKYPILOT=0.14.2. SKYPILOT_EXTRAS are the clouds it can launch on: by default every cloud a
-# SkyPilot replica can run on (src/meritorder/sky_clouds.py, DEFAULT_EXTRAS; docs/05-gpu-autoscaling.md#which-clouds).
+# SkyPilot replica can run on (src/meritorder/sky_clouds.py, DEFAULT_EXTRAS; docs/guides/gpus.md#which-clouds).
 # That's about 2.0 GB installed, 1 GB of it Azure's CLI; --build-arg SKYPILOT_EXTRAS=aws,gcp,kubernetes,lambda is about
 # 0.8 GB. pip rather than uv here: Azure's CLI pins pre-release Azure SDKs, which pip accepts when a pin names one.
 ARG SKYPILOT=""

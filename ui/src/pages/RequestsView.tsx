@@ -8,7 +8,7 @@ import { useData } from "../hooks";
 import { Person, usePersonLabel } from "../people";
 import { MEDIA, MEDIA_KINDS, isMedia, unitsText } from "../media";
 
-/** The Requests tab (docs/08-reporting.md#the-requests-view): the ledger a page at a time, filtered on the server, with the
+/** The Requests tab (docs/guides/reporting.md#the-requests-view): the ledger a page at a time, filtered on the server, with the
  * filters and the cursor in the URL (#reports/requests?...), so a view can be shared and survives a refresh. */
 
 const TIME_PRESETS = [

@@ -28,7 +28,7 @@ include:
 
 default_max_tokens: 16000
 
-# Where `auto` gets each model's 1-5 quality scores, refreshed daily by the worker (docs/11-evals.md).
+# Where `auto` gets each model's 1-5 quality scores, refreshed daily by the worker (docs/guides/evals.md).
 quality:
   source: epoch               # epoch (Epoch AI's benchmark data, no key) | artificial_analysis (ARTIFICIAL_ANALYSIS_API_KEY) | config
   scale: absolute             # absolute: a 5 is a fixed chance on the reference (anchor) | best: the best model is 5 | range
@@ -47,7 +47,7 @@ routing:
   # Among routes that cost about the same, the faster one wins. cost: only ties (2%); balanced: a faster
   # route may cost 20% more; speed: up to 100% more. Teams (priority:) and X-MeritOrder-Priority override it.
   priority: cost
-  # How a request gets its level: from its wording and tools, never from its length (docs/03-routing.md). Tools say
+  # How a request gets its level: from its wording and tools, never from its length (docs/guides/routing.md). Tools say
   # it's coding; the task's wording sets the level (decision 61). The defaults, with word lists of regular expressions
   # (coding_words, simple_words, hard_words, hardest_words, analysis_words) besides:
   # levels: {general: 2, short: 1, short_tokens: 400, analysis: 3, coding: 3, simple: 2, hard_raise: 1, hard_signals: 2, hardest: 5,
@@ -66,7 +66,7 @@ routing:
   # cascade: {max_escalations: 0, failures_now: 3}
   # The success predictor's layer fitted to your outcomes (needs the learned router on): off, shadow or route.
   # success: {mode: off}
-  # The learned router (docs/03-routing.md#the-learned-router): off, shadow (record each request's hashed features and
+  # The learned router (docs/guides/routing.md#the-learned-router): off, shadow (record each request's hashed features and
   # what followed, predict a level next to the rules' and change nothing; Reports → Learned router compares them) or
   # route (use its level when at least min_confidence sure). Train it with `meritorder router train`.
   # No user's requests are more than max_user_share of a training run, and no team's more than max_team_share (1: no limit).
@@ -76,7 +76,7 @@ routing:
 backends:
   # Keys come from the environment (value_env). In Kubernetes you can also add
   # value_file: /run/secrets/meritorder/<NAME> so a rotated key works without a restart
-  # (docs/07-deployment.md#secrets). Bedrock, Vertex, and Azure can run keyless on workload identity.
+  # (docs/guides/deployment.md#secrets). Bedrock, Vertex, and Azure can run keyless on workload identity.
   # --- always available: in-process mocks for trying things out and for tests
   mock-anthropic:
     kind: mock
@@ -149,7 +149,7 @@ backends:
 
   # --- OpenAI-compatible family
   azure-openai:
-    # For a caller's data policy (docs/06-auth-and-spend.md#data-policy): set what your agreement says, e.g.
+    # For a caller's data policy (docs/guides/security.md#data-policy): set what your agreement says, e.g.
     # zero_retention: true once you have zero-data-retention terms; unset means unknown. provider: comes from the address.
     format: openai
     base_url: ${AZURE_OPENAI_ENDPOINT}/openai/v1
@@ -208,14 +208,14 @@ backends:
       scale_up_after_minutes: 10
       hold_minutes: 30
       # Each replica stops by itself when the controller hasn't renewed its lease for lease_minutes, and SkyPilot
-      # deletes it autostop_minutes later (docs/05-gpu-autoscaling.md#the-lease).
+      # deletes it autostop_minutes later (docs/guides/gpus.md#the-lease).
       # lease_minutes: 15
       # autostop_minutes: 5
       # A start bills without serving (about 11 min for gpt-oss-20b on a Lambda A10): a replica that isn't running yet
       # must pay it back over hold_minutes. This is the guess until the deployment's own starts are measured.
       # cold_start_minutes: 12
       # The Hugging Face cache on a volume, so later starts skip the download (Kubernetes and RunPod only; it bills
-      # monthly until `meritorder gpu volumes delete`): docs/05-gpu-autoscaling.md#the-weights-cache-volume
+      # monthly until `meritorder gpu volumes delete`): docs/guides/gpus.md#the-weights-cache-volume
       # weights_cache: volume
       # weights_cache_infra: runpod/CA/CA-MTL-1
       # weights_cache_gb: 50
@@ -264,14 +264,14 @@ backends:
         cpu: "32"                   # what one replica may use on its node; KServe needs both (its defaults, 1 CPU and
         memory: 256Gi               # 2 GiB, are too little for vLLM)
 
-# The cluster that `provisioner: kubernetes` deployments run on (docs/05-gpu-autoscaling.md#kubernetes). Namespace:
+# The cluster that `provisioner: kubernetes` deployments run on (docs/guides/gpus.md#kubernetes). Namespace:
 # blank uses MERITORDER_GPU_NAMESPACE (the Helm chart sets it), else the controller's own. A cluster has no price
 # catalog, so give each GPU node type what one node costs you an hour (list, reserved, or chargeback rate).
 kubernetes:
   node_types:
     p5.48xlarge: {usd_per_hour: 55.04, gpus: 8}     # an example rate: put your own
 
-# Named tiers a caller can ask for by name (docs/03-routing.md#named-tiers). These are the defaults; uncomment to change.
+# Named tiers a caller can ask for by name (docs/guides/routing.md#named-tiers). These are the defaults; uncomment to change.
 # tiers:
 #   frontier: {level: 5}
 #   standard: {level: 3}
@@ -435,7 +435,7 @@ models:
     routes:
       - {backend: mock-openai, model: mock-small, price: {input: 0.10, output: 0.50, cache_read: 0.01}}
 
-# Checking the ledger against providers' own cost data (docs/08-reporting.md, "Checking costs against the bills").
+# Checking the ledger against providers' own cost data (docs/guides/reporting.md, "Checking costs against the bills").
 # Off until sources are listed. Each source needs read access to its provider's costs; give the account (or the
 # filter: workspace_ids, project_ids, accounts, a resource group) to Merit Order alone, or other usage shows as gaps.
 # billing:
@@ -454,7 +454,7 @@ models:
 #     # Or, instead of the Query API: a daily Cost Management export (FOCUS or actual cost) in Blob Storage (Storage Blob Data Reader).
 #     # azure-export: {type: azure_export, export: https://<account>.blob.core.windows.net/<container>/<directory>/<export name>}
 
-# A copy of the ledger in ClickHouse, for very large deployments (docs/08-reporting.md, "Storage and scale"). Off while
+# A copy of the ledger in ClickHouse, for very large deployments (docs/guides/reporting.md, "Storage and scale"). Off while
 # MERITORDER_CLICKHOUSE_URL is empty. Postgres stays the record: the worker copies new rows every 30 seconds, and reports over
 # more than 7 days and tag breakdowns read ClickHouse once it holds their range (`meritorder clickhouse backfill` copies older rows).
 reporting:
@@ -469,7 +469,7 @@ reporting:
     # ttl_days: 400          # drop ledger rows in ClickHouse after this many days (default: keep them)
     # rollup_ttl_days: 1825  # the same for the hourly rollup
 
-# Batches: work that can wait up to a day, through the providers' batch APIs at about half price (docs/02-request-flow.md,
+# Batches: work that can wait up to a day, through the providers' batch APIs at about half price (docs/reference/request-flow.md,
 # "Batches"). On for Anthropic, OpenAI, Azure OpenAI, Mistral, Moonshot, xAI, OpenRouter and the Gemini API as they are;
 # Bedrock and Vertex AI need a bucket on the backend (batch: {bucket: s3://... , role_arn: ...} / {bucket: gs://...}).
 # GPU deployments that are running (and set max_concurrency) take batch work in their headroom, at low priority, near
@@ -488,7 +488,7 @@ reporting:
 #     backend: bedrock                    # whose credentials sign its requests (default: the first that signs in there)
 #   gpu: {enabled: true, handoff_hours: 12, priority: 20}
 
-# The Responses API's stored mode (docs/04-caching-and-sessions.md, "Stateful APIs"): off unless a team turns it on
+# The Responses API's stored mode (docs/guides/caching-and-sessions.md, "Stateful APIs"): off unless a team turns it on
 # with a retention (teams.<name>.stored_responses: {enabled: true, retention_days: 30}). Then the gateway keeps what
 # those teams' clients chain with previous_response_id or conversations, sealed with MERITORDER_RESPONSES_KEY.
 # response_store:
@@ -507,7 +507,7 @@ safeguards:
   alert_at: [0.8, 1.0]
 
 # Model-based compression of tool results (LLMLingua-2), for teams that turn on compression.model
-# (docs/04-caching-and-sessions.md). Run `meritorder compressor` (Docker Compose: --profile compressor) and set
+# (docs/guides/caching-and-sessions.md). Run `meritorder compressor` (Docker Compose: --profile compressor) and set
 # MERITORDER_COMPRESSOR_URL; while it's empty, no team can turn it on. The model must be the one the service loaded.
 compressor:
   url: ${MERITORDER_COMPRESSOR_URL:-}
@@ -523,15 +523,15 @@ teams:
   default:
     budget_usd_month: 5000
     user_budget_usd_month: 500
-    # Judged labels for the learned router (docs/03-routing.md#judged-labels), off by default: a sample of this team's
+    # Judged labels for the learned router (docs/guides/routing.md#judged-labels), off by default: a sample of this team's
     # requests is replayed on a stronger model and graded by a judge. That sends those prompts and answers to two more
     # models. Turn it on from Config → Routing → Judged labels, which shows the expected cost first. The cap is required.
     # judged_labels: {enabled: true, sample_rate: 0.01, stronger: auto, stronger_level: 5,
     #                 judges: [claude-opus, gpt-sol, gemini-carbon], max_usd_month: 50}
-    # Request screening (docs/06-auth-and-spend.md#request-screening): hidden Unicode, keys, and risky tool calls in
+    # Request screening (docs/guides/security.md#request-screening): hidden Unicode, keys, and risky tool calls in
     # agents' requests, recorded as ledger tags and metrics. Shadow only: nothing is blocked or changed.
     # screening: {mode: shadow}
-    # Cheaper models instead of a refusal as a budget runs out (docs/06-auth-and-spend.md#budgets): from 80% spent, new
+    # Cheaper models instead of a refusal as a budget runs out (docs/guides/access-and-budgets.md#budgets): from 80% spent, new
     # auto tasks go to level-1 models; grace_share lets those go 10% past the team's and people's budgets.
     # budget_step_down: {at: 0.8, level: 1, grace_share: 0.1}
 
@@ -541,7 +541,7 @@ auth:
     # `meritorder keys create` or use OIDC login.
     - {key_env: MERITORDER_DEV_KEY, user: dev, team: default, role: admin}
   # People sign in to the console with an email address and a password kept here (invited from the People page), or
-  # with SSO (docs/06-auth-and-spend.md#signing-in-to-the-console). enabled: false leaves SSO and keys only.
+  # with SSO (docs/guides/access-and-budgets.md#signing-in-to-the-console). enabled: false leaves SSO and keys only.
   # local: {enabled: true, min_password_length: 12, invite_hours: 72}
   # session_hours: 12        # how long a console sign-in lasts
   # agent_sign_in_days: 30   # how long an agent's sign-in to the MCP gateway lasts (decision 85)
@@ -554,7 +554,7 @@ auth:
     hosted_domains: ${MERITORDER_OIDC_HOSTED_DOMAINS}        # Google only, required: example.com,example.org
     # The console's "Sign in with ..." button (authorization code with PKCE). Register <gateway>/auth/sso/callback as a
     # redirect URI. Entra: the same app, Web platform with a client secret (or Mobile and desktop, without one).
-    # Google: a separate "Web application" OAuth client and its secret (docs/06-auth-and-spend.md#sso-in-the-browser).
+    # Google: a separate "Web application" OAuth client and its secret (docs/guides/access-and-budgets.md#sso-in-the-browser).
     browser_client_id: ${MERITORDER_OIDC_BROWSER_CLIENT_ID}  # blank: client_id
     browser_client_secret_env: MERITORDER_OIDC_BROWSER_CLIENT_SECRET
     # redirect_uri: https://llm.example.com/auth/sso/callback   # if the gateway can't tell its own address (proxies)
@@ -563,7 +563,7 @@ auth:
     team_from_emails: {}      # Google: {"@research.example.com": research, "bob@example.com": platform}
     role_from_emails: {}      # {"carol@example.com": admin}
     # Google only: read people's Google Groups (Cloud Identity API) for the group mappings above, as a service account
-    # with the Groups Reader admin role (docs/06-auth-and-spend.md#google-groups).
+    # with the Groups Reader admin role (docs/guides/access-and-budgets.md#google-groups).
     google_groups:
       enabled: ${MERITORDER_GOOGLE_GROUPS:-false}
       credentials_env: MERITORDER_GOOGLE_GROUPS_CREDENTIALS   # the service account's JSON key; unset: workload identity

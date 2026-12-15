@@ -55,7 +55,7 @@ export function Bills({ api, me, range }: { api: Api; me: Me; range: Range }) {
       <Panel title="Ledger against bills">
         <Text size="sm">No bill sources are configured. Add <code>billing.sources</code> to the configuration (Anthropic and OpenAI admin
           keys, AWS Cost Explorer or a CUR 2.0 export in S3, the Google Cloud billing export in BigQuery, Azure Cost Management or its
-          exports in Blob Storage) and the worker fetches them every few hours. docs/08-reporting.md lists the keys and permissions each
+          exports in Blob Storage) and the worker fetches them every few hours. docs/guides/reporting.md lists the keys and permissions each
           one needs.</Text>
       </Panel>
     );

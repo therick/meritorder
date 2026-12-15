@@ -1,4 +1,4 @@
-"""Your own traffic as the routing benchmark (decision 59, docs/03-routing.md#the-outcome-report).
+"""Your own traffic as the routing benchmark (decision 59, docs/guides/routing.md#the-outcome-report).
 
 Four parts:
 
