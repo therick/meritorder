@@ -27,6 +27,7 @@ const ADMIN_PAGES: [string, string, RegExp | string][] = [
   ["keys", "Keys", "API keys"],
   ["tools", "Tools", "Tools"],
   ["config", "Config", "Configuration"],
+  ["load-test", "Load test", "Load test"],
   ["me", "My usage", "My usage"],
 ];
 
