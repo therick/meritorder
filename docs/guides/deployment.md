@@ -288,6 +288,70 @@ spending $300k a month on LLMs makes about 5–50 requests/s. For months of repo
 Larger bodies get a 413 before the handler reads them. The admin API checks the key or session before reading a body.
 An ingress in front needs room too (nginx: `nginx.ingress.kubernetes.io/proxy-body-size`).
 
+## Load test
+
+A load test measures this deployment, as it runs, at no cost. It sends requests through your load balancer, every
+gateway replica, auth, Redis, routing, compression and the ledger. Only the provider is replaced: a built-in fake answers
+on the timing you choose. Admins start one on the console, or with the API:
+
+```bash
+curl -X POST https://gateway.example.com/v1/admin/load-tests \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"mode": "ramp", "team": "default", "body": "mixed", "start_concurrency": 4, "max_concurrency": 256}'
+```
+
+The worker runs it, one test at a time, with a temporary key for you on that team. A ramp starts at
+`start_concurrency` clients and adds half as many again every `step_seconds`. It stops at the first step that breaks
+`stop_at`, at `max_concurrency`, or when `duration_seconds` runs out. Poll `GET /v1/admin/load-tests/{id}` for the
+steps, and `POST /v1/admin/load-tests/{id}/cancel` to stop.
+
+> [!NOTE]
+> A load test never calls a real provider and never costs anything. Budgets, spend counters, router speeds, the learned
+> router, judged labels, exploration, backend health and the response cache never see it. Each request still writes its
+> ledger row, with backend `load-test` at $0 and the `load_test` tag ([decision 900](../decisions/900-load-tests-use-a-fake-provider.md)).
+
+### Reading the results
+
+Each step reports, for its concurrency:
+
+| Field | What it is |
+|---|---|
+| `rps`, `requests`, `ok` | Requests finished a second, in all, and without error |
+| `errors` | `rate_limited` (429), `server` (other errors, streams cut off), `timeout`, `connection` |
+| `latency_ms`, `ttft_ms` | What a client saw: the whole request, and the first text of a stream |
+| `added_ms` | The gateway's time: each request's time less the fake's own (`ttft_ms` + `output_tokens` / `tokens_per_second`). Includes the network to the gateway |
+| `before_ms` | The part of `added_ms` before the provider call, as the gateway reports it |
+| `replicas` | Requests per gateway replica, by host name (`MERITORDER_REPLICA` overrides it) |
+
+`capacity` is the last step that held, with `limited_by`: `latency`, `errors`, `rate_limits`, `max_concurrency` or
+`time`. The `recommendation` compares it with your busiest minute of real traffic in the last 7 days:
+`replicas_needed = max(2, ceil(peak_rps × 2 / per_replica_rps))`. One test can't tell whether the gateway or the
+database is the limit. Add a replica and test again: if capacity doesn't rise, Postgres or Redis is the limit.
+
+### Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `mode` | `ramp` | `ramp` finds capacity; `steady` holds `concurrency` for `duration_seconds` |
+| `team` | `default` | Whose routing, compression and rate limits apply |
+| `body` | `chat` | `chat` (a short turn, ~1k tokens), `agent` (12 tool results, ~28k tokens) or `mixed` (80/20) |
+| `stream` | `true` | Stream every request, or none |
+| `apply_rate_limits` | `false` | `true` counts the test against the team's per-minute limits, which real people on it share |
+| `fake.ttft_ms` | 400 | The fake's time to first token (0–10,000) |
+| `fake.tokens_per_second` | 80 | Its writing speed (1–2,000) |
+| `fake.output_tokens` | 200 | Its reply's length (1–4,000) |
+| `start_concurrency`, `max_concurrency` | 4, 256 | The ramp's first and last step (up to 2,000) |
+| `step_seconds` | 20 | Each ramp step (10–120) |
+| `concurrency` | 32 | A steady test's clients |
+| `duration_seconds` | 120 | The whole test's limit (ramp 60–900, steady 30–900) |
+| `stop_at.p99_added_ms`, `stop_at.error_rate` | 250, 0.01 | A step past either one breaks: the ramp stops there |
+
+The worker sends the load from one process to `MERITORDER_GATEWAY_URL` (the gateway Service on Helm). Point it at the
+load balancer so the test spreads like real traffic. `MERITORDER_LOAD_TESTS=off` turns the runner off. If the
+generator's own event loop falls behind, the recommendation says so: its numbers then understate capacity.
+
+To measure one feature's CPU cost on one machine, use `scripts/bench_load.py` instead.
+
 ## Stopping a gateway
 
 A rollout, a scale-in, a node drain or `docker compose up` after a change stops gateways with streams open. On SIGTERM a

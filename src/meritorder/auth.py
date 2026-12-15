@@ -25,6 +25,7 @@ log = logging.getLogger("meritorder.auth")
 ROLE_RANK = {"user": 0, "team_lead": 1, "finance": 2, "admin": 3}
 SESSION_COOKIE = "mo_session"  # over plain HTTP (a laptop)
 SECURE_SESSION_COOKIE = "__Host-mo_session"  # over HTTPS: the prefix keeps another subdomain from setting one for this host
+LOAD_TEST_TAG = "load_test"  # on the worker's keys for load tests only (loadtest.py); refused on keys an admin makes
 CSRF_HEADER = "x-meritorder-console"  # the console sends it on every call; a cross-site form or link can't
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # On a key a team lead made for someone else: the lead's id. Such a key works only while its person is on the team it was
@@ -304,7 +305,15 @@ class Authenticator:
             found.append(Principal(user_id=BOOTSTRAP_USER, team="default", role="admin"))
         return found
 
-    async def authenticate(self, headers: dict[str, str]) -> Principal:
+    async def authenticate(self, headers: dict[str, str], load_test: bool = False) -> Principal:
+        """``load_test``: the caller is the chat path (proxy.Gateway.handle), the only one a load test's key may use: its
+        requests go to a fake provider there, and everywhere else they would reach a real one (loadtest.py)."""
+        principal = await self._authenticate(headers)
+        if principal.tags.get(LOAD_TEST_TAG) and not load_test:
+            raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
+        return principal
+
+    async def _authenticate(self, headers: dict[str, str]) -> Principal:
         token = bearer_token(headers)
         if not token:
             raise AuthError(401, "missing API key: send 'Authorization: Bearer <key>' or 'x-api-key: <key>'")
@@ -334,7 +343,10 @@ class Authenticator:
             if principal:
                 return principal
             try:
-                return await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
+                principal = await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
+                if principal.tags.get(LOAD_TEST_TAG):
+                    raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
+                return principal
             except AuthError:
                 raise AuthError(401, "this agent's sign-in isn't valid any more; sign in again (claude mcp login <server>, or /mcp "
                                      "in Claude Code; codex mcp login <server>)") from None
@@ -380,6 +392,8 @@ class Authenticator:
         by_lead = tags.pop(LEAD_KEY_TAG, None)
         principal = Principal(user_id=row["user_id"], team=row["team"], role=row["role"], key_id=row["id"], tags=tags)
         principal = await self._apply_user_record(principal, key_role=row["role"], only_team=row["team"] if by_lead else None)
+        if tags.get(LOAD_TEST_TAG):
+            principal = replace(principal, team=row["team"])  # the team the admin chose to test, whatever their own is
         self._cache[h] = (principal, time.time() + 60)
         return principal
 

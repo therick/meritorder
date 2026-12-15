@@ -1272,6 +1272,52 @@ class MemoryStore(MemoryBatches, MemoryStored):
         queued[0].update(status="running", started_at=datetime.now(UTC))
         return dict(queued[0])
 
+    # Load tests (loadtest.py): one at a time across the deployment, run by the worker against a built-in fake provider.
+    async def create_load_test(self, run: dict) -> dict | None:
+        """A queued run; None while another is queued, running or cancelling (one at a time)."""
+        runs = self.__dict__.setdefault("load_tests", {})
+        if any(r["status"] in LOAD_TEST_ACTIVE for r in runs.values()):
+            return None
+        row = {"created_at": datetime.now(UTC), "status": "queued", "progress": {}, "results": None, "error": None,
+               "started_at": None, "finished_at": None, **run}
+        runs[row["id"]] = row
+        return dict(row)
+
+    async def get_load_test(self, run_id: str) -> dict | None:
+        row = self.__dict__.setdefault("load_tests", {}).get(run_id)
+        return dict(row) if row else None
+
+    async def list_load_tests(self, limit: int = 50) -> list[dict]:
+        rows = sorted(self.__dict__.setdefault("load_tests", {}).values(), key=lambda r: r["created_at"], reverse=True)[:limit]
+        return [dict(r) for r in rows]
+
+    async def update_load_test(self, run_id: str, **fields) -> dict | None:
+        row = self.__dict__.setdefault("load_tests", {}).get(run_id)
+        if not row:
+            return None
+        row.update({k: v for k, v in fields.items() if k in LOAD_TEST_FIELDS})
+        return dict(row)
+
+    async def claim_load_test(self) -> dict | None:
+        """The oldest queued run, marked running."""
+        queued = sorted((r for r in self.__dict__.setdefault("load_tests", {}).values() if r["status"] == "queued"),
+                        key=lambda r: r["created_at"])
+        if not queued:
+            return None
+        queued[0].update(status="running", started_at=datetime.now(UTC))
+        return dict(queued[0])
+
+    async def busiest_minute(self, since: datetime, exclude_backend: str = "load-test") -> dict | None:
+        """The minute with the most requests since then, leaving out one backend's (load tests'): {"at", "requests"}."""
+        counts: dict[datetime, int] = defaultdict(int)
+        for r in self.ledger:
+            if r["ts"] >= since and r.get("backend") != exclude_backend:
+                counts[r["ts"].replace(second=0, microsecond=0)] += 1
+        if not counts:
+            return None
+        at, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+        return {"at": at, "requests": n}
+
     async def ensure_partitions(self, months_ahead: int = 2) -> None:
         return None
 
@@ -1704,12 +1750,33 @@ CREATE TABLE IF NOT EXISTS ledger_late_hours (
 );
 """
 SCHEMA_V31 = BATCH_SCHEMA_31  # batches: one job per provider job (a unique claim), and the scan for jobs that could own one (decision 108)
+# Load tests (loadtest.py): queued from the console, run by the worker against a built-in fake provider. The partial
+# unique index keeps it to one queued or running at a time, across every gateway replica.
+SCHEMA_V32 = """
+CREATE TABLE IF NOT EXISTS load_tests (
+    id text PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    created_by text NOT NULL,
+    team text NOT NULL,
+    status text NOT NULL,
+    request jsonb NOT NULL,
+    progress jsonb NOT NULL DEFAULT '{}',
+    results jsonb,
+    error text,
+    started_at timestamptz,
+    finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS load_tests_created ON load_tests (created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS load_tests_one_active ON load_tests ((true)) WHERE status IN ('queued', 'running', 'cancelling');
+"""
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
-              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31)]
+              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
+LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
+LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
 
 _SUMS_SQL = ", ".join(f"coalesce(sum({f}), 0) AS {f}" for f in SUM_FIELDS)
 MIGRATE_LOCK = 0x4D53  # advisory lock class for applying a schema migration (key: 0): one `meritorder migrate` at a time
@@ -2829,6 +2896,51 @@ class PostgresStore(PostgresBatches, PostgresStored):
                 "UPDATE eval_runs SET status='running', started_at=now() WHERE id = (SELECT id FROM eval_runs WHERE status='queued' "
                 "AND executor='worker' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *")
         return dict(row) if row else None
+
+    async def create_load_test(self, run: dict) -> dict | None:
+        """See MemoryStore.create_load_test. The partial unique index decides between two at once."""
+        import asyncpg
+
+        try:
+            async with self.pool.acquire() as c:
+                row = await c.fetchrow("INSERT INTO load_tests (id, created_by, team, status, request) VALUES ($1,$2,$3,'queued',$4) RETURNING *",
+                                       run["id"], run["created_by"], run["team"], run["request"])
+        except asyncpg.exceptions.UniqueViolationError:
+            return None
+        return dict(row)
+
+    async def get_load_test(self, run_id: str) -> dict | None:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("SELECT * FROM load_tests WHERE id=$1", run_id)
+        return dict(row) if row else None
+
+    async def list_load_tests(self, limit: int = 50) -> list[dict]:
+        async with self.pool.acquire() as c:
+            rows = await c.fetch("SELECT * FROM load_tests ORDER BY created_at DESC LIMIT $1", limit)
+        return [dict(r) for r in rows]
+
+    async def update_load_test(self, run_id: str, **fields) -> dict | None:
+        fields = {k: v for k, v in fields.items() if k in LOAD_TEST_FIELDS}
+        if not fields:
+            return await self.get_load_test(run_id)
+        sets = ", ".join(f"{k}=${i}" for i, k in enumerate(fields, 2))
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow(f"UPDATE load_tests SET {sets} WHERE id=$1 RETURNING *", run_id, *fields.values())
+        return dict(row) if row else None
+
+    async def claim_load_test(self) -> dict | None:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow(
+                "UPDATE load_tests SET status='running', started_at=now() WHERE id = (SELECT id FROM load_tests WHERE status='queued' "
+                "ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *")
+        return dict(row) if row else None
+
+    async def busiest_minute(self, since: datetime, exclude_backend: str = "load-test") -> dict | None:
+        """See MemoryStore.busiest_minute. A scan of the window's rows (by the ts index): callers keep the answer a while."""
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("SELECT date_trunc('minute', ts) AS at, count(*) AS n FROM requests WHERE ts >= $1 "
+                                   "AND backend IS DISTINCT FROM $2 GROUP BY 1 ORDER BY 2 DESC, 1 DESC LIMIT 1", since, exclude_backend)
+        return {"at": row["at"], "requests": int(row["n"])} if row else None
 
     async def mark_late_hour(self, hour: datetime, readers: Sequence[str] = LATE_READERS) -> None:
         async with self.pool.acquire() as c:

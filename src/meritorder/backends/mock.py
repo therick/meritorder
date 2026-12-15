@@ -369,3 +369,113 @@ class MockBackend(Backend):
 async def _events(items: list[SSEEvent]) -> AsyncIterator[SSEEvent]:
     for ev in items:
         yield ev
+
+
+# ------------------------------------------------------------------ load tests' fake provider
+
+LOAD_TEST_BACKEND = "load-test"  # the fake's name, on its ledger rows (loadtest.py)
+# The profile a load test's requests ask of the fake, in headers the gateway reads only on a load test's key: each is
+# (header, default, lowest, highest). Out of range is clamped, not refused: the fake is a test instrument.
+FAKE_TTFT = ("x-meritorder-fake-ttft-ms", 400, 0, 10_000)
+FAKE_TPS = ("x-meritorder-fake-tokens-per-second", 80, 1, 2_000)
+FAKE_OUTPUT = ("x-meritorder-fake-output-tokens", 200, 1, 4_000)
+FAKE_EVENTS_PER_SECOND = 50  # at most this many stream events a second: tokens are sent in groups above it
+
+
+def _knob(headers: dict, spec: tuple[str, int, int, int]) -> int:
+    name, default, low, high = spec
+    try:
+        value = int(float(headers.get(name, default)))
+    except (TypeError, ValueError):
+        value = default
+    return min(max(value, low), high)
+
+
+def fake_profile(headers: dict) -> tuple[int, int, int]:
+    """(time to first token in ms, tokens a second, output tokens) a load test's request asked for, clamped."""
+    return _knob(headers, FAKE_TTFT), _knob(headers, FAKE_TPS), _knob(headers, FAKE_OUTPUT)
+
+
+def _rough_tokens(body: dict) -> int:
+    """The prompt's size for the fake's usage: four characters a token, from the text alone (cheap at any rate)."""
+    def size(v) -> int:
+        if isinstance(v, str):
+            return len(v)
+        if isinstance(v, list):
+            return sum(size(x) for x in v)
+        if isinstance(v, dict):
+            return sum(size(x) for k, x in v.items() if k in ("text", "content", "arguments", "input"))
+        return 0
+
+    return max(1, (size(body.get("system")) + size(body.get("messages"))) // 4)
+
+
+class LoadTestBackend(MockBackend):
+    """The provider a load test's requests reach instead of the route's real one (proxy.py): it speaks the real route's
+    format and answers with the time to first token, speed and length the request's headers ask for (fake_profile). It
+    keeps no state, so every gateway process can make its own."""
+
+    def __init__(self, fmt: str):
+        super().__init__(BackendConfig(name=LOAD_TEST_BACKEND, kind="mock", format=fmt, mock_latency_ms=0))
+
+    async def send(self, body, stream, headers, base_url=None, session_tag=None):
+        ttft_ms, tps, n = fake_profile(headers or {})
+        limit = body.get("max_tokens") or body.get("max_completion_tokens")
+        if isinstance(limit, int) and limit > 0:
+            n = min(n, limit)
+        prompt, model = _rough_tokens(body), body.get("model", "mock")
+        if not stream:
+            await asyncio.sleep(ttft_ms / 1000 + n / tps)
+            text = "lorem " * n
+            if self.format == "anthropic":
+                return UpstreamResponse(200, body={"id": f"msg_{uuid.uuid4().hex[:24]}", "type": "message", "role": "assistant", "model": model,
+                                                   "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
+                                                   "usage": {"input_tokens": prompt, "output_tokens": n}})
+            return UpstreamResponse(200, body={"id": f"chatcmpl-{uuid.uuid4().hex[:24]}", "object": "chat.completion", "created": int(time.time()),
+                                               "model": model, "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
+                                                                            "finish_reason": "stop"}],
+                                               "usage": {"prompt_tokens": prompt, "completion_tokens": n, "total_tokens": prompt + n}})
+        return UpstreamResponse(200, events=self._paced(model, prompt, ttft_ms, tps, n, body))
+
+    async def _paced(self, model: str, prompt: int, ttft_ms: int, tps: int, n: int, body: dict) -> AsyncIterator[SSEEvent]:
+        """The reply's events on the profile's clock: the first after ttft_ms, the last at ttft_ms + n / tps."""
+        loop = asyncio.get_running_loop()
+        start = loop.time() + ttft_ms / 1000
+        group = max(1, -(-tps // FAKE_EVENTS_PER_SECOND))
+        anthropic = self.format == "anthropic"
+        cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+
+        def chunk(delta: dict, finish: str | None = None) -> SSEEvent:
+            return event({"id": cid, "object": "chat.completion.chunk", "created": 0, "model": model,
+                          "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+
+        await asyncio.sleep(max(0.0, start - loop.time()))
+        if anthropic:
+            yield event({"type": "message_start", "message": {"id": f"msg_{uuid.uuid4().hex[:24]}", "type": "message", "role": "assistant",
+                                                              "model": model, "content": [], "stop_reason": None, "stop_sequence": None,
+                                                              "usage": {"input_tokens": prompt, "output_tokens": 1}}}, "message_start")
+            yield event({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, "content_block_start")
+        else:
+            yield chunk({"role": "assistant", "content": ""})
+        sent = 0
+        while sent < n:
+            k = min(group, n - sent)
+            if anthropic:
+                yield event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "lorem " * k}}, "content_block_delta")
+            else:
+                yield chunk({"content": "lorem " * k})
+            sent += k
+            if sent < n:
+                await asyncio.sleep(max(0.0, start + sent / tps - loop.time()))
+        await asyncio.sleep(max(0.0, start + n / tps - loop.time()))
+        if anthropic:
+            yield event({"type": "content_block_stop", "index": 0}, "content_block_stop")
+            yield event({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": n}},
+                        "message_delta")
+            yield event({"type": "message_stop"}, "message_stop")
+            return
+        yield chunk({}, "stop")
+        # Usage always, as the HTTP backend always asks a real one for it (backends/http.py)
+        yield event({"id": cid, "object": "chat.completion.chunk", "created": 0, "model": model, "choices": [],
+                     "usage": {"prompt_tokens": prompt, "completion_tokens": n, "total_tokens": prompt + n}})
+        yield SSEEvent(data="[DONE]")
