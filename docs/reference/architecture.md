@@ -12,7 +12,7 @@ controller follow the configuration stored in Postgres, so a change saved on the
 
 | Process | Command | Needs | How many |
 |---|---|---|---|
-| Gateway | `meritorder serve` (port 8080, `MERITORDER_PORT`) | Nothing for a trial (in memory); Postgres and Redis for anything shared | Any number; `--workers N` (`MERITORDER_WORKERS`) for more per machine |
+| Gateway | `meritorder serve` (port 8080, `MERITORDER_PORT`) | Nothing for a trial (in memory); Postgres and Redis for anything shared | Any number; `--workers N` or `auto` (`MERITORDER_WORKERS`) for more per machine |
 | Migrations | `meritorder migrate` | Postgres | Once per upgrade |
 | Worker | `meritorder worker` (every 60 s, `--interval`; `/metrics` on `MERITORDER_WORKER_METRICS_PORT`) | Postgres (required), Redis | One or more: jobs and eval runs are claimed with a lease |
 | Capacity controller | `meritorder controller` (every 60 s, `--interval`) | Postgres (required), Redis; SkyPilot or a Kubernetes cluster | One active, the rest wait on a Postgres advisory lock |

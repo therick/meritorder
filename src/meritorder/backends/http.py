@@ -21,6 +21,7 @@ from ..formats.sse import event, iter_sse
 from ..formats.translate import UsageTracker
 from .auth import BackendAuthProvider
 from .base import RETRYABLE_STATUS, Backend, BackendError, UpstreamResponse
+from .pools import PoolSet
 from ..guards import LARGE
 
 # The most a backend's answer may be once decompressed: the largest body the gateway itself takes (a batch file). A
@@ -123,17 +124,23 @@ class HTTPBackend(Backend):
     def __init__(self, cfg: BackendConfig, auth: BackendAuthProvider):
         super().__init__(cfg)
         self.auth = auth
-        self.client = httpx.AsyncClient(
-            timeout=httpx.Timeout(cfg.timeout_seconds, connect=10.0),
-            # One pool per backend, reused by every request. Each streaming response holds a connection for its
-            # whole duration, so the cap is concurrent streams to this provider from one process.
-            limits=httpx.Limits(max_connections=int(os.environ.get("MERITORDER_UPSTREAM_MAX_CONNECTIONS", "500")),
-                                max_keepalive_connections=int(os.environ.get("MERITORDER_UPSTREAM_KEEPALIVE", "100")),
-                                keepalive_expiry=30),
-        )
+        # Many small connection pools, not one big one (pools.py): httpx's pool does work for every connection it holds
+        # each time a request starts or ends, so one pool of hundreds of streams spends its time on that.
+        self.pools = PoolSet(httpx.Timeout(cfg.timeout_seconds, connect=10.0),
+                             int(os.environ.get("MERITORDER_UPSTREAM_MAX_CONNECTIONS", "2000")),
+                             int(os.environ.get("MERITORDER_UPSTREAM_KEEPALIVE", "200")))
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """One of the backend's pools, in turn; take it once per request (build and send on the same one)."""
+        return self.pools.next()
+
+    @client.setter
+    def client(self, client: httpx.AsyncClient) -> None:  # tests: one client of their own (a MockTransport)
+        self.pools = PoolSet.of(client)
 
     async def close(self) -> None:
-        await self.client.aclose()
+        await self.pools.aclose()
 
     async def _post(self, url: str, body: dict, headers: dict[str, str], stream: bool, assemble: bool = False) -> UpstreamResponse:
         """``assemble``: a stream the gateway will read whole (see ``_collect``), so a provider that answers it with
@@ -147,11 +154,12 @@ class HTTPBackend(Backend):
         raw = b""
         try:
             hdrs = await self.auth.apply("POST", url, hdrs, data)
-            request = self.client.build_request("POST", url, content=data, headers=hdrs)
+            client = self.client
+            request = client.build_request("POST", url, content=data, headers=hdrs)
             limit = self.cfg.first_byte_timeout() if stream else None
             # Always streamed, so every body is read through read_capped (a whole one too, below).
-            resp = await (asyncio.wait_for(self.client.send(request, stream=True), limit) if limit
-                          else self.client.send(request, stream=True))
+            resp = await (asyncio.wait_for(client.send(request, stream=True), limit) if limit
+                          else client.send(request, stream=True))
             if not stream or resp.status_code >= 400:
                 try:
                     raw = await read_capped(resp, self.name)
@@ -209,20 +217,21 @@ class HTTPBackend(Backend):
         ``stream``: a reply that's an event stream comes back as ``events``, read as it arrives (a transcription with
         ``stream=true``); the caller closes it."""
         url = f"{self.cfg.base_url.rstrip('/')}/{path.lstrip('/')}"
+        client = self.client
         if files is None:
-            request = self.client.build_request("POST", url, json=body or {}, headers=dict(self.cfg.extra_headers))
+            request = client.build_request("POST", url, json=body or {}, headers=dict(self.cfg.extra_headers))
         else:
             def text(v) -> str:
                 return v if isinstance(v, str) else json.dumps(v) if isinstance(v, dict) else str(v).lower() if isinstance(v, bool) else str(v)
 
             fields = {k: [text(x) for x in v] if isinstance(v, list) else text(v) for k, v in (body or {}).items() if v is not None}
-            request = self.client.build_request("POST", url, data=fields, files=files, headers=dict(self.cfg.extra_headers))
+            request = client.build_request("POST", url, data=fields, files=files, headers=dict(self.cfg.extra_headers))
         content = request.read()
         raw = b""
         try:
             hdrs = await self.auth.apply("POST", url, dict(request.headers), content)
-            request = self.client.build_request("POST", url, content=content, headers=hdrs)
-            resp = await self.client.send(request, stream=True)
+            request = client.build_request("POST", url, content=content, headers=hdrs)
+            resp = await client.send(request, stream=True)
             if stream and resp.status_code < 400 and "event-stream" in resp.headers.get("content-type", ""):
                 return UpstreamResponse(resp.status_code, {k.lower(): v for k, v in resp.headers.items()},
                                         events=iter_sse(capped(resp.aiter_bytes(), self.name)), _close=resp.aclose)
@@ -266,7 +275,8 @@ class HTTPBackend(Backend):
             raise BackendError(502, f"{self.name}: the provider pointed at another host to poll ({urlsplit(url).netloc})")
         try:
             hdrs = await self.auth.apply("GET", url, dict(self.cfg.extra_headers), b"")
-            resp = await self.client.send(self.client.build_request("GET", url, headers=hdrs), stream=True)
+            client = self.client
+            resp = await client.send(client.build_request("GET", url, headers=hdrs), stream=True)
             try:
                 raw = await read_capped(resp, self.name)
             finally:
