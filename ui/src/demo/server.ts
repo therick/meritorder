@@ -2,6 +2,7 @@
  * what people change for the session, and adds a request every few seconds so Dispatch and the feed move. */
 import { notifications } from "@mantine/notifications";
 import data from "./data.json";
+import { LOAD_TEST_REFUSED, loadTest, loadTests } from "./loadtests";
 import { requestsCsv, requestsPage } from "./requests";
 import { toYaml } from "./yaml";
 
@@ -454,6 +455,18 @@ const routes: Route[] = [
   }],
   ["POST", /^\/v1\/admin\/quality\/refresh$/, () => ok({ ok: true, stored: true, changed: [], missing: [] })],
 
+  // Load tests: two sample runs to read; starting one is refused (no deployment behind the demo to load).
+  ["GET", /^\/v1\/admin\/load-tests$/, () => ok(loadTests())],
+  ["GET", /^\/v1\/admin\/load-tests\/([^/]+)$/, (m) => {
+    const r = loadTest(decodeURIComponent(m[1]));
+    return r ? ok(r) : err(404, "no such load test");
+  }],
+  ["POST", /^\/v1\/admin\/load-tests$/, () => err(403, LOAD_TEST_REFUSED)],
+  ["POST", /^\/v1\/admin\/load-tests\/([^/]+)\/cancel$/, (m) => {
+    const r = loadTest(decodeURIComponent(m[1]));
+    return r ? ok(r) : err(404, "no such load test");
+  }],
+
   // The Tools page (MCP gateway): sample servers, pinned tools and calls.
   ["GET", /^\/v1\/admin\/mcp$/, () => ok(mcpSample())],
   ["GET", /^\/v1\/admin\/mcp\/calls$/, () => ok({ calls: mcpCalls })],
@@ -485,12 +498,15 @@ const routes: Route[] = [
     body: [...ticked, ...recentRows].map((r) => JSON.stringify(r)).join("\n") + "\n" })],
 ];
 
+/** Calls the demo turns down with its own reason, so "the change works for this session" isn't said too. */
+const REFUSED = /^\/v1\/admin\/load-tests$/;
+
 /** Answer one call as the gateway would. */
 export function answer(method: string, path: string, query: Params, body: Json): Answer {
   for (const [m, re, handle] of routes) {
     const match = method === m ? path.match(re) : null;
     if (match) {
-      if (method !== "GET") noteWrite();
+      if (method !== "GET" && !REFUSED.test(path)) noteWrite();
       return handle(match, query, body ?? {});
     }
   }

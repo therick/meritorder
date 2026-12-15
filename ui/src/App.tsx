@@ -10,6 +10,7 @@ import { People } from "./pages/People";
 import { Dispatch } from "./pages/Dispatch";
 import { Backends, Models } from "./pages/Infra";
 import { Gpus } from "./pages/Gpus";
+import { LoadTest } from "./pages/LoadTest";
 import { Controls } from "./pages/Controls";
 import { Reports } from "./pages/Reports";
 import { Tools } from "./pages/Tools";
@@ -81,6 +82,7 @@ const PAGES: Page[] = [
   { id: "keys", label: "Keys", roles: ["admin", "team_lead"] },
   { id: "tools", label: "Tools", roles: ["admin", "team_lead"] },
   { id: "config", label: "Config", roles: ["admin"] },
+  { id: "load-test", label: "Load test", roles: ["admin"] },
   { id: "me", label: "My usage", roles: ["admin", "finance", "team_lead", "user"] },
 ];
 
@@ -164,7 +166,7 @@ export default function App() {
   const shown = me.data.name || me.data.email || me.data.user;  // an SSO id is a GUID: show the person's name instead
   const pages = PAGES.filter((p) => p.roles.includes(role));
   const active = pages.find((p) => p.id === page.split("/")[0])?.id ?? pages[0].id;  // "models/evals": a tab within a page
-  // The current page in the accent; the rest as quiet text buttons. Below 1240px (eleven admin pages) they fold into
+  // The current page in the accent; the rest as quiet text buttons. Below 1240px (thirteen admin pages) they fold into
   // the burger's side panel.
   const nav = (vertical: boolean) => pages.map((p) => vertical
     ? <NavLink key={p.id} label={p.label} active={active === p.id} onClick={() => go(p.id)} />
@@ -216,6 +218,7 @@ export default function App() {
           {active === "keys" && <Keys api={api} me={me.data} />}
           {active === "tools" && <Tools api={api} me={me.data} />}
           {active === "config" && <ConfigPage api={api} />}
+          {active === "load-test" && <LoadTest api={api} me={me.data} />}
           {active === "people" && <People api={api} me={me.data} />}
           {active === "me" && <MyUsage me={me.data} api={api} />}
         </div>
