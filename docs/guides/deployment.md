@@ -308,7 +308,7 @@ steps, and `POST /v1/admin/load-tests/{id}/cancel` to stop.
 > [!NOTE]
 > A load test never calls a real provider and never costs anything. Budgets, spend counters, router speeds, the learned
 > router, judged labels, exploration, backend health and the response cache never see it. Each request still writes its
-> ledger row, with backend `load-test` at $0 and the `load_test` tag ([decision 900](../decisions/900-load-tests-use-a-fake-provider.md)).
+> ledger row, with backend `load-test` at $0 and the `load_test` tag ([decision 114](../decisions/114-load-tests-use-a-fake-provider.md)).
 
 ### Reading the results
 

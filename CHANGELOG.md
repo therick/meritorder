@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Load tests (admin only), on the console's new Load test page. The worker sends traffic through the deployment's
+  real path (load balancer, every gateway replica, auth, Postgres, Redis, routing, compression, the ledger) to a built-in
+  fake provider, so nothing is charged and no provider is called. "Find capacity" raises the load step by step until
+  the time the gateway adds or the error rate passes a limit; "Hold a load" keeps one steady. Results: requests a
+  second, time added, errors by kind (rate limits apart), the spread across replicas, and how many gateway replicas
+  your busiest minute of the last week needs. A switch applies the team's rate limits, to see them under load. Test
+  requests cost $0 and teach the router nothing; their ledger rows show as backend `load-test`
+  ([deployment guide](docs/guides/deployment.md#load-test), [decision 114](docs/decisions/114-load-tests-use-a-fake-provider.md)).
+  Migration 32 adds the `load_tests` table; `MERITORDER_LOAD_TESTS=off` turns the worker's runner off.
 - Docs rewritten to be shorter and easier to follow, about a third shorter overall: a 5-minute [quickstart](docs/quickstart.md), a
   [concepts](docs/concepts.md) page, task guides in `docs/guides/` (new: [connect your tools](docs/guides/connect-your-tools.md),
   [speech and HIPAA](docs/guides/speech-and-hipaa.md), [security](docs/guides/security.md)), `docs/reference/` (with
