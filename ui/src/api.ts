@@ -501,6 +501,52 @@ export type EvalSuites = { suites: { name: string; tasks: number; kinds: Record<
 export type EvalEstimate = { usd: number; by_model: Record<string, number>; judging_usd: number; tasks: number; runs: number; needs_sandbox: number;
   judged: number; unpriced: string[]; judges: string[]; runner: EvalRunner | null;
   default_max_cost_usd: number; budget_left_usd: number | null; confirm_above_usd: number; warning: string[] };
+/** Load tests (admin only): traffic through this deployment to a built-in fake provider, so nothing is charged. */
+export type LoadTestMode = "ramp" | "steady";
+export type LoadTestBody = "chat" | "agent" | "mixed";
+/** What the fake provider does: wait this long for the first token, then write this many at this speed. */
+export type LoadTestFake = { ttft_ms: number; tokens_per_second: number; output_tokens: number };
+export type LoadTestRequest = {
+  mode: LoadTestMode; team: string; body: LoadTestBody; stream: boolean; apply_rate_limits: boolean; fake: LoadTestFake;
+  /** ramp: the first step's concurrency, and the most it climbs to (x1.5 a step). */
+  start_concurrency: number; max_concurrency: number; step_seconds: number;
+  /** steady: the one load held. */
+  concurrency: number;
+  /** steady: how long it's held; ramp: the most the whole test may take. */
+  duration_seconds: number;
+  /** A ramp stops at the first step that breaks either. */
+  stop_at: { p99_added_ms: number; error_rate: number };
+};
+export type LoadTestPercentiles = { p50: number; p95?: number; p99: number };
+export type LoadTestStep = {
+  concurrency: number; seconds: number; requests: number; rps: number; ok: number;
+  errors: { rate_limited: number; server: number; timeout: number; connection: number };
+  /** Client-observed, the whole request. */
+  latency_ms: LoadTestPercentiles;
+  /** Streamed requests only. */
+  ttft_ms: LoadTestPercentiles | null;
+  /** The time the gateway added (x-meritorder-gateway-ms and after the fake's own scheduled time). */
+  added_ms: LoadTestPercentiles;
+  /** Requests each gateway replica answered (x-meritorder-replica); the list may leave it out. */
+  replicas?: Record<string, number>;
+};
+export type LoadTestCapacity = { rps: number; concurrency: number; replicas: number; per_replica_rps: number;
+  limited_by: "latency" | "errors" | "rate_limits" | "max_concurrency" | "time" };
+export type LoadTestRecommendation = {
+  /** The busiest minute of real traffic (load tests left out), in requests a second. */
+  peak_rps: number; peak_at: string | null; peak_window_days: number;
+  headroom: number; replicas_needed: number; replicas_now: number; notes: string[];
+};
+export type LoadTestStatus = "queued" | "running" | "cancelling" | "cancelled" | "done" | "failed";
+export type LoadTestRun = {
+  id: string; created_by: string; team: string; status: LoadTestStatus; request: LoadTestRequest;
+  progress: { step?: number; concurrency?: number; elapsed_s?: number; requests?: number; lease?: Doc } | null;
+  results: { steps: LoadTestStep[]; capacity: LoadTestCapacity | null; recommendation: LoadTestRecommendation | null } | null;
+  error: string | null; created_at: string; started_at: string | null; finished_at: string | null;
+};
+export type LoadTestRunner = { seen_at: string; gateway: string };
+export type LoadTests = { runs: LoadTestRun[]; runner: LoadTestRunner | null;
+  peak: { rps: number; at: string | null; window_days: number } | null };
 export type EvalCriterion = { n: number; met: boolean; why: string; criterion: string };
 export type EvalResult = { model: string; task_id: string; task: string; level: number; passed: boolean; reasons: string[]; cost: number;
   latency_ms: number; error: string | null; kind: string; turns: number; detail: string; skipped: boolean;
@@ -930,6 +976,11 @@ export class Api {
   applyEval(id: string, opts: { models?: string[]; target?: EvalApplyTarget; dry_run?: boolean } = {}) {
     return this.send<EvalApplyResult>("POST", `/v1/admin/evals/runs/${encodeURIComponent(id)}/apply`, opts);
   }
+
+  loadTests() { return this.get<LoadTests>("/v1/admin/load-tests"); }
+  loadTest(id: string) { return this.get<LoadTestRun>(`/v1/admin/load-tests/${encodeURIComponent(id)}`); }
+  startLoadTest(req: LoadTestRequest) { return this.send<LoadTestRun>("POST", "/v1/admin/load-tests", req); }
+  cancelLoadTest(id: string) { return this.send<LoadTestRun>("POST", `/v1/admin/load-tests/${encodeURIComponent(id)}/cancel`); }
 
   adminConfig() {
     return this.get<AdminConfig>("/v1/admin/config");

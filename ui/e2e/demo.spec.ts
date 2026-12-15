@@ -17,7 +17,7 @@ const test = base.extend<{ problems: string[] }>({
 const PAGES: [string, string][] = [
   ["dispatch", "Live dispatch"], ["reports", "Reports"], ["gpus", "GPUs"], ["controls", "Controls"], ["backends", "Backends"],
   ["models", "Models"], ["teams", "Teams & budgets"], ["people", "People"], ["keys", "API keys"], ["tools", "Tools"], ["config", "Configuration"],
-  ["me", "My usage"],
+  ["load-test", "Load test"], ["me", "My usage"],
 ];
 
 async function loaded(page: Page) {
@@ -202,4 +202,30 @@ test("My usage lists the agents signed in to MCP servers, and signs one out", as
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("row", { name: /Claude Code \(github\)/ })).toHaveCount(0);
   await expect(panel.getByText(/A sign-in lasts 30 days/)).toBeVisible();
+});
+
+test("Load test shows a ramp's capacity and what it recommends, opens an older run, and won't start one in the demo", async ({ page }) => {
+  await page.goto("./#load-test");
+  await expect(page.getByText("No provider is called and nothing is charged.", { exact: false }).first()).toBeVisible();
+  await expect(page.locator(".kpi").filter({ hasText: "Capacity" }).getByText(/^[\d.]+ req\/s$/)).toBeVisible();
+  await expect(page.locator(".kpi").filter({ hasText: "What limited it" }).getByText("Time added")).toBeVisible();
+  await expect(page.getByText("Enough gateway replicas for your peak")).toBeVisible();
+  await expect(page.getByText(/Your busiest minute in the last 7 days/)).toBeVisible();
+  await expect(page.getByRole("img", { name: /Time the gateway added at each step/ })).toBeVisible();
+  await expect(page.getByText("…x2kqp")).toBeVisible();  // requests per replica, from the run's own detail
+  await expect(page.getByText(/spread requests evenly across 2 replicas/)).toBeVisible();
+
+  await page.getByRole("row", { name: /Hold 32 at once/ }).click();
+  await expect(page.locator(".kpi").filter({ hasText: "Held" }).first()).toBeVisible();
+  await expect(page.getByText("Add 1 gateway replica for your peak")).toBeVisible();
+
+  await page.getByRole("button", { name: "Start a load test…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Start a load test" });
+  await expect(dialog.getByRole("combobox", { name: "Team" })).toHaveValue("platform");
+  await dialog.getByText("Hold a load").click();
+  await expect(dialog.getByLabel("Requests at once")).toHaveValue("32");
+  await dialog.getByRole("button", { name: "Start the test" }).click();
+  await expect(dialog.getByText("Not started")).toBeVisible();
+  await expect(dialog.getByText(/The demo can't run a load test/)).toBeVisible();
+  await expect(page.getByText("Demo: not saved")).toHaveCount(0);
 });

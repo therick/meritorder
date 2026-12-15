@@ -1,6 +1,6 @@
 import { expect, expectLoaded, open, signInAs, test } from "./fixtures";
 
-const ADMIN_ONLY = ["Dispatch", "GPUs", "Controls", "Backends", "Models", "Teams", "People", "Keys", "Config"];
+const ADMIN_ONLY = ["Dispatch", "GPUs", "Controls", "Backends", "Models", "Teams", "People", "Keys", "Config", "Load test"];
 
 test("a regular user sees only their own usage and reports", async ({ page }) => {
   await signInAs(page, "user");
@@ -28,7 +28,7 @@ test("a regular user's Requests tab is their own, whatever the URL asks for", as
 
 test("a regular user can't open admin pages by URL", async ({ page }) => {
   await signInAs(page, "user");
-  for (const hash of ["config", "keys", "people", "controls", "gpus", "dispatch", "backends", "models"]) {
+  for (const hash of ["config", "keys", "people", "controls", "gpus", "dispatch", "backends", "models", "load-test"]) {
     await open(page, hash);
     // Unknown or forbidden pages fall back to the first page the role may see.
     await expect(page.getByText("Reports", { exact: true }).first()).toBeVisible();
