@@ -19,6 +19,9 @@
   the container may use. The load test's generator uses small pools too, and starts each step's clients spread out:
   before, its own pool was the limit and it reported about half the real capacity
   ([performance](docs/guides/deployment.md#performance-and-scaling)).
+- Work-type rules are about 3 to 5 times cheaper on a prompt that matches none (0.45–0.7 ms down to 0.13–0.16 ms per
+  task start, on a 2,000-character prompt): a type's regex only runs when the prompt contains one of the words every
+  match of it needs. Answers don't change; a prompt with non-ASCII text runs every regex, as before.
 - Docs rewritten to be shorter and easier to follow, about a third shorter overall: a 5-minute [quickstart](docs/quickstart.md), a
   [concepts](docs/concepts.md) page, task guides in `docs/guides/` (new: [connect your tools](docs/guides/connect-your-tools.md),
   [speech and HIPAA](docs/guides/speech-and-hipaa.md), [security](docs/guides/security.md)), `docs/reference/` (with

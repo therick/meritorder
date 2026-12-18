@@ -81,6 +81,44 @@ def test_rules_subagent_and_command_come_first():
     assert work.by_rules(TYPES, "<command-name>/plugin:plan</command-name>", {}) == ("design", "command")
 
 
+TRICKY = [
+    r"\b(?:a|the) bug\b",                  # the needed word isn't at the start
+    r"^\s*(?:what|how)\b(?:(?!\bfix\b).){0,50}\?\s*$",  # a lookahead's words aren't needed
+    r"\bre(?:view|write)s?\b",            # a literal then a group: "re" is too short, the group's words count
+    r"(?:ab)+cd?",                         # a repeat of at least once
+    r"x?yz",                               # an optional part
+    r"\bstraße\b",                         # non-ASCII in the pattern
+    r"\bkelvin\b",                         # "k" also matches the Kelvin sign in case-insensitive matching
+    r"(?-i:CamelCase)",                    # case-sensitive inside
+    r"\bless\b",                           # and "s" matches the long s, which doesn't lowercase to "s"
+]
+
+
+def test_rules_pre_check_never_changes_the_answer():
+    """The substring pre-check only skips regexes that couldn't match: the same answer as running each one."""
+    import random
+
+    pieces = ["review", "Review", "a bug", "THE BUG", "what is this?", "how do I fix it?", "rewrites", "abab", "cd",
+              "yz", "Straße", "STRASSE", "\u212aelvin", "kelvin", "le\u017f\u017f", "less", "CamelCase", "camelcase", "unit tests",
+              "Dockerfile",
+              "crash", "error: x", "migrate the", "csv", "blog post", "explain", "\n", " ", "?", "lorem", "ipsum"]
+    types = [*TYPES, WorkType(name="tricky", description="d", words=TRICKY)]
+    rng = random.Random(7)
+    for _ in range(3000):
+        text = "".join(rng.choice(pieces) + rng.choice(["", " ", "\n"]) for _ in range(rng.randint(1, 12)))
+        plain = next((t.name for t in types if t.words and re.search("|".join(f"(?:{w})" for w in t.words), text, re.I | re.M)),
+                     work.OTHER)
+        assert work.by_rules(types, text, {})[0] == plain, text
+
+
+def test_rules_pre_check_words():
+    assert work._compiled((r"\b(?:a|the) bug\b",)).needs == (" bug",)
+    assert work._compiled((r"\bre(?:view|write)s?\b",)).needs == ("view", "write")
+    assert work._compiled((r"x?yz",)).needs == ("yz",)
+    assert work._compiled((r"\bfix\b", r"\w+",)).needs is None  # one word with nothing needed: always run
+    assert all(work._compiled(tuple(t.words)).needs for t in TYPES if t.words)  # every default type is pre-checked
+
+
 def test_prompt_text_reads_the_ends_of_a_long_prompt():
     body = anthropic("A" * 5000 + " middle " + "B" * 5000)
     text = work.prompt_text(body, 1000)
