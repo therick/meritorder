@@ -46,7 +46,8 @@ simulator (CI runs 1,000 tasks and fails if a task class spends more than 10% ab
 
 ## Still needs a live account or cluster
 
-These are what 0.2.0 waits for ([ROADMAP](../../ROADMAP.md#020-the-live-checks)).
+These are what 0.2.0 waits for ([ROADMAP](../../ROADMAP.md#020-the-live-checks)). [Live checks](live-checks.md) says
+how to run each one.
 
 | Area | Not yet checked |
 |---|---|

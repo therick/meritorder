@@ -24,7 +24,8 @@ Treat 0.1.0 as pre-production: try it on the mock backends first, and set an org
 
 ## 0.2.0: the live checks
 
-0.2.0 comes once each check below passes against a real account or cluster.
+0.2.0 comes once each check below passes against a real account or cluster. How to run each one:
+[Live checks](docs/reference/live-checks.md).
 
 **Providers**
 - [ ] `scripts/smoke_providers.py` (plain, streaming, tool calls, embeddings, both formats) on Bedrock, Claude on
@@ -62,7 +63,8 @@ Treat 0.1.0 as pre-production: try it on the mock backends first, and set an org
 - [ ] A Helm install with External Secrets, Reloader and workload identity.
 
 **Sign-in**
-- [ ] Entra sign-in, group mapping and SCIM from a real tenant.
+- [x] Entra sign-in, group mapping and SCIM from a real tenant (8 Dec).
+- [ ] `meritorder login` (device code) and Entra tokens as bearer tokens on a real tenant.
 - [ ] Google Workspace sign-in and Google Groups (Groups Reader service account, Business and Enterprise) from a real
   domain.
 
