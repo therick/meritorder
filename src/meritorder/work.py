@@ -46,7 +46,6 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
 
 from .classifier import LEVEL_MEANINGS
 from . import datapolicy
@@ -103,9 +102,70 @@ def prompt_text(body: dict, read_chars: int) -> str:
 # ------------------------------------------------------------------ the rules
 
 
+def _needed(seq) -> set[str] | None:
+    """Lowercase ASCII strings, at least one of which every match of a parsed pattern contains, or None if there's no
+    such set. Only what every match must go through counts: a run of literals, a group, each side of an alternation, a
+    repeat of at least once. Lookarounds, classes and optional parts end a run and add nothing."""
+    from re import _constants as C  # the parser's opcodes; a change there only loses the pre-check (see _rule)
+
+    best: set[str] | None = None
+    run = ""
+
+    def keep(found: set[str] | None) -> None:
+        nonlocal best
+        if found and (best is None or min(map(len, found)) > min(map(len, best))):
+            best = found
+
+    for op, av in [*seq, (None, None)]:
+        if op is C.LITERAL and chr(av).isascii():
+            run += chr(av).lower()
+            continue
+        if op is C.AT:  # \b, ^ and $ take no characters: the run goes on
+            continue
+        if run:
+            keep({run})
+            run = ""
+        if op is C.SUBPATTERN:
+            keep(_needed(av[-1]))
+        elif op is C.BRANCH:
+            alts = [_needed(a) for a in av[1]]
+            if all(alts):
+                keep(set().union(*alts))
+        elif op in (C.MAX_REPEAT, C.MIN_REPEAT, C.POSSESSIVE_REPEAT) and av[0] >= 1:
+            keep(_needed(av[2]))
+    return best
+
+
+@dataclass(frozen=True)
+class _Rule:
+    rx: re.Pattern
+    # Strings one of which any match contains (lowercase). An ASCII prompt containing none can't match, so the regex
+    # isn't run: most prompts match no rule, and a substring search is far cheaper than a scan. None: always run it.
+    needs: tuple[str, ...] | None
+
+    def search(self, text: str, low: str | None) -> bool:
+        if low is not None and self.needs is not None and not any(n in low for n in self.needs):
+            return False
+        return self.rx.search(text) is not None
+
+
 @functools.lru_cache(maxsize=16)
-def _compiled(words: tuple[str, ...]) -> re.Pattern | None:
-    return re.compile("|".join(f"(?:{w})" for w in words), re.I | re.M) if words else None
+def _compiled(words: tuple[str, ...]) -> _Rule | None:
+    if not words:
+        return None
+    rx = re.compile("|".join(f"(?:{w})" for w in words), re.I | re.M)
+    needs: set[str] = set()
+    try:
+        from re import _parser
+
+        for w in words:
+            found = _needed(_parser.parse(w, re.I | re.M))
+            if not found or min(map(len, found)) < 2:
+                return _Rule(rx, None)
+            needs |= found
+    except Exception:  # noqa: BLE001 (a private module changed: run the regex every time, as before)
+        return _Rule(rx, None)
+    return _Rule(rx, tuple(sorted(needs)))
 
 
 def by_rules(types: list[WorkType], text: str, headers: dict[str, str]) -> tuple[str, str]:
@@ -122,9 +182,12 @@ def by_rules(types: list[WorkType], text: str, headers: dict[str, str]) -> tuple
         for t in types:
             if name in (c.lower() for c in t.commands):
                 return t.name, "command"
+    # Case-insensitive matching folds a few non-ASCII letters into ASCII ones (the Kelvin sign is k), so the pre-check
+    # is only used on ASCII text, where lowercasing is exactly what matching ignores.
+    low = text.lower() if text.isascii() else None
     for t in types:
-        rx = _compiled(tuple(t.words))
-        if rx is not None and rx.search(text):
+        rule = _compiled(tuple(t.words))
+        if rule is not None and rule.search(text, low):
             return t.name, "wording"
     return OTHER, "none"
 
