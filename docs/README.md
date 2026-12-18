@@ -29,6 +29,7 @@ New here? Run the [Quickstart](quickstart.md), then read [Concepts](concepts.md)
 | [Request flow](reference/request-flow.md) | One request start to finish; every endpoint and header; batches |
 | [How it decides](reference/how-it-decides.md) | Every routing and scaling rule as diagrams, with the thresholds |
 | [Status](reference/status.md) | What's verified, and what still needs live accounts |
+| [Live checks](reference/live-checks.md) | How to run each check 0.2.0 waits for: setup, commands, what passes |
 | [Decisions](decisions/README.md) | What was decided, why, and what's still open |
 
 Outside docs/: [README](../README.md), [ROADMAP](../ROADMAP.md), [CONTRIBUTING](../CONTRIBUTING.md),
