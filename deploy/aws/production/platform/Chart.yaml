@@ -1,0 +1,5 @@
+apiVersion: v2
+name: platform
+description: Cluster pieces the Merit Order stack needs after its add-ons' CRDs exist (an IngressClass, a ClusterSecretStore)
+type: application
+version: 0.1.0

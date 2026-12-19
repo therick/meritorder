@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars and edit. Only zone_name and domain are required.
+
+zone_name = "meritorder.dev"
+domain    = "gateway.meritorder.dev"
+
+# aws_profile = "meritorder-admin"
+
+# Narrow who reaches the Kubernetes API and the gateway:
+# api_public_cidrs     = ["203.0.113.0/24"]
+# gateway_public_cidrs = ["0.0.0.0/0"]
+
+# A smaller, cheaper start (no standby database, no Redis replica): about $75 a month less.
+# db_multi_az    = false
+# cache_replicas = 0
+
+# Your own config instead of the image's default:
+# config_file = "../../../config/meritorder.yaml"

@@ -132,6 +132,10 @@ CI renders the chart and validates it with kubeconform on every change, and it h
 cluster. Managed clusters (EKS, GKE, AKS) and External Secrets, Reloader and workload identity in a real cluster are
 not yet checked: see [status](../reference/status.md).
 
+**On AWS**, [`deploy/aws/production`](../../deploy/aws/production/README.md) is Terraform for all of it: EKS in Auto
+Mode, RDS for PostgreSQL, ElastiCache for Valkey, Secrets Manager through External Secrets, Pod Identity for Bedrock, an
+ALB with ACM and Route 53, and the chart. About $410–470 a month at idle. It's a draft that no one has applied yet.
+
 ## GPUs on your Kubernetes cluster
 
 The controller can run open models on the cluster's own GPUs (`provisioner: kubernetes`, through KServe or llm-d). How

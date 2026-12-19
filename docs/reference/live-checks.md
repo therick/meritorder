@@ -397,6 +397,9 @@ rather than deleted, and the controller then removes them.
 
 ### Helm with External Secrets, Reloader and workload identity
 
+On AWS, applying [`deploy/aws/production`](../../deploy/aws/production/README.md) sets all of these up (with EKS Pod
+Identity as the workload identity); its first apply is this check.
+
 **Values to set:**
 - `externalSecret.enabled`, with its `secretStoreRef` and `dataFrom`. The recipes are in
   [Deployment](../guides/deployment.md).

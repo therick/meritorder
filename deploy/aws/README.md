@@ -1,5 +1,7 @@
 # The console demo on AWS
 
+> For Merit Order itself on AWS (EKS, RDS, ElastiCache and the chart), see [production/](production/README.md).
+
 `demo-site.yaml` is a CloudFormation stack that hosts the static console demo
 ([docs/guides/deployment.md](../../docs/guides/deployment.md#the-console-demo)) at https://dev.meritorder.dev: a private S3
 bucket, CloudFront with Origin Access Control and security headers, an ACM certificate, Route 53 alias records, and an

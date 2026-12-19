@@ -19,6 +19,11 @@
   the container may use. The load test's generator uses small pools too, and starts each step's clients spread out:
   before, its own pool was the limit and it reported about half the real capacity
   ([performance](docs/guides/deployment.md#performance-and-scaling)).
+- Terraform for production on AWS, in `deploy/aws/production`: EKS in Auto Mode, RDS for PostgreSQL (Multi-AZ),
+  ElastiCache for Valkey, provider keys in Secrets Manager synced by External Secrets (never in Terraform's state),
+  EKS Pod Identity for Claude on Bedrock, an ALB with TLS from ACM and timeouts set for long streams, DNS by
+  ExternalDNS, and the chart. About $410–470 a month at idle ([README](deploy/aws/production/README.md)). A draft: it
+  validates, but it hasn't been applied yet. CI checks its formatting and validates it.
 - Work-type rules are about 3 to 5 times cheaper on a prompt that matches none (0.45–0.7 ms down to 0.13–0.16 ms per
   task start, on a 2,000-character prompt): a type's regex only runs when the prompt contains one of the words every
   match of it needs. Answers don't change; a prompt with non-ASCII text runs every regex, as before.
