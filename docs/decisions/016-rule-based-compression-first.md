@@ -9,7 +9,7 @@ history can invalidate thinking).
 
 ## Decision
 Deterministic rules: strip ANSI codes and trailing spaces, collapse blank and repeated lines, keep head and tail of huge
-outputs. Never on the results of file-reading tools (`skip_tools`), which an agent edits from. No stored state, no ML
+outputs, and the first failures between them. Never on the results of file-reading tools (`skip_tools`), which an agent edits from. No stored state, no ML
 dependency.
 
 ## Consequences
