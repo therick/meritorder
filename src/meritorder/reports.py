@@ -759,6 +759,26 @@ def build_router(gateway) -> APIRouter:
         rep["success"] = success_report(rows)
         return {"days": days, "since": since.isoformat(), "status": status, **rep, "answered_by": answered_by()}
 
+    @router.get("/compression")
+    async def compression_trial_report(request: Request, days: int = Query(30, ge=1, le=90)):
+        """Whether compression helps (decision 116): sessions sent compressed against those held out at random
+        (`compression.holdout`), by what a whole session cost and how its tasks went. Admins see all teams together and
+        each; team leads their team."""
+        from . import compression_trial
+
+        p = await principal(request)
+        if not p.at_least("team_lead") or p.role == "finance":
+            raise HTTPException(403, "admins and team leads only")
+        now = datetime.now(UTC)
+        since = now - timedelta(days=days)
+        scope = None if p.at_least("admin") else p.team
+        sessions = await gateway.store.trial_sessions(since, now, scope)
+        tasks = await gateway.store.route_features(since, team=scope, text=False) if sessions else []
+        rep = compression_trial.report(sessions, tasks, since, now, gateway.cfg.routing.learned.mode != "off", pooled=scope is None)
+        teams = gateway.cfg.teams if scope is None else [gateway.cfg.team(scope)]
+        settings = [{"team": t.name, "on": t.compression.on, "holdout": t.compression.holdout} for t in teams]
+        return {"days": days, "since": since.isoformat(), "team": scope, **rep, "settings": settings, "answered_by": answered_by()}
+
     async def judged_spend(since: datetime, now: datetime, team: str | None, rows: list[dict]) -> dict:
         """What judged labels cost in the period, and each team's month so far against its cap (when the cap is spent, no
         new sample starts until next month). From Postgres, by the internal clients' user ids, as budgets read spend: like

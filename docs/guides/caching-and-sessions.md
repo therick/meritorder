@@ -205,10 +205,50 @@ It batches up to `--batch-size` (50) 512-token chunks and uses the container's C
 `savings_compression` (rules) and `savings_compression_model`, with the tag `compression: rules|model`. Metrics:
 `meritorder_compression_model_results_total{result}`, `meritorder_compressor_duration_seconds`.
 
+### Does it help?
+
+The savings above are what the removed tokens would have cost. They don't show an agent running a command again because
+something it needed was cut. To find out, send some sessions uncompressed and compare
+([decision 116](../decisions/116-compression-measured-by-a-holdout.md)):
+
+```yaml
+teams:
+  platform:
+    compression: {enabled: true, holdout: 0.2}   # one session in five goes uncompressed; 0 (default) to 0.5
+```
+
+A session is drawn at random when it starts and keeps its side to the end, on every gateway, so its prompt cache holds.
+Its subagents share it. Every request is tagged `compression_arm` (`compressed` or `held_out`) and
+`compression_holdout` (the share). Only sessions the client names take part: Claude Code, Codex and pi do, and so does
+anything that sends `X-Session-Id`. Evals, load tests and the gateway's own requests don't.
+
+**Reports → Compression** (admins; leads for their team), `GET /v1/reports/compression?days=30` or
+`meritorder usage --compression` compares whole sessions, by team and for admins all together:
+
+- **Cost, turns and tokens per session**, everything included: extra turns, cache reads and writes, failed tries.
+- **Tasks that succeeded**, from the [outcome signals](routing.md#the-learned-router): tests or builds failing at the end, a
+  correction, sent again, a raised level, stopped. It needs `routing.learned.mode` at `shadow` or `route`. The signals
+  are read from the request as the client sent it, so compression can't change them.
+- **A verdict**, with 99% intervals: *helps* (cheaper, and success at most 2 points lower), *hurts* (dearer, or tasks
+  succeed less often), *cheaper, success unknown*, *no clear answer yet*, or *not enough data yet* (under 100 sessions on
+  either side).
+
+What to know when reading it:
+
+- **It takes many sessions.** Expect roughly 700 a side to see a 20% difference in cost and 2,800 for 10%, and about as
+  many again to say tasks succeed as often. These are estimates; it depends on how much your sessions vary.
+- A session counts from 6 hours after it began. One that began before the period isn't counted, nor one that changed
+  sides because the share changed. The page says how many.
+- Differences count each session up to the 99th percentile, so a few huge ones don't decide. The averages shown are
+  uncapped.
+- Held-out sessions save nothing meanwhile. Set it back to 0 once you have the answer; a session it moves misses its
+  prompt cache once.
+- The compressor service's own hardware isn't in the cost.
+
 ### Measured on the published models
 
 With `scripts/bench_compressor.py` on an Apple M4 Max laptop (13 November 2026; no NVIDIA GPU measured, and no check
-yet that agents still succeed on compressed results). At the default rate it removes 0% of code, logs, diffs and JSON,
+yet on real traffic that agents still succeed on compressed results: [measure it on yours](#does-it-help)). At the default rate it removes 0% of code, logs, diffs and JSON,
 about 6% of a web page or search results, and 13% of long prose.
 
 | Service, p50 / p95 | 4k characters | 16k | 48k |

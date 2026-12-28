@@ -8,6 +8,7 @@ import { Icon } from "../components/icons";
 import { useData } from "../hooks";
 import { Batches } from "./Batches";
 import { Bills } from "./Bills";
+import { Compression } from "./Compression";
 import { LearnedRouter } from "./LearnedRouter";
 import { Levels } from "./Levels";
 import { RequestsView } from "./RequestsView";
@@ -247,6 +248,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
           {me.role !== "user" && <Tabs.Tab value="security">Security</Tabs.Tab>}
           {(me.role === "finance" || me.role === "admin") && <Tabs.Tab value="bills">Bills</Tabs.Tab>}
           {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="router">Learned router</Tabs.Tab>}
+          {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="compression">Compression</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="overview"><Overview api={api} range={range} me={me} onBreakdown={(d) => { setDim(d); setTab("breakdown"); }} /></Tabs.Panel>
         <Tabs.Panel value="breakdown"><Breakdown api={api} range={range} me={me} initial={dim} /></Tabs.Panel>
@@ -257,6 +259,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
         <Tabs.Panel value="security"><Security api={api} range={range} /></Tabs.Panel>
         <Tabs.Panel value="bills"><Bills api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="router"><LearnedRouter api={api} me={me} /></Tabs.Panel>
+        <Tabs.Panel value="compression"><Compression api={api} /></Tabs.Panel>
       </Tabs>
     </>
   );

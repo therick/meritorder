@@ -67,6 +67,9 @@ test("a team lead sees their team's pages but not the config or controls", async
   await expectLoaded(page);
   await expect(page.getByText("Shadow: compares, changes nothing")).toBeVisible();
   await expect(page.getByText("Model versions")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Compression" }).click();
+  await expectLoaded(page);
+  await expect(page.getByText("No sessions are held out now.")).toBeVisible();
   // Whether each level is right for the work, for their team (recommendations are the admins').
   await page.getByRole("tab", { name: "Levels" }).click();
   await expectLoaded(page);

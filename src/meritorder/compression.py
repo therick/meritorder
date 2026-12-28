@@ -14,6 +14,7 @@ Rules:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -71,6 +72,27 @@ class CompressionConfig(BaseModel):
     max_chars: int = 24000  # beyond this, keep the head and tail
     head_fraction: float = 0.6
     model: ModelCompressionConfig = ModelCompressionConfig()
+    # The share of sessions sent uncompressed, by every method, to compare with the rest (decision 116, compression_trial.py).
+    # 0: no comparison. Drawn at random by session, so it stays the same on every turn and every gateway.
+    holdout: float = Field(default=0.0, ge=0, le=0.5)
+
+    @property
+    def on(self) -> bool:
+        """Whether any method is on: there's something to hold sessions out of."""
+        return self.enabled or self.model.enabled
+
+
+# The arm of a session in the comparison, and the share held out when the request came: ledger tags only the gateway sets.
+ARM_TAG, SHARE_TAG = "compression_arm", "compression_holdout"
+COMPRESSED, HELD_OUT = "compressed", "held_out"
+OFF = CompressionConfig()
+
+
+def draw_arm(team: str, session: str, share: float) -> str:
+    """A session's arm, from a hash of its key: random over sessions, the same on every turn and gateway, nothing stored.
+    A larger share only moves sessions from compressed to held out."""
+    u = int.from_bytes(hashlib.sha256(f"compression-holdout:{team}:{session}".encode("utf-8", "surrogatepass")).digest()[:8]) / 2**64
+    return HELD_OUT if u < share else COMPRESSED
 
 
 @dataclass

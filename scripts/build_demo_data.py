@@ -74,7 +74,7 @@ PROJECTS = {"platform": ["checkout-rewrite", "infra", "search"], "mobile": ["ios
 
 TEAMS = {
     "platform": {"budget_usd_month": 6000, "user_budget_usd_month": 1200, "max_session_usd": 40,
-                 "exploration": {"enabled": True, "share": 0.3}, "compression": {"enabled": True},
+                 "exploration": {"enabled": True, "share": 0.3}, "compression": {"enabled": True, "holdout": 0.2},
                  "judged_labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 150,
                                    "judges": ["gpt-sol", "claude-sonnet"]},
                  "classification": {"mode": "embeddings", "labels": {"enabled": True, "sample_rate": 0.02, "max_usd_month": 20}},
@@ -330,7 +330,9 @@ class Demo:
 
     async def traffic(self) -> None:
         from meritorder.learned_jobs import train_and_save
+        from meritorder.compression import ARM_TAG, HELD_OUT, SHARE_TAG, draw_arm
         from meritorder.pricing import Usage, attribute, chargeback, compression_savings
+        from meritorder.sessions import session_key
         from meritorder.proxy import api_price, route_reason
 
         from meritorder import work as worktypes
@@ -460,6 +462,14 @@ class Demo:
                 "savings_self_hosting": costs.savings_self_hosting, "savings_compression": compression, "savings_compression_model": 0.0,
                 "savings_response_cache": 0.0,
             }
+            if team.compression.holdout:
+                arm = draw_arm(row["team"], session_key(row["user_id"], row["session_id"]), team.compression.holdout)
+                row["tags"].update({ARM_TAG: arm, SHARE_TAG: f"{team.compression.holdout:g}"})
+                if arm == HELD_OUT and compression:  # sent as it was: what compression would have taken out is paid for
+                    del row["tags"]["compression"]
+                    row.update(actual_cost=row["actual_cost"] + compression, served_api_cost=row["served_api_cost"] + compression,
+                               list_cost=row["list_cost"] + compression, cache_read_tokens=row["cache_read_tokens"] + removed,
+                               savings_compression=0.0)
             if cached_reply:
                 row.update(savings_response_cache=row["actual_cost"], actual_cost=0.0, savings_routing=0.0, savings_caching=0.0,
                            savings_self_hosting=0.0, savings_compression=0.0, latency_ms=int(rng.uniform(8, 40)), ttft_ms=None)
@@ -1043,6 +1053,7 @@ class Demo:
             get("/v1/console/merit", minutes=minutes)
         for days in (7, 30, 90):
             get("/v1/reports/levels/outcomes", days=days)
+            get("/v1/reports/compression", days=days)
         for days in (1, 7, 30):
             get("/v1/reports/router", days=days)
         for start, end in preset_ranges(self.now).values():

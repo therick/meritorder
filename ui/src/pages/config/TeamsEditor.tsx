@@ -370,6 +370,10 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
           </SimpleGrid>
         </Stack>
       )}
+      {(team.compression?.enabled || team.compression?.model?.enabled || !!team.compression?.holdout) && (
+        <Num label="Sessions sent uncompressed, to compare (0–0.5)" value={team.compression?.holdout} onChange={(v) => set(["compression", "holdout"], v)}
+          min={0} max={0.5} step={0.05} placeholder="0" help={H.holdout} />
+      )}
       {/* The rules leave these tools' results alone too, so the list shows with either kind of compression on. */}
       {(team.compression?.enabled || team.compression?.model?.enabled) && (
         <TagsInput {...lbl("Never compress these tools' results", H.skip_tools)} description="Blank: read, read_file, view and other file readers."

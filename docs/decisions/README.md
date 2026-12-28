@@ -159,6 +159,7 @@ What operators notice, and what would make us revisit it.
 | 70 | [Attribution is tags: Claude Code's agent labels recorded as tags, 32 tags a request, and a capabilities answer for services](070-attribution-is-tags.md) | Amended by [72](072-tiers-route-listing-data-policy.md) |
 | 78 | [Work types for reports: each task labeled once, by rules or a local embedding model](078-work-types-for-reports.md) | Accepted |
 | 100 | [Late ledger rows say which hour to recompute; the rollup remembers where it stopped](100-late-ledger-rows-mark-hours.md) | Accepted |
+| 116 | [Whether compression helps is measured by holding sessions out at random](116-compression-measured-by-a-holdout.md) | Accepted |
 
 ## Evals
 

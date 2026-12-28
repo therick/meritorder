@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Sequence
 
+from .compression import ARM_TAG, SHARE_TAG
 from .batches.store import BATCH_SCHEMA, BATCH_SCHEMA_13, BATCH_SCHEMA_31, MemoryBatches, PostgresBatches
 from .stored.store import STORED_SCHEMA, MemoryStored, PostgresStored
 
@@ -762,6 +763,28 @@ class MemoryStore(MemoryBatches, MemoryStored):
                 out[k][0] += 1
                 out[k][1] += r["actual_cost"] or 0.0
         return [{"day": d, "floor": f, "arm": a, "requests": int(n), "cost": c} for (d, f, a), (n, c) in sorted(out.items())]
+
+    async def trial_sessions(self, since: datetime, until: datetime, team: str | None = None) -> list[dict]:
+        """Sessions with a request in the compression comparison (decision 116) between those times, one row each: when it
+        started, every arm its requests had ("" for one without), the share held out at the start, its answered requests, cost
+        and tokens. Its requests of the day before ``since`` count too, so a session already running then shows it."""
+        note_answer("memory")
+        out: dict[tuple, dict] = {}
+        for r in sorted(self.ledger, key=lambda r: r["ts"]):
+            if not since - timedelta(days=1) <= r["ts"] < until or not r.get("session_id") or (team is not None and r.get("team") != team):
+                continue
+            tags = r.get("tags") or {}
+            s = out.setdefault((r["team"], r["user_id"], r["session_id"]), {
+                "team": r["team"], "user_id": r["user_id"], "session_id": r["session_id"], "start": r["ts"], "arms": set(), "share": None,
+                "turns": 0, "cost": 0.0, "input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "in": False})
+            s["arms"].add(tags.get(ARM_TAG) or "")
+            s["in"] = s["in"] or (r["ts"] >= since and ARM_TAG in tags)
+            s["share"] = s["share"] or tags.get(SHARE_TAG)
+            s["turns"] += 1 if (r.get("status") or 0) < 400 or r.get("status") == 499 else 0
+            s["cost"] += r.get("actual_cost") or 0.0
+            for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"):
+                s[k] += r.get(k) or 0
+        return [{**{k: v for k, v in s.items() if k != "in"}, "arms": sorted(s["arms"])} for s in out.values() if s["in"]]
 
     # Work types (work.py, decision 78): tasks by work type, the labeling model's labels, and its labels' embeddings.
 
@@ -2282,6 +2305,28 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             rows = await c.fetch(sql, *args)
         return [{"day": r["day"], "floor": r["floor"], "arm": r["arm"], "requests": int(r["requests"]), "cost": float(r["cost"])} for r in rows]
+
+    async def trial_sessions(self, since: datetime, until: datetime, team: str | None = None) -> list[dict]:
+        """See MemoryStore.trial_sessions. From Postgres, by time (the ledger's index), like the learned router's report."""
+        note_answer("postgres")
+        args: list[Any] = [since, until]
+        where = "ts < $2 AND session_id IS NOT NULL"
+        if team is not None:
+            args.append(team)
+            where += " AND team = $3"
+        sql = f"""
+            WITH s AS (SELECT DISTINCT team, user_id, session_id FROM requests WHERE ts >= $1 AND {where} AND tags ? '{ARM_TAG}'),
+                 r AS (SELECT * FROM requests WHERE ts >= $1::timestamptz - interval '1 day' AND {where})
+            SELECT r.team, r.user_id, r.session_id, min(r.ts) AS start, array_agg(DISTINCT coalesce(r.tags->>'{ARM_TAG}', '')) AS arms,
+                   (array_agg(r.tags->>'{SHARE_TAG}' ORDER BY r.ts) FILTER (WHERE r.tags ? '{SHARE_TAG}'))[1] AS share,
+                   count(*) FILTER (WHERE r.status < 400 OR r.status = 499) AS turns, coalesce(sum(r.actual_cost), 0) AS cost,
+                   coalesce(sum(r.input_tokens), 0) AS input_tokens, coalesce(sum(r.cache_read_tokens), 0) AS cache_read_tokens,
+                   coalesce(sum(r.cache_write_tokens), 0) AS cache_write_tokens, coalesce(sum(r.output_tokens), 0) AS output_tokens
+            FROM r JOIN s USING (team, user_id, session_id) GROUP BY 1, 2, 3"""
+        async with self.pool.acquire() as c:
+            rows = await c.fetch(sql, *args)
+        whole = ("turns", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+        return [{**dict(r), "arms": sorted(r["arms"]), "cost": float(r["cost"]), **{k: int(r[k]) for k in whole}} for r in rows]
 
     async def work_tasks(self, start: datetime, end: datetime, medium: int, hard: int, team: str | None = None) -> list[dict]:
         """See MemoryStore.work_tasks. From ClickHouse when it holds the range (a tag breakdown, like summary's), else from
