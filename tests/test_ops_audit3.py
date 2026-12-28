@@ -189,8 +189,18 @@ async def test_inventory_entries_not_seen_for_a_month_go_and_the_oldest_go_first
 
 
 # ------------------------------------------------------------------ the worker's cycle
-async def test_a_failing_step_doesnt_stop_the_rest_of_the_workers_cycle(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("now, digest", [
+    (datetime(2026, 12, 28, 8, 59, tzinfo=UTC), []),  # a Monday, before the weekly digest
+    (datetime(2026, 12, 28, 9, 0, tzinfo=UTC), ["weekly_digest"]),
+    (datetime(2026, 12, 29, 12, 0, tzinfo=UTC), []),
+])
+async def test_a_failing_step_doesnt_stop_the_rest_of_the_workers_cycle(tmp_path, monkeypatch, caplog, now, digest):
     called = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
 
     class Store:
         kind = "postgres"
@@ -245,8 +255,9 @@ async def test_a_failing_step_doesnt_stop_the_rest_of_the_workers_cycle(tmp_path
     monkeypatch.setattr(worker, "ConfigFollower", Follower)
     monkeypatch.setattr(worker, "reconcile_spend", boom)
     monkeypatch.setattr(worker, "check_budgets", boom)
-    for name in ("check_unpriced", "check_spikes", "maintain_stored", "retry_undelivered"):
+    for name in ("check_unpriced", "check_spikes", "maintain_stored", "retry_undelivered", "weekly_digest"):
         monkeypatch.setattr(worker, name, note(name))
+    monkeypatch.setattr(worker, "datetime", Clock)
     for cls, name in (("PriceRefresher", "prices"), ("QualityRefresher", "quality"), ("BillRefresher", "bills"), ("RouterTrainer", "router"),
                       ("BenchmarkWatcher", "benchmark")):
         monkeypatch.setattr(worker, cls, lambda name=name: Job(name))
@@ -255,7 +266,7 @@ async def test_a_failing_step_doesnt_stop_the_rest_of_the_workers_cycle(tmp_path
     with caplog.at_level("ERROR", logger="meritorder.worker"):
         await worker.run_worker(once=True)
     assert called == ["partitions", "rollup", "retry_undelivered", "check_unpriced", "check_spikes", "prices", "quality", "bills", "router",
-                      "benchmark", "maintain_stored", "purge_mcp_calls", "batches"]
+                      "benchmark", "maintain_stored", "purge_mcp_calls", "batches", *digest]
     failed = [r.getMessage() for r in caplog.records if "failed" in r.getMessage()]
     assert len(failed) == 3 and "spend reconcile" in failed[0] and "budget alerts" in failed[1] and "router training" in failed[2]
 
