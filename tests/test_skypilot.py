@@ -847,6 +847,9 @@ async def test_ssh_tunnel_where_the_port_cant_be_reached(fake_sky, replicas, mon
     assert by_id[1]["status"] == "STARTING"
     st = await prov.status()
     assert {r["id"]: r.get("tunnel") for r in st.replicas_info} == {1: True, 2: True} and st.replicas == 2
+    for _ in range(skypilot.TUNNEL_AFTER + 1):  # and it stays on the tunnel: the port isn't tried again every cycle
+        prov.fleet.forget()
+        assert {r["id"]: r.get("tunnel") for r in (await prov.status()).replicas_info} == {1: True, 2: True}
     # KV events come through the gate, so through the tunnel too.
     kv = controller.kv_endpoints(ServeConfig(model="ow"), [{**r, "url": r["endpoint"]} for r in st.replicas_info])
     assert kv["2"] == "http://controller:40001/meritorder/kv-events" and set(kv) == {"1", "2"}

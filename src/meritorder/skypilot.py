@@ -1146,7 +1146,8 @@ class SkyPilotProvisioner:
             self._timeouts[c["name"]] = self._timeouts.get(c["name"], 0) + 1 if why == "timeout" and not tunneled else 0
             info.update(status="STARTING", message=f"the gate doesn't answer yet ({why})")
             return info
-        self._timeouts.pop(c["name"], None)
+        if not tunneled:  # through a tunnel the count stands: cleared, the next cycle would go back to the blocked port
+            self._timeouts.pop(c["name"], None)
         self._urls[c["name"]] = url
         self.renewed_at = time.time()
         info["lease_expires_in"] = lease.get("expires_in")
