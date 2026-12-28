@@ -24,7 +24,7 @@ import httpx
 import pytest
 from test_clickhouse_live import NOW, same, seeded_rows, sorted_rows
 
-from meritorder.clickhouse import CREATED, STATE_KEY, ClickHouse, ClickHouseError, Copier, Reporting
+from meritorder.clickhouse import CREATED, STATE_KEY, ClickHouse, ClickHouseError, Copier, Ledger, Reporting, floor_hour
 from meritorder.config import ClickHouseConfig
 from meritorder.store import PostgresStore, collect_answers, complete_row
 
@@ -302,6 +302,123 @@ async def test_a_lagging_replica_refuses_rather_than_answering_short(pg):
 
     await until(copied, 30)
     assert await counts("ch2", db) == (41, 41, 41)
+
+
+def hour_of_rows(hours_ago: int = 5) -> list[dict]:
+    hour = floor_hour(NOW - timedelta(hours=hours_ago))
+    return [{**row(0), "ts": hour + timedelta(minutes=m), "tags": {"task": f"t{m}"}} for m in range(10)]
+
+
+async def test_a_replica_with_a_delete_to_apply_refuses_rather_than_counting_an_hour_twice(pg):
+    """A repair deletes the hour and sends it again. A replica can have the new rows while the delete of the old ones still
+    waits there: ClickHouse's own consistency setting lets it answer, with both."""
+    rows = hour_of_rows()
+    await seed(pg, rows)
+    lb = Balancer("ch1")
+    rep = use(pg, config("trio"), lb)
+    db, copier = rep.cfg.database, Copier(pg, rep)
+    await copier.backfill(START, END)
+    await copier.run_once()
+    await rep.ledger.insert(rows[:1])
+    await until(lambda: _has(db, "ch2", 11))
+    for table in ("requests", "usage_hourly"):
+        await run_on("ch2", f"SYSTEM STOP MERGES {db}.{table}")  # deletes are applied by the same threads
+    assert len((await copier.backfill(START, END))[0].repaired) == 1
+    await until(lambda: _has(db, "ch2", 21))  # what a plain query there counts: the old rows and the new
+    lb.use("ch2")
+    hour = floor_hour(rows[0]["ts"])
+    for query in (rep.ledger.minute_counts(hour, hour + timedelta(hours=1)), rep.ledger.hour_rollups(hour, hour + timedelta(hours=1)),
+                  rep.ledger.summary(START, END, "team"), rep.ledger.summary(START, END, "tag:project"), collect(rep.ledger.export_rows(START, END)),
+                  rep.ledger.demand_by_hour(START), rep.ledger.ledger_costs(START, END, ["mock-openai"]), rep.ledger.work_tasks(START, END, 3, 8),
+                  rep.ledger.ids_in(hour, hour + timedelta(hours=1), [hour])):
+        with pytest.raises(ClickHouseError, match="still has a delete from (requests|usage_hourly) to apply"):
+            await query
+    with pytest.raises(ClickHouseError, match="still has a delete"):
+        await copier.backfill(START, END)  # the copy doesn't repair the hour once more
+    rep.failed_at = -1e9
+    seen = collect_answers()
+    total = await pg.summary(NOW - timedelta(days=30), NOW + timedelta(hours=1), "none")
+    assert seen == {"postgres"} and total[0]["requests"] == 10
+    lb.use("ch1", "ch3")  # the others answer
+    assert (await copier.backfill(START, END))[0].repaired == []
+    for table in ("requests", "usage_hourly"):
+        await run_on("ch2", f"SYSTEM START MERGES {db}.{table}")
+    await until(lambda: _has(db, "ch2", 10))
+    lb.use("ch2")
+
+    async def answers():
+        return (await rep.ledger.summary(START, END, "none"))[0]["requests"] == 10
+
+    await until(answers, 30)
+
+
+async def test_no_replica_counts_an_hour_twice_while_it_is_repaired_or_after_it_was_down(pg):
+    """Every replica is asked all the time, through repairs and through a repair that one of them was down for. It may refuse,
+    or not have the hour for a moment (deleted, not sent yet); it never counts a row twice."""
+    rows = hour_of_rows()
+    await seed(pg, rows)
+    rep = use(pg, config("trio"), Balancer("ch1", "ch3"))
+    db, copier = rep.cfg.database, Copier(pg, rep)
+    await copier.backfill(START, END)
+    hour = floor_hour(rows[0]["ts"])
+    wrong, answered, stop = [], dict.fromkeys(PORTS, 0), asyncio.Event()
+
+    async def ask(server: str):
+        ledger = Ledger(ClickHouse(rep.cfg, transport=Balancer(server)), rep.cfg)
+        while not stop.is_set():
+            try:
+                counted = sum(n for n, _ in (await ledger.minute_counts(hour, hour + timedelta(hours=1))).values())
+                rolled = sum((await ledger.hour_rollups(hour, hour + timedelta(hours=1))).values())
+            except ClickHouseError:
+                await asyncio.sleep(0.01)
+                continue
+            answered[server] += 1
+            if max(counted, rolled) > 10:
+                wrong.append((server, counted, rolled))
+
+    async def repair(batch: int = 10):
+        await rep.ledger.delete_hour(hour)
+        for i in range(0, 10, batch):
+            await rep.ledger.insert(rows[i:i + batch])
+
+    async def merges(what: str):
+        for table in ("requests", "usage_hourly"):
+            await run_on("ch2", f"SYSTEM {what} MERGES {db}.{table}")
+
+    askers = [asyncio.create_task(ask(s)) for s in PORTS]
+    try:
+        for _ in range(5):
+            await merges("STOP")  # ch2 gets the rows again before it applies the delete
+            await repair()
+            await asyncio.sleep(0.5)
+            await merges("START")
+            await asyncio.sleep(0.5)
+        await repair(1)  # ten parts for ch2 to delete from when it's back
+        compose("stop", "ch2")
+        await until(lambda: _active(db, 2))
+        for _ in range(3):
+            await repair()
+        before = answered["ch2"]
+        compose("start", "ch2")
+
+        async def back():
+            return answered["ch2"] > before + 20
+
+        await until(back, 90)
+    finally:
+        compose("start", "ch2")
+        stop.set()
+        await asyncio.gather(*askers)
+    assert not wrong, (len(wrong), wrong[:5], answered)
+    assert min(answered.values()) > 20, answered
+
+
+async def _has(db: str, server: str, n: int) -> bool:
+    return (await counts(server, db))[0] == n
+
+
+async def collect(rows) -> list[dict]:
+    return [r async for r in rows]
 
 
 async def test_a_replica_added_later_gets_the_tables_and_the_rows(pg):

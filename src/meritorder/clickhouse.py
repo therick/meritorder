@@ -362,6 +362,21 @@ class Ledger:
         if self.cluster and not CLUSTER_NAME.match(self.cluster):
             raise ValueError(f"reporting.clickhouse.cluster must be a plain name, got {self.cluster!r}")
         self.on = f" ON CLUSTER `{self.cluster}`" if self.cluster else ""
+        # Goes first in the WHERE of every query on each table; nothing on one server.
+        self.applied, self.rollup_applied = self._applied("requests"), self._applied("usage_hourly")
+
+    def _applied(self, table: str) -> str:
+        """On a cluster: the replica that answers has applied every delete (`delete_hour`), or the query fails.
+        select_sequential_consistency only checks inserts, so a replica that has an hour's rows again, but not yet the delete
+        of the old ones, would count both. It refuses while a delete waits there, and while Keeper has one it hasn't heard of
+        (just made, or made while it was down)."""
+        if not self.cluster:
+            return ""
+        mine = f"database = '{self.db}' AND table = '{table}'"
+        return (f"throwIf((SELECT count() FROM system.mutations WHERE {mine} AND NOT is_done AND position(command, '_row_exists') > 0) > 0 "
+                f"OR (SELECT max(name) FROM system.zookeeper WHERE path IN (SELECT concat(zookeeper_path, '/mutations') FROM system.replicas "
+                f"WHERE {mine})) > (SELECT max(mutation_id) FROM system.mutations WHERE {mine}), "
+                f"'this replica still has a delete from {table} to apply') = 0 AND ")
 
     # ------------------------------------------------------------ schema
 
@@ -522,7 +537,7 @@ class Ledger:
                       team: str | None = None, gpu_backends: Sequence[str] = ()) -> list[dict]:
         tag = _TAG.match(group_by)
         use_rollup = not tag and (end - start) > ROLLUP_AFTER
-        table, ts_col = (self.rollup, "hour") if use_rollup else (self.requests, "ts")
+        table, ts_col, applied = (self.rollup, "hour", self.rollup_applied) if use_rollup else (self.requests, "ts", self.applied)
         params: dict[str, Any] = {"start": start, "end": end}
         if tag:
             params["tag"] = tag.group(1)
@@ -551,7 +566,7 @@ class Ledger:
         gpu = "sumIf(actual_cost, ifNull(backend, '') IN {gpus:Array(String)}) AS gpu_cost"  # see PostgresStore.summary
         # The sums are aliased with their columns' names; gpu_cost needs the column, not the sum (ClickHouse would read
         # actual_cost in sumIf as the alias, an aggregate inside an aggregate).
-        rows = await self.ch.query(f"SELECT {key} AS key, {counts}, {sums}, {gpu} FROM {table} WHERE {' AND '.join(where)} GROUP BY key "
+        rows = await self.ch.query(f"SELECT {key} AS key, {counts}, {sums}, {gpu} FROM {table} WHERE {applied}{' AND '.join(where)} GROUP BY key "
                                    "SETTINGS prefer_column_name_to_alias = 1", params)
         out = []
         for r in rows:
@@ -567,7 +582,7 @@ class Ledger:
         day = start
         while day < end:
             nxt = min(datetime.combine(day.astimezone(UTC).date(), datetime.min.time(), tzinfo=UTC) + timedelta(days=1), end)
-            sql = (f"SELECT {cols} FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}}"
+            sql = (f"SELECT {cols} FROM {self.requests} WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}}"
                    + (" AND team = {team:String}" if team else "") + " ORDER BY ts, toString(id)")
             async for r in self.ch.stream(sql, {"start": day, "end": nxt, **({"team": team} if team else {})}):
                 yield decode_row(r)
@@ -578,7 +593,7 @@ class Ledger:
         rows = await self.ch.query(
             f"SELECT toStartOfHour(ts) AS hour, floor, served_model, requested_model, sum(served_api_cost) AS cost, "
             f"sum(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens) AS tokens, count() AS requests, {mix} "
-            f"FROM {self.requests} WHERE ts >= {{since:{TS}}} AND NOT ifNull(upgraded, false) AND ifNull(status, 0) < 400 "
+            f"FROM {self.requests} WHERE {self.applied}ts >= {{since:{TS}}} AND NOT ifNull(upgraded, false) AND ifNull(status, 0) < 400 "
             "AND ifNull(service_tier, '') != 'batch' GROUP BY hour, floor, served_model, requested_model", {"since": since})
         for r in rows:
             r["hour"] = parse_time(r["hour"])
@@ -590,7 +605,7 @@ class Ledger:
         rows = await self.ch.query(
             f"SELECT toDate(ts) AS day, backend, ifNull(served_model, '') AS served_model, ifNull(upstream_model, '') AS upstream_model, "
             f"ifNull(service_tier, '') AS service_tier, count() AS requests, {sums} FROM {self.requests} "
-            f"WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}} AND backend IN {{backends:Array(String)}} "
+            f"WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}} AND backend IN {{backends:Array(String)}} "
             "GROUP BY day, backend, served_model, upstream_model, service_tier",
             {"start": start, "end": end, "backends": list(backends)})
         for r in rows:
@@ -621,7 +636,7 @@ class Ledger:
                        maxOrNullIf(toInt32OrZero(right(ifNull(floor, ''), 1)), match(ifNull(floor, ''), ':[1-5]$')) AS level,
                        count() AS n, sum(actual_cost) AS c,
                        sum(input_tokens + cache_read_tokens + cache_write_tokens) AS input, sum(output_tokens) AS output
-                FROM {self.requests} WHERE {' AND '.join(where)} GROUP BY task)
+                FROM {self.requests} WHERE {self.applied}{' AND '.join(where)} GROUP BY task)
             GROUP BY work, by, level, effort, did""", params)
         return [{"work": r["work"], "by": r["by"], "level": None if r["level"] is None else int(r["level"]), "effort": r["effort"],
                  "did": r["did"], "tasks": int(r["tasks"]), "requests": int(r["requests"]), "cost": float(r["cost"]),
@@ -632,16 +647,16 @@ class Ledger:
     async def minute_counts(self, start: datetime, end: datetime) -> dict[datetime, tuple[int, int]]:
         """Rows and distinct ids per minute: more rows than ids means a row was copied twice."""
         rows = await self.ch.query(f"SELECT toStartOfMinute(ts) AS m, count() AS n, uniqExact(id) AS u FROM {self.requests} "
-                                   f"WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}} GROUP BY m", {"start": start, "end": end})
+                                   f"WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}} GROUP BY m", {"start": start, "end": end})
         return {parse_time(r["m"]): (int(r["n"]), int(r["u"])) for r in rows}
 
     async def hour_rollups(self, start: datetime, end: datetime) -> dict[datetime, int]:
-        rows = await self.ch.query(f"SELECT hour, sum(requests) AS n FROM {self.rollup} WHERE hour >= {{start:{TS}}} "
+        rows = await self.ch.query(f"SELECT hour, sum(requests) AS n FROM {self.rollup} WHERE {self.rollup_applied}hour >= {{start:{TS}}} "
                                    f"AND hour < {{end:{TS}}} GROUP BY hour", {"start": start, "end": end})
         return {parse_time(r["hour"]): int(r["n"]) for r in rows}
 
     async def ids_in(self, start: datetime, end: datetime, minutes: list[datetime]) -> set[str]:
-        rows = await self.ch.query(f"SELECT toString(id) AS id FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}} "
+        rows = await self.ch.query(f"SELECT toString(id) AS id FROM {self.requests} WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}} "
                                    "AND toStartOfMinute(ts) IN {minutes:Array(DateTime('UTC'))}",
                                    {"start": start, "end": end, "minutes": sorted(minutes)})
         return {r["id"] for r in rows}
@@ -653,8 +668,9 @@ class Ledger:
         """Remove an hour from both tables, so it can be copied again whole. Lightweight deletes: the rows are marked
         at once and dropped by later merges; the rollup view doesn't see deletes, so its hour goes too."""
         end = hour + timedelta(hours=1)
-        # On a cluster the other replicas apply the delete on their own. Waiting for them (the default) fails while one is
-        # down, and rows inserted after a delete are never touched by it, on any replica.
+        # On a cluster this waits for the replica that takes the delete; the others apply it on their own, and refuse queries
+        # until they have (`_applied`). Waiting for them all (the default) fails while one is down and stops at the first that
+        # is. Rows inserted after a delete are never touched by it, on any replica.
         wait = {"lightweight_deletes_sync": 1} if self.cluster else None
         await self.ch.command(f"DELETE FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}}", {"start": hour, "end": end}, wait)
         await self.ch.command(f"DELETE FROM {self.rollup} WHERE hour = {{start:{TS}}}", {"start": hour}, wait)

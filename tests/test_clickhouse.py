@@ -271,10 +271,32 @@ async def test_without_a_cluster_no_query_mentions_one():
     await led.migrate()
     await led.delete_hour(NOW)
     await led.insert([])
-    [r async for r in ch.stream("SELECT 1")]
+    await every_read(led)
     for r in server.requests:
-        assert not re.search("CLUSTER|cluster|Replicated", r["sql"]), r["sql"]
+        assert not re.search("CLUSTER|cluster|Replicated|throwIf|mutations|zookeeper", r["sql"]), r["sql"]
         assert not [k for k in r["params"] if re.search("quorum|sequential|distributed|lightweight", k)]
+
+
+async def every_read(led: Ledger) -> None:
+    await led.summary(NOW - timedelta(days=30), NOW, "team")
+    await led.summary(NOW - timedelta(days=1), NOW, "team")
+    [r async for r in led.export_rows(NOW - timedelta(hours=1), NOW)]
+    await led.demand_by_hour(NOW)
+    await led.ledger_costs(NOW, NOW, ["a"])
+    await led.work_tasks(NOW, NOW, 3, 8)
+    await led.minute_counts(NOW, NOW)
+    await led.hour_rollups(NOW, NOW)
+    await led.ids_in(NOW, NOW, [NOW])
+
+
+async def test_on_a_cluster_every_read_checks_that_the_replica_applied_the_deletes():
+    server = FakeServer()
+    c = cfg(cluster="prod-1")
+    await every_read(Ledger(client(server, cluster="prod-1"), c))
+    assert len(server.requests) == 9
+    for r in server.requests:
+        table = "usage_hourly" if "FROM `mo`.usage_hourly" in r["sql"] else "requests"
+        assert f"FROM `mo`.{table} WHERE throwIf((SELECT count() FROM system.mutations WHERE database = 'mo' AND table = '{table}' AND NOT is_done" in r["sql"]
 
 
 def test_a_cluster_name_is_a_plain_name():

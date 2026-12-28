@@ -482,8 +482,10 @@ The tables are then created `ON CLUSTER` as `ReplicatedMergeTree` and `Replicate
   ```
 - **A database of the usual kind.** One with the `Replicated` engine is refused: it copies schema changes itself.
 
-The URL can be a load balancer over the replicas. A write waits for a majority of them, and a query on a replica that
-doesn't have all of those writes yet fails rather than answering short, so that report reads Postgres.
+The URL can be a load balancer over the replicas. A write waits for a majority of them. A query on a replica that lags
+fails rather than answering wrong, and that report reads Postgres: one that doesn't have all of those writes yet would
+answer short, and one with a delete still to apply would count a repaired hour twice. As on one server, an hour being
+repaired is missing between its delete and its insert, usually for under a second.
 
 | Servers up | The copy |
 |---|---|
