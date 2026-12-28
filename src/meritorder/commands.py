@@ -37,7 +37,7 @@ _QUIET = re.compile(r"(?:cd|echo|printf|pwd|export|source|\.|set|unset|mkdir|rm|
 _PASSES_ON = re.compile(r"(?:tail|head|tee|cat)(?: -\S+| \d+| [\w./-]+)*$")  # after a pipe: the same lines, or fewer
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=[^\s'\"$`]*\s+")
 _WRAPPER = re.compile(
-    r"(?:env|time|nice|command|exec|sudo|xvfb-run|npx(?: --?[a-z-]+)*|bunx|pnpm (?:exec|dlx)|yarn exec|npm exec(?: --)?"
+    r"(?:rtk (?:bypass|proxy)|env|time|nice|command|exec|sudo|xvfb-run|npx(?: --?[a-z-]+)*|bunx|pnpm (?:exec|dlx)|yarn exec|npm exec(?: --)?"
     r"|(?:uv|poetry|pdm|hatch|pipenv|rye) run(?: --?[a-z-]+)*|bundle exec|python[\d.]*(?: -[a-zA-Z])* -m|timeout(?: -\S+)* [\d.]+[smh]?|coverage run -m) "
     r"|(?:\S*/)?(?:\.venv|venv|node_modules/\.bin|vendor/bin)(?:/bin)?/(?=\w)")
 _REDIRECT = re.compile(r"\s*(?:\d?>&\d|&?>+ ?/dev/null|\d> ?/dev/null)")
@@ -46,7 +46,8 @@ _REDIRECT = re.compile(r"\s*(?:\d?>&\d|&?>+ ?/dev/null|\d> ?/dev/null)")
 @lru_cache(maxsize=4096)
 def kind_of(command: str) -> Kind | None:
     """``known`` when the rules here may be applied to all this command prints; ``raw`` when it asks for its output as
-    it is, or ran through rtk, which has shortened it already; None for anything else."""
+    it is; None for anything else, `rtk ...` too: that output is short already. (Mostly the call doesn't show rtk, whose
+    hooks rewrite the command as it runs. These rules find next to nothing in what it prints, and lose nothing.)"""
     if re.search(rf"(?:^|[\s;&|(]){RAW}\s", command):
         return "raw"
     if len(command) > MAX_COMMAND:
@@ -55,8 +56,6 @@ def kind_of(command: str) -> Kind | None:
     for part in re.split(r"&&|\|\||;|\n", _REDIRECT.sub("", command.replace("\\\n", " "))):
         first, *pipes = part.split("|")
         words = _bare(first)
-        if re.match(r"(?:\S*/)?rtk(?: |$)", words):
-            return "raw"
         if not words and not pipes:
             continue
         if _KNOWN.match(words):

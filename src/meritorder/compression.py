@@ -32,7 +32,7 @@ from .tokens import text_tokens
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _BLANKS = re.compile(r"\n{3,}")
 
-# A line that reports a failure, in the output of test runners, compilers, linters and services. Bounded repeats only, so
+# A line a cut keeps: one that reports a failure, in the output of test runners, compilers, linters and services. Bounded repeats only, so
 # it stays linear. Names such as test_error_handling don't match, and neither do counts of nothing ("0 failed").
 _FAILURE = re.compile(
     r"\b(?:FAILED|FAIL|FATAL|ERROR|CRITICAL|PANIC)\b"
@@ -40,7 +40,8 @@ _FAILURE = re.compile(
     r"|(?:Error|Exception)(?: \[\w{1,40}\])?:"  # AssertionError: / Error [ERR_X]:
     r"|\bpanicked at\b|Traceback \(most recent call last\)"
     r"|\d:\d{1,6}\s{1,8}error\b"  # eslint: 12:5  error  message
-    r"|^E {2,8}\S|^\s{0,16}(?:not ok \d|[\u2717\u2718\u2715\u2716\u274c\u00d7] )", re.M)
+    r"|^E {2,8}\S|^\s{0,16}(?:not ok \d|[\u2717\u2718\u2715\u2716\u274c\u00d7] )"
+    r"|\[(?:full output|see remaining|\+\d{1,9} hidden): ", re.M)  # where rtk put what it left out
 FAILURE_SHARE = 0.25  # of max_chars, at most, for the failures in what a cut leaves out
 FAILURE_BEFORE, FAILURE_AFTER = 2, 6  # lines kept around one: the source line above, the message and location below
 FAILURE_LINE = 500  # characters kept of one such line

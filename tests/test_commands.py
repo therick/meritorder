@@ -18,7 +18,7 @@ CFG = CompressionConfig(enabled=True, commands=True)
     "pytest -v", "python3 -m pytest tests/ -q", "uv run pytest -x", "CI=1 FOO=bar npx vitest run", "cd app && npm test", "npm run test:unit",
     "go test ./... 2>&1 | tail -50", "cargo +nightly test", "cargo clippy --all", "timeout 60 yarn lint", "./gradlew test", "make", "make -j8 test",
     "source .venv/bin/activate && ruff check . && mypy src", ".venv/bin/pytest -v", "/repo/node_modules/.bin/tsc --noEmit",
-    "npx --yes tsc -p . 2>/dev/null", "pytest -v \\\n  tests/a.py", "tsc | tee out.txt", "pytest; echo done", "cd a\nnpm run build"])
+    "npx --yes tsc -p . 2>/dev/null", "pytest -v \\\n  tests/a.py", "tsc | tee out.txt", "pytest; echo done", "cd a\nnpm run build", "rtk bypass pytest -v"])
 def test_known_commands(command):
     assert kind_of(command) == "known"
 
@@ -26,12 +26,12 @@ def test_known_commands(command):
 @pytest.mark.parametrize("command", [
     "", "ls", "cat pytest.log", "grep -rn pytest .", "git commit -m 'fix pytest'", "pytest -v | grep PASSED", "pytest && cat notes.txt", "make deploy",
     "npm run start", "timeline x", "envoy pytest", "cargo run", "go run .", "npm install", "mytsc", "tscx", "pytest -k 'a|b'", "cat <<EOF > x\npytest\nEOF", "cd x", "echo pytest",
-    "bash -c 'pytest'", "$(pytest)", "pytest " + "x" * 5000])
+    "bash -c 'pytest'", "$(pytest)", "rtk pytest -v", "cd x && rtk cargo test", "pytest " + "x" * 5000])
 def test_other_commands_are_left_alone(command):
     assert kind_of(command) is None
 
 
-@pytest.mark.parametrize("command", [f"{RAW} pytest -v", f"cd a && {RAW} npm test", f"{RAW} ls", "rtk pytest -v", "cd x && rtk cargo test", "CI=1 /opt/bin/rtk go test"])
+@pytest.mark.parametrize("command", [f"{RAW} pytest -v", f"cd a && {RAW} npm test", f"{RAW} ls"])
 def test_an_agent_can_ask_for_the_output_as_it_is(command):
     assert kind_of(command) == "raw"
 
@@ -105,6 +105,17 @@ def test_hostile_commands_are_fast(command):
     t0 = time.perf_counter()
     kind_of(command)
     assert time.perf_counter() - t0 < 0.2
+
+
+def test_what_rtk_printed_loses_nothing():
+    """rtk (docs/guides/connect-your-tools.md) shortened these already; its hooks run `rtk cargo test` for `cargo test`."""
+    out = "\n".join(["cargo test: 262 passed, 1 failed (3 suites, 1.2s)", "FAILURES:", "1. tests::case_x", "   src/lib.rs:63:24", "   left: 41",
+                     "[+12 hidden: rtk recall a1b2c3]", "[full output: rtk recall a1b2c3]"])
+    assert shorten(out) == out
+    hidden = [f"src/a{i}.rs (3 errors)" for i in range(3000)]
+    hidden.insert(1500, "  [see remaining: tail -n +11 ~/.local/share/rtk/tee/1.log]")
+    for call in ("cargo build", "rtk cargo build"):  # a cut keeps the way to the rest
+        assert "[see remaining: tail -n +11 ~/.local/share/rtk/tee/1.log]" in sent(conversation("anthropic", "Bash", {"command": call}, "\n".join(hidden)))
 
 
 OUTPUT = "\n".join([*(f"tests/test_a.py::test_{i} PASSED" for i in range(60)), "tests/test_a.py::test_x FAILED", "1 failed, 60 passed"])
