@@ -10,6 +10,7 @@ read from SkyPilot 0.14.2's source (``sky/clouds/<cloud>.py`` and ``sky/provisio
 - **How a replica is reached.** Most clouds give the machine a public IP and open the gate's port (``direct``). On some
   the address is a mapped port SkyPilot looks up (``endpoint``: Kubernetes services, RunPod's port mappings). Where
   SkyPilot can't open a port at all, the task asks for none, and the controller reaches the gate over SSH (``tunnel``).
+  Vast itself can map one, which ``serve.vast_direct`` asks it for past SkyPilot.
 - **What the machine holds to delete itself.** On clouds without instance identities, SkyPilot copies an API key file
   to every machine, and the skylet deletes the machine with it: a key for the whole account, readable by anyone who gets
   onto the machine. The config load warns about each, so you can give SkyPilot a separate, revocable key.
@@ -109,6 +110,11 @@ def unusable(clouds: list[str]) -> list[str]:
 def reach(name: str | None) -> Reach:
     c = cloud(name)
     return c.reach if c else "direct"
+
+
+def is_vast(name: str | None) -> bool:
+    c = cloud(name)
+    return c is not None and c.name == "vast"
 
 
 def opens_ports(name: str | None) -> bool:
