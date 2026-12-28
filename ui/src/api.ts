@@ -695,7 +695,7 @@ export type TokenCalibration = { ratio: number; source: "model" | "family" | "no
 /** GET /v1/admin/reporting: where the ledger and reports live (clickhouse.Reporting.describe). */
 export type ClickHouseCopy = { from?: string | null; through?: string | null; checked_at?: string | null; behind_seconds: number | null;
   copied?: number; error?: string | null; error_at?: string | null; repaired?: string[]; ahead?: string[]; busy?: string[] };
-export type ClickHouseStatus = { url: string; database: string; user: string; password_set: boolean; reads: "large" | "all" | "none";
+export type ClickHouseStatus = { url: string; database: string; cluster?: string | null; user: string; password_set: boolean; reads: "large" | "all" | "none";
   ttl_days: number | null; rollup_ttl_days: number | null; copy_seconds: number; ok: boolean; version: string | null; error: string | null;
   latency_ms: number | null; tables: Record<string, { rows: number; bytes_on_disk: number }>; copy: ClickHouseCopy; answering: boolean;
   answers: string | null };

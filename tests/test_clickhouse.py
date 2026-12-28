@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import struct
 import uuid
 from collections import defaultdict
@@ -239,6 +240,174 @@ async def test_schema_on_a_new_database():
     assert "countIf(ifNull(status, 0) >= 400) AS errors" in view and "sum(savings_response_cache) AS savings_response_cache" in view
 
 
+def created_tables(replicated: bool, ttl: str = "", rttl: str = "") -> list[str]:
+    """The three CREATE statements, written out: on one server, or on cluster `prod-1`."""
+    on = " ON CLUSTER `prod-1`" if replicated else ""
+
+    def engine(name: str, table: str) -> str:
+        return f"Replicated{name}('/clickhouse/tables/{{shard}}/mo/{table}', '{{replica}}')" if replicated else name
+
+    return [
+        f"CREATE DATABASE IF NOT EXISTS `mo`{on}",
+        f"CREATE TABLE IF NOT EXISTS `mo`.requests{on} ({', '.join(f'`{f}` {t}' for f, t in column_types())}) "
+        f"ENGINE = {engine('MergeTree', 'requests')} PARTITION BY toYYYYMM(ts) ORDER BY (toDate(ts), team, user_id, served_model, backend, ts){ttl} "
+        "SETTINGS allow_nullable_key = 1, ttl_only_drop_parts = 1",
+        f"CREATE TABLE IF NOT EXISTS `mo`.usage_hourly{on} ({', '.join(f'`{f}` {t}' for f, t in rollup_types())}) "
+        f"ENGINE = {engine('SummingMergeTree', 'usage_hourly')} PARTITION BY toYYYYMM(hour) ORDER BY (hour, team, user_id, served_model, backend){rttl} "
+        "SETTINGS ttl_only_drop_parts = 1"]
+
+
+@pytest.mark.parametrize("cluster", [None, "prod-1"])
+def test_ddl_on_one_server_and_on_a_cluster(cluster):
+    assert Ledger(client(FakeServer()), cfg(cluster=cluster)).ddl() == created_tables(bool(cluster))
+    assert Ledger(client(FakeServer()), cfg(cluster=cluster, ttl_days=90, rollup_ttl_days=800)).ddl() == created_tables(
+        bool(cluster), " TTL toDateTime(ts) + toIntervalDay(90)", " TTL hour + toIntervalDay(800)")
+
+
+async def test_without_a_cluster_no_query_mentions_one():
+    server = FakeServer({"create_table_query": [{"name": "usage_hourly_mv_old", "create_table_query": ""}]})
+    ch = client(server)
+    led = Ledger(ch, cfg(ttl_days=90))
+    await led.migrate()
+    await led.delete_hour(NOW)
+    await led.insert([])
+    await every_read(led)
+    for r in server.requests:
+        assert not re.search("CLUSTER|cluster|Replicated|throwIf|mutations|zookeeper", r["sql"]), r["sql"]
+        assert not [k for k in r["params"] if re.search("quorum|sequential|distributed|lightweight", k)]
+
+
+async def every_read(led: Ledger) -> None:
+    await led.summary(NOW - timedelta(days=30), NOW, "team")
+    await led.summary(NOW - timedelta(days=1), NOW, "team")
+    [r async for r in led.export_rows(NOW - timedelta(hours=1), NOW)]
+    await led.demand_by_hour(NOW)
+    await led.ledger_costs(NOW, NOW, ["a"])
+    await led.work_tasks(NOW, NOW, 3, 8)
+    await led.minute_counts(NOW, NOW)
+    await led.hour_rollups(NOW, NOW)
+    await led.ids_in(NOW, NOW, [NOW])
+
+
+async def test_on_a_cluster_every_read_checks_that_the_replica_applied_the_deletes():
+    server = FakeServer()
+    c = cfg(cluster="prod-1")
+    await every_read(Ledger(client(server, cluster="prod-1"), c))
+    assert len(server.requests) == 9
+    for r in server.requests:
+        table = "usage_hourly" if "FROM `mo`.usage_hourly" in r["sql"] else "requests"
+        assert f"FROM `mo`.{table} WHERE throwIf((SELECT count() FROM system.mutations WHERE database = 'mo' AND table = '{table}' AND NOT is_done" in r["sql"]
+
+
+def test_a_cluster_name_is_a_plain_name():
+    for name in ("prod", "prod-1", "a.b_c", "0"):
+        assert cfg(cluster=name).cluster == name
+    assert cfg(cluster="").cluster is None and cfg().cluster is None  # ${MERITORDER_CLICKHOUSE_CLUSTER:-}, unset
+    for name in ("a`b", "a b", "x' OR 1", "{cluster}", "-x", "a;DROP", "a\n", "é", "a\\"):
+        with pytest.raises(ValueError, match="plain name"):
+            cfg(cluster=name)
+        with pytest.raises(ValueError, match="plain name"):  # and again where it goes into the SQL
+            Ledger(client(FakeServer()), cfg().model_copy(update={"cluster": name}))
+
+
+def cluster_server(tables: dict[str, dict[str, str]], shards: int = 1, replicas: int = 2, db_engine: str = "Atomic", paths: int = 1,
+                   have: list | None = None) -> FakeServer:
+    """A cluster as `migrate` sees it: `tables` has each server that answers, with its tables and their engines."""
+    rows = [{"server": s, "name": n, "engine": e, "create_table_query": f"CREATE TABLE mo.{n} (`id` UUID) ENGINE = {e}('x')"}
+            for s, ts in tables.items() for n, e in ts.items()]
+    return FakeServer({
+        "system.clusters": [{"shards": shards, "replicas": replicas}], "system.databases": [{"engine": db_engine}] if db_engine else [],
+        "system.one)": [{"server": s} for s in tables], "clusterAllReplicas(`prod-1`, system.tables)": rows,
+        "system.replicas)": [{"table": "requests", "paths": paths}],
+        "system.columns": [{"table": t, "name": f} for t, cols in (("requests", column_types()), ("usage_hourly", rollup_types())) for f, _ in cols]
+        if have is None else have,
+        "FROM system.tables": [{"name": r["name"], "create_table_query": r["create_table_query"]} for r in rows if r["server"] == next(iter(tables))]})
+
+
+async def test_schema_on_a_new_cluster():
+    server = cluster_server({"a": {}, "b": {}}, db_engine="")
+    led = Ledger(client(server, cluster="prod-1", timeout_seconds=20), cfg(cluster="prod-1", timeout_seconds=20))
+    assert await led.migrate() == [chm.CREATED, f"created {led.mv_name()}"]
+    changes = [r for r in server.requests if r["sql"].startswith("CREATE")]
+    assert [r["sql"] for r in changes[:3]] == created_tables(True)
+    assert changes[3]["sql"].startswith(f"CREATE MATERIALIZED VIEW IF NOT EXISTS `mo`.`{led.mv_name()}` ON CLUSTER `prod-1` TO `mo`.usage_hourly AS SELECT")
+    assert [r["params"]["distributed_ddl_output_mode"] for r in changes] == ["throw"] * 3 + ["null_status_on_timeout"]
+    assert changes[0]["params"]["distributed_ddl_task_timeout"] == "10"  # before the HTTP client gives up
+
+
+async def test_schema_changes_reach_every_server_of_a_cluster():
+    led = Ledger(client(FakeServer()), cfg())
+    both = {"requests": "ReplicatedMergeTree", "usage_hourly": "ReplicatedSummingMergeTree"}
+    view = {led.mv_name(): "MaterializedView"}
+    # Everything in place, though one of three servers is down: no statement at all.
+    server = cluster_server({"a": both | view, "b": both | view}, replicas=3)
+    c = cfg(cluster="prod-1")
+    assert await Ledger(client(server, cluster="prod-1"), c).migrate() == []
+    assert all(q.startswith("SELECT") for q in server.sql())
+    # An old view on one server only, the current one missing on another, a new column and a TTL.
+    server = cluster_server({"a": both | view, "b": both | {"usage_hourly_mv_old": "MaterializedView"}},
+                            have=[{"table": t, "name": f} for t, cols in (("requests", column_types()), ("usage_hourly", rollup_types()))
+                                  for f, _ in cols if f != "units" or t != "requests"])
+    c = cfg(cluster="prod-1", ttl_days=9)
+    assert await Ledger(client(server, cluster="prod-1"), c).migrate() == [
+        "added requests.units", "dropped usage_hourly_mv_old", f"created {led.mv_name()}", "requests keeps 9 days"]
+    changes = [q for q in server.sql() if not q.startswith("SELECT")]
+    assert changes[:2] == ["ALTER TABLE `mo`.requests ON CLUSTER `prod-1` ADD COLUMN IF NOT EXISTS `units` Float64",
+                           "DROP VIEW IF EXISTS `mo`.`usage_hourly_mv_old` ON CLUSTER `prod-1`"]
+    assert len(changes) == 4 and all(" ON CLUSTER `prod-1` " in q + " " for q in changes)
+    # A server added later: its tables are made as the others have them.
+    server = cluster_server({"a": both | view, "new": {}})
+    assert await Ledger(client(server, cluster="prod-1"), cfg(cluster="prod-1")).migrate() == [
+        "created the tables on every server of prod-1", f"created {led.mv_name()}"]
+    assert "CREATE TABLE IF NOT EXISTS `mo`.requests ON CLUSTER `prod-1` (`id` UUID) ENGINE = ReplicatedMergeTree('x')" in server.sql()
+
+
+@pytest.mark.parametrize("cluster, says", [
+    ({"tables": {"a": {}}, "replicas": 0}, "no cluster of that name"),
+    ({"tables": {"a": {}}, "shards": 2}, "has 2 shards"),
+    ({"tables": {"a": {}, "b": {}}, "db_engine": "Replicated"}, "Replicated engine"),
+    ({"tables": {"a": {}, "b": {}}, "db_engine": "Shared"}, "leave cluster unset"),
+    ({"tables": {"a": {"requests": "MergeTree", "usage_hourly": "SummingMergeTree"}, "b": {}}}, "requests on a .MergeTree., usage_hourly on a"),
+    ({"tables": {"a": {}}}, "1 of 2 servers answer"),
+])
+async def test_a_cluster_the_tables_cant_work_on_is_refused_untouched(cluster, says):
+    server = cluster_server(**cluster)
+    with pytest.raises(ClickHouseError, match=says):
+        await Ledger(client(server, cluster="prod-1"), cfg(cluster="prod-1")).migrate()
+    assert all(q.startswith("SELECT") for q in server.sql())  # nothing created, changed or dropped
+
+
+async def test_servers_that_dont_replicate_each_other_are_refused():
+    both = {"requests": "ReplicatedMergeTree", "usage_hourly": "ReplicatedSummingMergeTree"}
+    with pytest.raises(ClickHouseError, match="2 different paths in Keeper"):
+        await Ledger(client(cluster_server({"a": both, "b": both}, paths=2), cluster="prod-1"), cfg(cluster="prod-1")).migrate()
+
+
+async def test_on_a_cluster_writes_wait_for_a_majority_and_reads_see_them():
+    server = FakeServer()
+    c = cfg(cluster="prod-1", timeout_seconds=30)
+    ch = ClickHouse(c, transport=httpx.MockTransport(server))
+    led = Ledger(ch, c)
+    await led.insert([])
+    insert = server.requests[-1]["params"]
+    assert (insert["insert_quorum"], insert["insert_quorum_parallel"], insert["insert_quorum_timeout"]) == ("auto", "0", "10000")
+    await led.minute_counts(NOW, NOW)
+    assert server.requests[-1]["params"]["select_sequential_consistency"] == "1"
+    [r async for r in ch.stream("SELECT 1")]
+    assert server.requests[-1]["params"]["select_sequential_consistency"] == "1"
+    await led.delete_hour(NOW)
+    assert [r["params"]["lightweight_deletes_sync"] for r in server.requests[-2:]] == ["1", "1"]
+
+
+async def test_copies_to_a_cluster_take_turns():
+    for cluster, turns in ((None, 0), ("prod-1", 2)):
+        src = Source()
+        rep = src.clickhouse = reporting(src, cfg(cluster=cluster))
+        await add(src, 5, 70)
+        assert (await Copier(src, rep).run_once(NOW)).copied == 2
+        assert getattr(src, "alone", 0) == turns  # once for each hour it copies
+
+
 async def test_schema_follows_changes(monkeypatch):
     led = Ledger(client(FakeServer()), cfg())
     current = led.mv_name()
@@ -373,6 +542,9 @@ class FakeLedger:
 class _Hour:
     def __init__(self, src, hour):
         self.src, self.start, self.end = src, hour, hour + timedelta(hours=1)
+
+    async def alone(self):
+        self.src.alone = getattr(self.src, "alone", 0) + 1
 
     async def minutes(self):
         return await self.src.ledger_minutes(self.start, self.end)

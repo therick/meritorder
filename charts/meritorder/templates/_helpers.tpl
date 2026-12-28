@@ -163,6 +163,10 @@ env:
     value: {{ .url | quote }}
   - name: MERITORDER_CLICKHOUSE_DATABASE
     value: {{ .database | default "meritorder" | quote }}
+  {{- with .cluster }}
+  - name: MERITORDER_CLICKHOUSE_CLUSTER
+    value: {{ . | quote }}
+  {{- end }}
   - name: MERITORDER_CLICKHOUSE_USER
     value: {{ .user | default "default" | quote }}
   {{- end }}
