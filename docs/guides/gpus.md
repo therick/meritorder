@@ -199,6 +199,7 @@ capacity: `capacity_tokens_per_second` for chat, `capacity_audio_seconds_per_sec
 | `autostop_minutes` | 5 | SkyPilot: then deletes itself this long after |
 | `port` | 8000 | SkyPilot: the one port each replica opens (its gate) |
 | `ssh_tunnel` | `auto` | SkyPilot: `auto`, `always` or `never` ([Reaching the replicas](#reaching-the-replicas)) |
+| `vast_direct` | `false` | SkyPilot on Vast: reach replicas on a public port, **unencrypted**, instead of the tunnel ([Vast without the tunnel](#vast-without-the-tunnel)) |
 | `private_network` | `false` | Gateways reach the replicas over a private network only |
 | `replica_affinity` | `true` | Send a session back to the replica holding its cache. Required on SkyPilot; off by default behind llm-d |
 | `kv_events`, `kv_events_port` | `false`, 5557 | Follow vLLM's KV-cache events ([Inside the GPU pool](#inside-the-gpu-pool)) |
@@ -360,6 +361,26 @@ On Kubernetes and RunPod the port is published elsewhere, so the controller asks
 carries all of a replica's traffic through the controller's host: a fallback, not the way to run a busy fleet. KV
 events aren't tunneled.
 
+#### Vast without the tunnel
+
+`serve.vast_direct: true` asks Vast to map the gate's port to a public one, and gateways then call the replica there.
+
+> [!WARNING]
+> This is plain HTTP over the public internet. Prompts, replies and the replica's key travel **unencrypted**: anyone on
+> the path can read them, and use the key on that deployment's replicas until you rotate the secret. The gate still
+> refuses callers without the key, but that doesn't hide the traffic. There is no TLS on a replica; to keep traffic
+> encrypted, leave this off and use the tunnel (SSH).
+
+- **When Vast gives no port,** the replica is tunneled as before, after 3 cycles, and the controller logs why. Some
+  hosts have no open ports, and SkyPilot can't ask for one that does.
+- **It needs `vastai-sdk` 1.0 or later** next to SkyPilot, which the `-gpu` image installs. If you install SkyPilot
+  yourself, check: it also accepts 0.2.5, which silently drops the mapping, so every replica ends up tunneled.
+- **Refused** with `ssh_tunnel: always`, with `private_network: true`, and so on any `hipaa` backend. `ssh_tunnel: never`
+  is still refused on Vast, because a replica may need the tunnel.
+
+SkyPilot itself drops the ports a Vast task asks for (0.14.2 to 0.15.0), so the mapping is passed to Vast's API through
+SkyPilot's `create_instance_kwargs`, and the public port is read from Vast. It hasn't run on a real Vast machine yet.
+
 ### Which clouds
 
 `serve.clouds` limits where a deployment may launch, and `serve.regions` where in them; each region pairs only with
@@ -379,7 +400,7 @@ its task ends ("autodown"), and the controller can reach the gate. SkyPilot 0.14
 | RunPod (`runpod`) | Copied API key | Mapped public port | Yes |
 | Nebius (`nebius`) | Copied service-account key | Security group per cluster | Yes, but stopped (disk bills) |
 | Kubernetes (`kubernetes`), CoreWeave | SkyPilot's service account in its namespace | LoadBalancer service | Only on spot-labeled nodes |
-| Vast (`vast`) | Copied API key | None: always tunneled | Yes |
+| Vast (`vast`) | Copied API key | None: tunneled, unless [`vast_direct`](#vast-without-the-tunnel) | Yes |
 | Fluidstack (`fluidstack`) | Copied API key | All open | No |
 | Paperspace (`paperspace`) | Copied API key | Not managed; tunneled after timeouts | No |
 | DigitalOcean (`do`) | Copied API token | All open | No |

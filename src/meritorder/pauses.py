@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from collections.abc import Iterable
 
 SETTING = "session_pauses"
 LOW, HIGH = 300.0, 3600.0  # a pause of at least 5 minutes (the short cache is gone) and under an hour (the long one isn't)
@@ -53,22 +54,39 @@ class Pauses:
         self.dirty = True
 
     def counts(self, team: str | None = None) -> tuple[float, float]:
-        teams = [team] if team is not None else sorted(set(self.own) | set(self.others))
+        teams = [team] if team is not None else self.teams()
         turns = sum(self.own.get(t, [0, 0])[0] + self.others.get(t, [0, 0])[0] for t in teams)
         paused = sum(self.own.get(t, [0, 0])[1] + self.others.get(t, [0, 0])[1] for t in teams)
         return turns, paused
 
-    def share(self, team: str) -> float:
+    def share(self, team: str | None = None) -> float:
         """The expected share of a session's later turns that come after a 5-60 minute pause: the team's own, shrunk
-        towards the organization's, which is shrunk towards ``PRIOR`` (each counting as ``PSEUDO`` turns)."""
+        towards the organization's (the answer without a team), which is shrunk towards ``PRIOR`` (each counting as
+        ``PSEUDO`` turns)."""
         turns, paused = self.counts()
         org = (paused + PSEUDO * PRIOR) / (turns + PSEUDO)
+        if team is None:
+            return org
         t_turns, t_paused = self.counts(team)
         return (t_paused + PSEUDO * org) / (t_turns + PSEUDO)
 
-    def describe(self, team: str) -> dict:
+    def teams(self) -> list[str]:
+        """The teams with turns counted, on any gateway."""
+        return sorted(set(self.own) | set(self.others))
+
+    def describe(self, team: str | None = None) -> dict:
+        """The share routing uses, and what it's from: the (decayed) counts and their plain ratio, ``measured``. A
+        team's, or without one the organization's."""
         turns, paused = self.counts(team)
-        return {"share": round(self.share(team), 4), "turns": round(turns), "paused": round(paused), "prior": PRIOR}
+        return {"share": round(self.share(team), 4), "measured": round(paused / turns, 4) if turns else None,
+                "turns": round(turns), "paused": round(paused)}
+
+    def report(self, team: str | None = None, names: Iterable[str] = ()) -> dict:
+        """Every team's share (those in ``names`` too, counted or not) and the organization's, or with ``team`` only that
+        team's: the organization's counts aren't for its lead."""
+        teams = [team] if team is not None else sorted({*self.teams(), *names})
+        return {"prior": PRIOR, "organization": self.describe() if team is None else None,
+                "teams": [{"team": t, **self.describe(t)} for t in teams]}
 
     def load(self, doc: dict | None, now: float | None = None) -> None:
         """Every other gateway's counts from the stored setting, decayed to now; this process's own entry is skipped."""

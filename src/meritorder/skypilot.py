@@ -227,6 +227,26 @@ def endpoint(req):
     return {"url": found.get(req["port"]) or found.get(str(req["port"]))}
 
 
+def vast_endpoint(req):
+    """Where Vast mapped a port of this cluster's machine: its public IP and the host port Vast reports, or none. Not
+    sky.endpoints: SkyPilot 0.14.2 answers with a guess there (the SSH proxy's name and the port as asked)."""
+    import ipaddress, sky
+    from sky.provision.vast import utils
+    [r] = sky.get(sky.status(cluster_names=[req["cluster"]], refresh=sky.StatusRefreshMode.NONE)) or [None]
+    head = f"{_get(r, 'handle').cluster_name_on_cloud}-head"
+    for m in utils.list_instances().values():
+        if m.get("name") != head or m.get("status") != "RUNNING":
+            continue
+        for b in (m.get("ports") or {}).get(f"{req['port']}/tcp") or []:
+            try:
+                ip, port = ipaddress.ip_address(str(m.get("public_ipaddr") or "").strip()), int(b["HostPort"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if ip.is_global and 0 < port < 65536:
+                return {"url": f"http://[{ip}]:{port}" if ip.version == 6 else f"http://{ip}:{port}"}
+    return {"url": None}
+
+
 def autostop(req):
     import sky
     from sky.skylet.autostop_lib import AutostopWaitFor
@@ -282,6 +302,7 @@ def aws_config(req):
 
 
 OPS = {"clusters": clusters, "launch": launch, "down": down, "endpoint": endpoint, "autostop": autostop, "logs": logs,
+       "vast_endpoint": vast_endpoint,
        "volumes": volumes, "volume_apply": volume_apply, "volume_delete": volume_delete, "aws_config": aws_config}
 
 if __name__ == "__main__":
@@ -759,6 +780,10 @@ class SkyPilotProvisioner:
         if s.kv_events:
             envs["MERITORDER_KV_EVENTS"] = KV_EVENTS_SOCKET
         task = {"name": name, "resources": resources, "envs": envs, "run": run}
+        if s.vast_direct:
+            # SkyPilot 0.14.2 drops the ports a Vast task asks for, so the mapping goes to Vast's own API, in the form its
+            # SDK gives `-p 8000:8000`. Only Vast reads it. Vast picks the public port (_direct_url looks it up).
+            task["config"] = {"vast": {"create_instance_kwargs": {"env": {f"-p {s.port}:{s.port}": "1"}}}}
         if s.weights_cache == "volume":
             # The Hugging Face cache, and vLLM's compile cache, on the deployment's volume: the first start fills them.
             task["volumes"] = {CACHE_MOUNT: self.volume_name()}
@@ -839,6 +864,7 @@ class SkyPilotProvisioner:
         self._ever_ready.discard(name)
         self._diagnosed.discard(name)
         self._urls.pop(name, None)
+        self._timeouts.pop(name, None)  # a new machine: its port is tried afresh
         self._removing.pop(name, None)
         self._draining.pop(name, None)
         self._failed.pop(name, None)
@@ -1062,23 +1088,28 @@ class SkyPilotProvisioner:
         self._prices[key] = (time.time(), price)
         return price
 
+    def _mapped_by_vast(self, c: dict) -> bool:
+        return self.serve.vast_direct and sky_clouds.is_vast(c.get("cloud"))
+
     def _tunnel_for(self, c: dict) -> bool:
         mode = self.serve.ssh_tunnel
         if mode == "never":
             return False
-        if mode == "always" or sky_clouds.reach(c.get("cloud")) == "tunnel" or (str(c.get("cloud")), str(c.get("region"))) in NO_FIREWALL:
+        ssh_only = sky_clouds.reach(c.get("cloud")) == "tunnel" and not self._mapped_by_vast(c)
+        if mode == "always" or ssh_only or (str(c.get("cloud")), str(c.get("region"))) in NO_FIREWALL:
             return True
         return self._timeouts.get(c["name"], 0) >= TUNNEL_AFTER
 
     async def _direct_url(self, c: dict) -> str | None:
         """The gate's address without a tunnel: the head IP and port, or where SkyPilot mapped the port (a Kubernetes
-        service, a RunPod port mapping), looked up once per cluster."""
-        if sky_clouds.reach(c.get("cloud")) != "endpoint":
+        service, a RunPod port mapping; on Vast, where Vast did), looked up once per cluster."""
+        vast = self._mapped_by_vast(c)
+        if sky_clouds.reach(c.get("cloud")) != "endpoint" and not vast:
             return f"http://{c['head_ip']}:{self.serve.port}/v1"
         key = (c["name"], c.get("launched_at"))
         if key not in self._endpoints:
             try:
-                found = (await sky_call({"op": "endpoint", "cluster": c["name"], "port": self.serve.port}, timeout=STATUS_TIMEOUT)
+                found = (await sky_call({"op": "vast_endpoint" if vast else "endpoint", "cluster": c["name"], "port": self.serve.port}, timeout=STATUS_TIMEOUT)
                          or {}).get("url")
             except SkyError as e:
                 log.info("%s: SkyPilot has no address for its port %s yet: %s", c["name"], self.serve.port, e)
@@ -1133,6 +1164,13 @@ class SkyPilotProvisioner:
             url = await tunnel.ensure()
             info["tunnel"] = True
             why = "its port can't be reached from here and there's no SSH config for a tunnel"
+        elif self._mapped_by_vast(c):
+            url, why = await self._direct_url(c), "Vast reports no public port for it yet"
+            if not url:  # a host without open ports, or an old Vast SDK: like a port that times out, the tunnel takes over
+                n = self._timeouts[c["name"]] = self._timeouts.get(c["name"], 0) + 1
+                if n == TUNNEL_AFTER:
+                    log.warning("%s: Vast mapped no public port to its port %s: using an SSH tunnel instead (the host may have "
+                                "no open ports; the mapping also needs vastai-sdk 1.0 or later)", c["name"], self.serve.port)
         elif sky_clouds.reach(c.get("cloud")) == "tunnel":
             url, why = None, f"SkyPilot opens no ports on {c.get('cloud')}, so it's reached only through an SSH tunnel (ssh_tunnel is never)"
         else:
@@ -1146,7 +1184,8 @@ class SkyPilotProvisioner:
             self._timeouts[c["name"]] = self._timeouts.get(c["name"], 0) + 1 if why == "timeout" and not tunneled else 0
             info.update(status="STARTING", message=f"the gate doesn't answer yet ({why})")
             return info
-        self._timeouts.pop(c["name"], None)
+        if not tunneled:  # through a tunnel the count stands: cleared, the next cycle would go back to the blocked port
+            self._timeouts.pop(c["name"], None)
         self._urls[c["name"]] = url
         self.renewed_at = time.time()
         info["lease_expires_in"] = lease.get("expires_in")

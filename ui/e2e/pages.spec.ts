@@ -297,6 +297,8 @@ test.describe("as an admin", () => {
     await expect(page.getByText(/^no model yet: \d+$/)).toBeVisible();
     await expect(page.getByText("No model trained yet.")).toBeVisible();
     await expect(page.getByText(/^No team routes by expected total cost yet\./)).toBeVisible();
+    await expect(page.getByText("Pauses between turns")).toBeVisible();
+    await expect(page.getByRole("cell", { name: "Organization", exact: true })).toBeVisible();
     await expect(page.getByText("Answered by Postgres")).toBeVisible(); // request features are never copied to ClickHouse
     // Training runs in the worker, never in a gateway: the button asks for it.
     await page.getByRole("button", { name: "Train now" }).click();
