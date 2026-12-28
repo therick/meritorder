@@ -827,6 +827,10 @@ class Gateway:
             if m.name in self.tokens.models:
                 out.append(("meritorder_token_ratio", "Prompt tokens the model's replies report per token the gateway estimated "
                             "(the calibration applied to its estimates).", {"model": m.name}, self.tokens.ratio(m.name)))
+        for team in self.router.pauses.teams():
+            out.append(("meritorder_session_pause_share", "Share of sessions' later turns expected 5-60 minutes after the last "
+                        "one, as routing uses it: the team's, counted on every gateway.", {"team": team},
+                        self.router.pauses.share(team)))
         return out
 
     def load(self, pre: dict) -> tuple[dict[str, float], set[str]]:

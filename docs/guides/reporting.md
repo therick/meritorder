@@ -349,6 +349,7 @@ Read it on **Reports → Bills** (finance and admins), `GET /v1/reports/bills?st
 | `meritorder_compressor_duration_seconds` | histogram | none |
 | `meritorder_gpu_replicas`, `meritorder_gpu_usd_per_hour`, `meritorder_gpu_utilization`, `meritorder_gpu_waiting_requests` | gauge | backend |
 | `meritorder_token_ratio`, `meritorder_token_calibration_samples_total` | gauge, counter | model |
+| `meritorder_session_pause_share` ([pauses](routing.md#the-cost-function)) | gauge | team |
 | `meritorder_learned_router_total`, `meritorder_judged_labels_total`, `meritorder_compression_model_results_total`, `meritorder_stored_responses_total` | counter | outcome, result or event |
 | `meritorder_gpu_cache_turns_total`, `meritorder_gpu_replica_unreachable_total` | counter | backend (expected, result) |
 

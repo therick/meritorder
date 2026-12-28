@@ -422,6 +422,11 @@ class ServeConfig(BaseModel):
     # port can't be reached (clouds where SkyPilot opens none, such as Vast and Mithril; Lambda's us-south-1, which has no
     # firewall rules; a security group that doesn't let the controller in). never: such clouds can't be reached at all.
     ssh_tunnel: Literal["auto", "always", "never"] = "auto"
+    # skypilot, on Vast: have Vast map the gate's port to a public one, and reach the replica there instead of through the
+    # controller's SSH tunnel. That is plain HTTP over the internet: prompts, replies and the replica's key travel
+    # unencrypted, readable by anyone on the way (the gate still refuses callers without the key). Replicas Vast maps no
+    # port for are tunneled as before (docs/guides/gpus.md#vast-without-the-tunnel).
+    vast_direct: bool = False
     # The gateways reach this deployment's replicas over a private network only, never the internet: SkyPilot with
     # aws.use_internal_ips in its config and the gateways in that VPC (checked before each launch); Kubernetes with the
     # gateways in the cluster; static servers on your own network. A hipaa backend needs this, or (SkyPilot) ssh_tunnel:
@@ -559,6 +564,13 @@ class ServeConfig(BaseModel):
         if ssh_only and self.ssh_tunnel == "never":
             raise ValueError(f"ssh_tunnel is never, but SkyPilot opens no ports on {', '.join(ssh_only)}: its replicas are reached "
                              "only through the controller's SSH tunnel")
+        if self.vast_direct:
+            if self.provisioner != "skypilot" or (self.clouds and not any(sky_clouds.is_vast(c) for c in self.clouds)):
+                raise ValueError("vast_direct is for SkyPilot replicas on Vast, and this deployment can't launch there")
+            if self.ssh_tunnel == "always" or self.private_network:
+                raise ValueError("vast_direct reaches replicas over plain HTTP on the public internet, which "
+                                 f"{'ssh_tunnel: always' if self.ssh_tunnel == 'always' else 'private_network: true'} rules out: "
+                                 "set one or the other")
         return self
 
     @model_validator(mode="after")

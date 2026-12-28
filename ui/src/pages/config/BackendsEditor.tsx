@@ -195,6 +195,9 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
                       <Select {...lbl("SSH tunnel", H.ssh_tunnel)} allowDeselect={false} value={b.serve.ssh_tunnel ?? "auto"}
                         onChange={(v) => set(["serve", "ssh_tunnel"], v === "auto" ? undefined : v)}
                         data={[{ value: "auto", label: "Only where the port can't be reached" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }]} />
+                      {(b.serve.vast_direct || (b.serve.clouds ?? []).some((c: string) => c.toLowerCase() === "vast")) &&
+                        <Switch {...lbl("Reach Vast replicas directly (unencrypted)", H.vast_direct)} checked={!!b.serve.vast_direct}
+                          onChange={(e) => set(["serve", "vast_direct"], e.currentTarget.checked || undefined)} />}
                       <Num label="Port" value={b.serve.port} onChange={(v) => set(["serve", "port"], v)} min={1} max={65535} placeholder="8000" help={H.serve_port} />
                       <Select {...lbl("Weights cache", H.weights_cache)} allowDeselect={false} value={b.serve.weights_cache ?? "none"}
                         onChange={(v) => set(["serve", "weights_cache"], v === "none" ? undefined : v)}
