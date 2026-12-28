@@ -91,6 +91,83 @@ def test_codex_cli_responses_items_go_test_cargo_and_apply_patch():
     assert s["last_test"] == "pass" and s["tests"] == 2
 
 
+# rtk (github.com/rtk-ai/rtk) condenses the output of the agent's commands: made-up results in its formats.
+RTK = [
+    ("npx vitest run", "PASS (12) FAIL (0)\n\nTime: 340ms", "pass"),
+    ("npx jest", "PASS (10) FAIL (2)\n\n1. adds up\n   expected 3 to be 4\n\nTime: 340ms\n[full output: rtk recall 3f9a1c]", "fail"),
+    ("npx vitest run", "PASS (3) FAIL (0)\n\n1. /repo/tests/a.test.js\n   Cannot find module '../src/b.js'", "fail"),  # a file didn't load
+    ("npx vitest run", "PASS (0) FAIL (0)", None),
+    ("npx vitest run", "[ok]3 [x]0 [skip]0 (10ms)", "pass"),
+    ("npx vitest run", "[ok]3 [x]1 [skip]0 (10ms)", "fail"),
+    ("pytest -q", "Pytest: 42 passed in 1.20s", "pass"),
+    ("pytest -q", "Pytest: 40 passed, 0 failed, 2 skipped in 1.20s", "pass"),
+    ("pytest -q", "Pytest: 40 passed, 2 failed in 1.20s\n\nFailures:\n1. [FAIL] test_total\n     E   assert 41 == 42", "fail"),
+    ("go test ./...", "Go test: 9 passed in 3 packages", "pass"),
+    ("go test ./...", "Go test: 8 passed, 1 failed in 3 packages\n\ndates [FAIL]", "fail"),
+    ("cargo test", "cargo test: 31 passed (2 suites, 0.40s)", "pass"),
+    ("cargo test", "FAILURES (1):\n1. ---- dates::leap stdout ----\n\ntest result: FAILED. 4 passed; 1 failed; 0 ignored", "fail"),
+    ("cargo nextest run", "cargo nextest: 3 passed, 1 timed out (0.4s)", "fail"),
+    ("bundle exec rspec", "\u2713 RSpec: 8 passed (0.31s)", "pass"),
+    ("bundle exec rspec", "RSpec: 8 passed, 2 failed (0.31s)", "fail"),
+    ("vendor/bin/phpunit", "PHPUnit: ok", "pass"),
+    ("vendor/bin/phpunit", "PHPUnit: 5 tests, 9 assertions, 1 failures", "fail"),
+    ("ctest", "ctest: 10/10 passed", "pass"),
+    ("dotnet test", "ok dotnet test: 5 tests passed, 0 warnings in 1 projects (1.2s)", "pass"),
+    ("dotnet test", "fail dotnet test: 4 passed, 1 failed, 0 skipped, 0 warnings in 1 projects (1.2s)", "fail"),
+    ("go build ./...", "Go build: Success", "pass"),
+    ("go build ./...", "Go build: failed (exit 1)\n1. ld: symbol not found", "fail"),
+    ("go vet ./...", "Go vet: 3 issues\n1. a.go:3:4: unreachable code", "fail"),
+    ("cargo build", "cargo build (12 crates compiled)\nFinished `dev` profile in 3.1s", "pass"),
+    ("cargo build", "cargo build: failed (exit 101)", "fail"),
+    ("cargo check", "cargo check: 0 errors, 2 warnings (12 crates)", None),
+    ("npx tsc --noEmit", "TypeScript: No errors found", "pass"),
+    ("npx tsc --noEmit", "TypeScript: 7 errors in 3 files\nTop codes: TS2304 (5x), TS2345 (2x)", "fail"),
+    ("mypy src", "mypy: No issues found", "pass"),
+    ("ruff check .", "Ruff: No issues found", "pass"),
+    ("ruff check .", "Ruff: 4 issues in 2 files (1 fixable)", "fail"),
+    ("npx eslint src", "ESLint: 0 errors, 5 warnings in 2 files", None),
+]
+
+
+@pytest.mark.parametrize("command, output, result", RTK)
+def test_rtks_condensed_results_are_read(command, output, result):
+    # Claude Code, Codex and pi send the command as the model wrote it, though rtk's hook ran `rtk <command>`.
+    kind = "build" if any(w in command for w in ("build", "vet", "check", "tsc", "mypy", "eslint")) else "test"
+    s = run([chat_turn([("c", "bash", {"command": command})], [("c", output)])])
+    assert s[f"last_{kind}"] == result and s[f"{kind}s"] == (result is not None)
+
+
+def test_rtks_summary_comes_first_so_a_long_result_is_read_from_both_ends():
+    failures = "\n".join(f"{i}. case {i}\n   " + "expected true to be false, " * 40 for i in range(1, 6))
+    prefix = "Chunk ID: ab12\nWall time: 2.1 seconds\nOutput:\n"  # as a harness may put before it
+    for head, result in (("PASS (10) FAIL (5)", "fail"), ("PASS (3) FAIL (0)", "fail")):
+        long = f"{prefix}{head}\n\n{failures}\n[full output: rtk recall 3f9a1c]"
+        assert len(long) > oc.TAIL
+        s = run([chat_turn([("c", "bash", {"command": "npx vitest run"})], [("c", long)])])
+        assert s["last_test"] == result
+        blocks = [{"role": "assistant", "content": [{"type": "tool_use", "id": "c", "name": "Bash", "input": {"command": "npx vitest run"}}]},
+                  {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": [{"type": "text", "text": long}]}]}]
+        assert run([blocks])["last_test"] == result
+    # Only rtk's summary is read from the start: other output is judged by its end, as before.
+    other = "1 failed in the first try\n" + "log line\n" * 1000 + "5 passed"
+    assert run([chat_turn([("c", "bash", {"command": "pytest"})], [("c", other)])])["last_test"] == "pass"
+
+
+def test_an_exit_code_beats_rtks_clean_summary():
+    clean = "mypy: No issues found"
+    assert oc.verdict(clean, None) is True and oc.verdict(clean, True) is False
+    assert oc.verdict(f"Exit code: 1\n{clean}", None) is False
+
+
+@pytest.mark.parametrize("command, kind", [
+    ("rtk pytest -q", "test"), ("rtk cargo test", "test"), ("CI=1 rtk go test ./...", "test"), ("cd app && rtk vitest", "test"),
+    ("rtk test ./run.sh", "test"), ("rtk tsc", "build"), ("rtk lint src", "build"), ("rtk cargo clippy", "build"),
+    ("rtk recall 3f9a1c", None), ("rtk git status", None), ("rtk gain", None)])
+def test_commands_the_model_ran_through_rtk_itself(command, kind):
+    s = run([chat_turn([("c", "bash", {"command": command})], [("c", "Exit code: 1")])])
+    assert (s["tests"], s["builds"]) == (kind == "test", kind == "build")
+
+
 def test_other_commands_and_unknown_results_say_nothing():
     grep = ("g", "Bash", {"command": "grep -rn foo src"})
     test = ("t", "Bash", {"command": "pytest"})
