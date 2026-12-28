@@ -50,6 +50,7 @@ reporting:
   clickhouse:
     url: ""            # ClickHouse's HTTP interface, e.g. https://abc123.eu-west-1.aws.clickhouse.cloud:8443; empty: off
     database: meritorder
+    cluster: ""        # your own replicated cluster's name (one shard); empty: one server, or ClickHouse Cloud
     user: default
 
 # Override config files shipped in the image (mounted over /app/config/<name>):

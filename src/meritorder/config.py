@@ -1967,6 +1967,9 @@ class ClickHouseConfig(BaseModel):
 
     url: str  # ClickHouse's HTTP interface, e.g. http://clickhouse:8123 or https://<host>:8443 (ClickHouse Cloud)
     database: str = "meritorder"  # created if missing
+    # A cluster in the ClickHouse servers' configuration (system.clusters) with one shard: the tables are created on each of its
+    # servers and replicated (docs/guides/reporting.md, "A replicated cluster"). Empty: one server, or ClickHouse Cloud.
+    cluster: str | None = None
     user: str = "default"
     # The password, as for backends: value_env (default MERITORDER_CLICKHOUSE_PASSWORD) or value_file (re-read when it
     # changes, so a rotated secret works without a restart). Neither set, or both empty: no password.
@@ -1993,6 +1996,15 @@ class ClickHouseConfig(BaseModel):
     def _database(cls, v: str) -> str:
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", v):
             raise ValueError(f"reporting.clickhouse.database must be a plain name (letters, digits, _), got {v!r}")
+        return v
+
+    @field_validator("cluster")
+    @classmethod
+    def _cluster(cls, v: str | None) -> str | None:
+        if not v:
+            return None  # cluster: ${MERITORDER_CLICKHOUSE_CLUSTER:-} with the variable unset
+        if not re.match(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z", v):  # it goes into the SQL's text: clickhouse.CLUSTER_NAME
+            raise ValueError(f"reporting.clickhouse.cluster must be a plain name (letters, digits, _, -, .), got {v!r}")
         return v
 
 

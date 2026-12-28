@@ -1,0 +1,52 @@
+# A throwaway replicated ClickHouse cluster (one shard, three replicas, one Keeper) and a Postgres for
+# tests/test_clickhouse_cluster_live.py, which has the commands. Some tests stop and start ch2.
+name: meritorder-test-chcluster
+x-clickhouse: &clickhouse
+  image: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:-26.3}
+  environment: {CLICKHOUSE_USER: ci, CLICKHOUSE_PASSWORD: ci}
+  configs: [{source: cluster, target: /etc/clickhouse-server/config.d/cluster.xml}]
+  depends_on: [keeper]
+  mem_limit: 2g
+services:
+  keeper:
+    image: clickhouse/clickhouse-keeper:${CLICKHOUSE_VERSION:-26.3}
+    configs: [{source: keeper, target: /etc/clickhouse-keeper/keeper_config.xml}]
+    mem_limit: 512m
+  ch1: {<<: *clickhouse, hostname: ch1, ports: ["127.0.0.1:18131:8123"]}
+  ch2: {<<: *clickhouse, hostname: ch2, ports: ["127.0.0.1:18132:8123"]}
+  ch3: {<<: *clickhouse, hostname: ch3, ports: ["127.0.0.1:18133:8123"]}
+  postgres:
+    image: postgres:17-alpine
+    environment: {POSTGRES_PASSWORD: ci}
+    ports: ["127.0.0.1:18134:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+configs:
+  keeper:
+    content: |
+      <clickhouse>
+        <logger><level>warning</level><console>1</console></logger>
+        <listen_host>0.0.0.0</listen_host>
+        <keeper_server>
+          <tcp_port>9181</tcp_port><server_id>1</server_id>
+          <log_storage_path>/var/lib/clickhouse-keeper/log</log_storage_path>
+          <snapshot_storage_path>/var/lib/clickhouse-keeper/snapshots</snapshot_storage_path>
+          <raft_configuration><server><id>1</id><hostname>keeper</hostname><port>9234</port></server></raft_configuration>
+        </keeper_server>
+      </clickhouse>
+  # pair: ch1 and ch2; trio: all three, as after adding a replica; shards: two shards, which Merit Order refuses.
+  cluster:
+    content: |
+      <clickhouse>
+        <zookeeper><node><host>keeper</host><port>9181</port></node><session_timeout_ms>5000</session_timeout_ms></zookeeper>
+        <distributed_ddl><path>/clickhouse/task_queue/ddl</path></distributed_ddl>
+        <macros><shard>01</shard><replica from_env="HOSTNAME"/></macros>
+        <remote_servers>
+          <pair><secret>ci</secret><shard><internal_replication>true</internal_replication>
+            <replica><host>ch1</host><port>9000</port></replica><replica><host>ch2</host><port>9000</port></replica></shard></pair>
+          <trio><secret>ci</secret><shard><internal_replication>true</internal_replication>
+            <replica><host>ch1</host><port>9000</port></replica><replica><host>ch2</host><port>9000</port></replica>
+            <replica><host>ch3</host><port>9000</port></replica></shard></trio>
+          <shards><secret>ci</secret><shard><replica><host>ch1</host><port>9000</port></replica></shard>
+            <shard><replica><host>ch2</host><port>9000</port></replica></shard></shards>
+        </remote_servers>
+      </clickhouse>

@@ -13,6 +13,7 @@ const READS = [
   { value: "none", label: "None: copy only" },
 ];
 const NEW_CLICKHOUSE = { url: "${MERITORDER_CLICKHOUSE_URL:-}", database: "${MERITORDER_CLICKHOUSE_DATABASE:-meritorder}",
+  cluster: "${MERITORDER_CLICKHOUSE_CLUSTER:-}",
   user: "${MERITORDER_CLICKHOUSE_USER:-default}", auth: { value_env: "MERITORDER_CLICKHOUSE_PASSWORD" } };
 
 function bytes(n: number): string {
@@ -50,7 +51,7 @@ function Status({ api }: { api: Api }) {
               <Group gap="xs">
                 <Text size="sm" w={110}>ClickHouse</Text>
                 <StatusBadge kind={ch.ok ? "good" : "bad"}>{ch.ok ? "reachable" : "not reachable"}</StatusBadge>
-                <Text size="xs" c="dimmed" className="mono">{ch.url}, database {ch.database}, user {ch.user}{ch.password_set ? ", password set" : ", no password"}
+                <Text size="xs" c="dimmed" className="mono">{ch.url}, database {ch.database}{ch.cluster ? `, cluster ${ch.cluster}` : ""}, user {ch.user}{ch.password_set ? ", password set" : ", no password"}
                   {ch.version ? ` · version ${ch.version}, ${ch.latency_ms} ms` : ""}</Text>
               </Group>
               {ch.error && <Alert color="red" icon={<Icon name="bad" size={16} />} title="ClickHouse can't be reached">{ch.error}</Alert>}
@@ -191,6 +192,7 @@ export function ReportingEditor({ draft, setDraft, api }: { draft: Doc; setDraft
               <Txt label="URL" value={ch.url} onChange={(v) => set(["url"], v)} mono help={H.url} placeholder="${MERITORDER_CLICKHOUSE_URL:-}"
                 description="http://clickhouse:8123, or https://<host>:8443 for ClickHouse Cloud" />
               <Txt label="Database" value={ch.database} onChange={(v) => set(["database"], v)} mono help={H.database} placeholder="meritorder" />
+              <Txt label="Cluster" value={ch.cluster} onChange={(v) => set(["cluster"], v || undefined)} mono help={H.cluster} placeholder="one server, or ClickHouse Cloud" />
               <Txt label="User" value={ch.user} onChange={(v) => set(["user"], v)} mono help={H.user} placeholder="default" />
               <Select {...lbl("Reports that read it", H.reads)} data={READS} value={ch.reads ?? "large"} allowDeselect={false}
                 onChange={(v) => set(["reads"], v === "large" ? undefined : v)} />

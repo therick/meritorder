@@ -426,6 +426,7 @@ reporting:
   clickhouse:
     url: ${MERITORDER_CLICKHOUSE_URL:-}        # ClickHouse's HTTP interface; empty: off (the shipped config reads this)
     database: meritorder                       # created if missing
+    # cluster: prod                            # your own replicated cluster (below); unset: one server, or ClickHouse Cloud
     user: default
     auth: {value_env: MERITORDER_CLICKHOUSE_PASSWORD, value_file: /run/secrets/meritorder/MERITORDER_CLICKHOUSE_PASSWORD}
     reads: large                               # large, all, or none (copy only)
@@ -458,6 +459,53 @@ after a ClickHouse error. `reads: all` sends every eligible report there; `none`
 | Ledger export, GPU what-if and break-even, bills' ledger side | Ranges over 7 days |
 | Work (`/v1/reports/work`) | Any range |
 | Requests view, budgets and caps, the controller's demand, the learned router | Never |
+
+#### A replicated cluster
+
+For a ClickHouse cluster of your own, set `reporting.clickhouse.cluster` (or `MERITORDER_CLICKHOUSE_CLUSTER`, or Helm's
+`reporting.clickhouse.cluster`) to its name in `system.clusters`. Unset, the tables are plain `MergeTree` on the server
+the URL names. **Leave it unset on ClickHouse Cloud**, which replicates by itself.
+
+The tables are then created `ON CLUSTER` as `ReplicatedMergeTree` and `ReplicatedSummingMergeTree`, at
+`/clickhouse/tables/{shard}/<database>/<table>` in Keeper
+([decision 115](../decisions/115-clickhouse-replicated-cluster.md)). It needs:
+
+- **One shard**, with any number of replicas. More are refused: reports read one server, which must hold every row.
+- **Keeper**, and the `{shard}` and `{replica}` macros on every server: the same shard, a different replica.
+- **Every server up** the first time, when the tables are created.
+- **A `<secret>` on the cluster** (or users in its definition), so that one server may ask the others about their tables,
+  and the same user on every server. For a database `meritorder` it needs:
+  ```sql
+  GRANT CREATE DATABASE, CREATE TABLE, CREATE VIEW, DROP TABLE, DROP VIEW, ALTER, INSERT, SELECT ON meritorder.* TO mo;
+  GRANT SELECT ON system.* TO mo;
+  GRANT CLUSTER, REMOTE ON *.* TO mo;
+  ```
+- **A database of the usual kind.** One with the `Replicated` engine is refused: it copies schema changes itself.
+
+The URL can be a load balancer over the replicas. A write waits for a majority of them, and a query on a replica that
+doesn't have all of those writes yet fails rather than answering short, so that report reads Postgres.
+
+| Servers up | The copy |
+|---|---|
+| Most of them (2 of 3) | Goes on. A replica that comes back catches up by itself |
+| Half or fewer (1 of 2) | Waits; Postgres answers the reports, and nothing is lost. Use 3 replicas to ride out one |
+| One is gone for good | Run `SYSTEM DROP REPLICA '<name>' FROM DATABASE <database>` on another, so it no longer counts towards the majority, and take it out of the cluster's definition |
+| One is added | It gets the tables and rows when the worker next starts |
+
+**Moving an existing copy.** Setting `cluster` on a database with plain tables is refused, and they're left as they are.
+Nothing is converted or dropped. Copy into a new database instead:
+
+1. Set `cluster`, and `database` to a new name such as `meritorder_r`. Reports read Postgres from here.
+2. Run `meritorder clickhouse backfill`.
+3. If you dropped old partitions from Postgres, only the old ClickHouse tables hold those rows. Copy them for the time
+   before Postgres's first row. `FORMAT Native` matches columns by name, and the rollup fills itself:
+   ```bash
+   clickhouse-client -q "SELECT * FROM meritorder.requests WHERE ts < '2026-01-01' FORMAT Native" |
+     clickhouse-client -q "INSERT INTO meritorder_r.requests FORMAT Native"
+   ```
+4. Drop the old database yourself once `clickhouse status` and the reports look right.
+
+Going back to one server works the same way: unset `cluster`, with a new database.
 
 Every query has a Postgres twin returning the same numbers (to below the 6 decimals reports show); CI runs every
 report against both. Tables: `requests` (MergeTree, monthly partitions, ordered by day, team, user, model, backend,

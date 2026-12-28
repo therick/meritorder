@@ -461,6 +461,7 @@ reporting:
   clickhouse:
     url: ${MERITORDER_CLICKHOUSE_URL:-}                     # ClickHouse's HTTP interface: http://clickhouse:8123, https://<host>:8443
     database: ${MERITORDER_CLICKHOUSE_DATABASE:-meritorder}
+    cluster: ${MERITORDER_CLICKHOUSE_CLUSTER:-}             # your own replicated ClickHouse cluster's name; empty: one server or Cloud
     user: ${MERITORDER_CLICKHOUSE_USER:-default}
     auth:
       value_env: MERITORDER_CLICKHOUSE_PASSWORD
