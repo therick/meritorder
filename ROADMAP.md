@@ -78,7 +78,8 @@ Treat 0.1.0 as pre-production: try it on the mock backends first, and set an org
   enough", each team's real pause share.
 - [ ] Judged labels: how well real judges agree with people, and what samples cost.
 - [ ] Measured quality scores (`meritorder eval`) on real models.
-- [ ] Model-based compression: whether agents still succeed, and latency on an NVIDIA GPU and an x86 CPU.
+- [ ] Compression: whether agents still succeed with the rules for commands and with the model, from a `holdout` on real
+  sessions. The model's latency on an NVIDIA GPU and an x86 CPU.
 - [ ] A real coding session through pi.
 - [ ] A real Codex CLI session over WebSocket, and `meritorder setup codex` against Codex's real config.
 - [ ] Agents signing in to the MCP gateway with OAuth, refreshing and signing out, on a deployed gateway over HTTPS.

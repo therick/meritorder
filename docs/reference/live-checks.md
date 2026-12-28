@@ -247,6 +247,12 @@ What else to check per provider:
 **Pass:** a real coding session works end to end, and the session stays on one backend. Check the ledger rows for
 that session's `x-session-id`.
 
+### rtk alongside
+
+Set up `rtk-oss` for Claude Code, Codex and pi ([how](../guides/connect-your-tools.md#shorter-command-output-with-rtk)).
+In each, have the agent run one failing and one passing test. **Pass:** the task's coding outcomes show one failed and one
+passed run. rtk's formats were taken from its source, so note its version.
+
 ## Sign-in and MCP
 
 ### `meritorder login` and Entra bearer tokens
@@ -483,7 +489,8 @@ These need weeks of real traffic, and most need the learned router recording: `r
 | Pause share | Always on | Reports → Learned router → Pauses between turns; `meritorder router report`; `meritorder_session_pause_share` | The measured share isn't far from the 0.10 prior |
 | Judged labels | `teams.<t>.judged_labels`, with `max_usd_month` | Reports → Learned router → Judged labels | Cost is near the estimate (`POST /v1/admin/judged-labels/estimate`); order bias about half; agreement with people, by hand (see below) |
 | Measured scores | `uv run meritorder eval --models a,b --max-cost N` | Models → Evals | 10 or more graded hard tasks per type; the routing score falls inside the measured range. **The estimate comes first, and real runs have cost up to 3× it** |
-| Compression | The compressor service; `teams.<t>.compression.model.enabled` | `scripts/bench_compressor.py --url http://127.0.0.1:8090 --pid <pid>` on an NVIDIA GPU and an x86 CPU | p95 under the 1-second deadline at 16k characters. Agents' success on compressed results: compare outcome signals by the `compression` tag, by hand |
+| Compression | The compressor service; `teams.<t>.compression.model.enabled` | `scripts/bench_compressor.py --url http://127.0.0.1:8090 --pid <pid>` on an NVIDIA GPU and an x86 CPU | p95 under the 1-second deadline at 16k characters. See the next row for agents' success |
+| Compression and agent success | `teams.<t>.compression.holdout: 0.2`, with the learned router recording | Reports → Compression; `meritorder usage --compression` | A verdict of *helps*, with 100 or more sessions on each side (a 10% difference in cost takes about 2,800). Do it for `commands` alone before turning that on widely |
 
 ## Blocked or no tool yet
 
@@ -495,6 +502,5 @@ Found while writing this runbook. Each needs a change before its check can run, 
 | DeepSeek, Moonshot, Z.ai, MiniMax | No model routes on these backends; add them after `meritorder models discover` |
 | Jina | No rerank route |
 | Judges against people | Judged labels are only compared with outcome signals; nothing records a person's label |
-| Compression and agent success | No report compares outcomes with and without compression |
 | Claude web search, org without it | No handling written; the check finds out what happens |
 | Broken-off streams | No pass threshold; the check measures the gap |

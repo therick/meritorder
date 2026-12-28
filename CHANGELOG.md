@@ -27,6 +27,14 @@
 - Work-type rules are about 3 to 5 times cheaper on a prompt that matches none (0.45–0.7 ms down to 0.13–0.16 ms per
   task start, on a 2,000-character prompt): a type's regex only runs when the prompt contains one of the words every
   match of it needs. Answers don't change; a prompt with non-ASCII text runs every regex, as before.
+- Measure whether compression helps: `compression.holdout` sends a random share of a team's sessions uncompressed, and
+  Reports → Compression compares what whole sessions cost and how often their tasks succeed
+  (`GET /v1/reports/compression`, `meritorder usage --compression`,
+  [decision 116](docs/decisions/116-compression-measured-by-a-holdout.md)). No verdict before 100 sessions on each side.
+  Off by default.
+- Works alongside [rtk](docs/guides/connect-your-tools.md#shorter-command-output-with-rtk), a separate tool that shortens
+  command output on a person's machine: its short test and build results now count in coding outcomes (a failing Vitest
+  or Jest run was read as a pass). RSpec and Minitest failure counts are read too.
 - Compression can shorten what test runners, compilers and linters print (`compression.commands`, per team, off by
   default): runs of passing tests become a count, and one error in many places becomes one line that lists every place.
   Failures stay. On output made of these, 77–95% is removed. The gateway reads the command from the tool call, so Claude
