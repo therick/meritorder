@@ -334,6 +334,22 @@ The script doesn't cover these, so test them by hand on the GPUs page:
 - **Prices against the bill:** in Reports → Bills. Only AWS, GCP and Azure machines are matched, by their
   `meritorder-deployment` tag; Lambda takes no tags.
 
+### Vast without the tunnel
+
+**Cost:** under a dollar, for one small GPU for about half an hour. Set `max_gpu_usd_per_hour` in the
+safeguards first; it covers every GPU deployment.
+
+This is plain HTTP over the internet, so send only made-up prompts, from a test install or with a
+`MERITORDER_GPU_KEY` you change afterwards.
+
+1. Use the `-gpu` image, or install `vastai-sdk` 1.0 or later next to SkyPilot.
+2. On a test backend, set `serve.clouds: [vast]` and `serve.vast_direct: true`, with a small model, and scale it to one.
+3. Send a request pinned to the backend, then the same request straight to the replica's address without a key.
+
+**Pass:** the GPUs page shows a public address and no tunnel, the pinned request answers, and the one without a key is
+refused. If the controller logs that Vast mapped no public port, that host had none open: note it and try another. How
+often that happens is part of the result. Afterwards, nothing is left in Vast's instance list.
+
 ### Azure's self-delete with a scoped service principal
 
 **Setup:**
@@ -473,7 +489,6 @@ Found while writing this runbook. Each needs a change before its check can run, 
 | Bedrock (smoke test, batches) | The account's Claude quota is 0; waiting on the AWS support case |
 | DeepSeek, Moonshot, Z.ai, MiniMax | No model routes on these backends; add them after `meritorder models discover` |
 | Jina | No rerank route |
-| Vast's ports | The code always tunnels Vast; reaching a replica directly needs a code change |
 | ClickHouse replicated clusters | Tables are created as plain `MergeTree`, with no `ON CLUSTER` or `Replicated*` |
 | Judges against people | Judged labels are only compared with outcome signals; nothing records a person's label |
 | Compression and agent success | No report compares outcomes with and without compression |

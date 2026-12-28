@@ -179,6 +179,14 @@ export type CompressionReport = {
   left_out: { running: number; earlier: number; changed: number }; all: TrialGroup | null; teams: (TrialGroup & { team: string })[];
   settings: { team: string; on: boolean; holdout: number }[]; answered_by?: AnsweredBy;
 };
+/** How often later turns come 5-60 minutes after the last (decision 60). Counts halve weekly. */
+export type PauseShare = {
+  /** What routing uses: shrunk towards the organization's share, and that towards the prior. */
+  share: number;
+  /** The plain ratio of the counts; null before there are any. */
+  measured: number | null;
+  turns: number; paused: number;
+};
 /** /v1/reports/router: where the learned router and the rules disagreed, what each side's pick would cost, and the outcomes. */
 export type RouterReport = {
   days: number; since: string; status: RouterStatus; requests: number; outcomes: Record<string, number>;
@@ -187,6 +195,8 @@ export type RouterReport = {
   signal_rates: Record<string, { requests: number; with_signal: number; rate: number | null }>;
   groups: RouterGroup[]; rows: RouterRow[]; judged: RouterJudged; answered_by?: AnsweredBy;
   success?: SuccessReport;
+  /** Admins get the organization and every team; a team lead only their team. */
+  pauses?: { prior: number; organization: PauseShare | null; teams: (PauseShare & { team: string })[] };
 };
 
 export type Me = {

@@ -203,6 +203,10 @@ Gateways count later turns and paused ones by team, halving every 7 days (`sessi
 get none. Example: at one pause in ten, a new 30,000-token Claude Haiku session costs $0.0060 over three turns direct
 and $0.0064 on OpenRouter, so it starts direct.
 
+To see it: Reports → Learned router → *Pauses between turns*, or `meritorder router report`, give the share routing uses,
+the measured one and the counts behind it. Admins see the organization and every team; a team lead sees their own.
+`meritorder_session_pause_share{team}` has the share routing uses.
+
 **Stickiness.** A session moves only when the cheapest route beats staying by more than `switch_margin_pct` of
 staying's cost plus `switch_margin_usd`. Otherwise: `staying on <backend> (move would not pay for cache rebuild)`.
 
@@ -495,7 +499,7 @@ The prediction is the six fits' mean; its confidence comes from how far they spr
 
 **The shadow report** (Reports → Learned router, `GET /v1/reports/router?days=7`, `meritorder router report`) shows
 outcomes (`agrees`, `shadow`, `used`, `unsure`, `stale`, `missing`, `failed`, `named`), disagreements with each side's
-cost and failure signals, judged samples, and model versions.
+cost and failure signals, judged samples, model versions, and how often sessions [pause](#the-cost-function).
 
 | Setting (`routing.learned.`) | Default | What it does |
 |---|---|---|

@@ -34,6 +34,11 @@
   during the upgrade may miss its prompt cache once.
 - How often sessions pause for 5 to 60 minutes, which routing uses to credit 1-hour caches, is now shown by team:
   Reports → Learned router, `meritorder router report`, and the `meritorder_session_pause_share` metric.
+- GPUs: `serve.vast_direct` reaches Vast replicas on a public port instead of the SSH tunnel. Off by default: it's plain
+  HTTP, so prompts and the replica's key travel unencrypted. It hasn't run on a real Vast machine yet
+  ([GPU guide](docs/guides/gpus.md#vast-without-the-tunnel)). Replicas whose port is blocked now stay on their tunnel
+  instead of dropping out every few cycles.
+- Security updates: vite 6.4.6 (used only to build the console) and transformers 5.26.0 (used only by the compressor).
 - Docs rewritten to be shorter and easier to follow, about a third shorter overall: a 5-minute [quickstart](docs/quickstart.md), a
   [concepts](docs/concepts.md) page, task guides in `docs/guides/` (new: [connect your tools](docs/guides/connect-your-tools.md),
   [speech and HIPAA](docs/guides/speech-and-hipaa.md), [security](docs/guides/security.md)), `docs/reference/` (with

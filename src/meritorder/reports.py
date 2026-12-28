@@ -740,8 +740,9 @@ def build_router(gateway) -> APIRouter:
     @router.get("/router")
     async def learned_router(request: Request, days: int = Query(7, ge=1, le=90), limit: int = Query(100, ge=1, le=1000)):
         """The learned router's shadow report: where it and the rules gave different levels, what each side's pick was
-        estimated to cost for the task, and the outcome signals (seen on the side that acted, expected on both). Admins
-        see everyone; team leads their team."""
+        estimated to cost for the task, and the outcome signals (seen on the side that acted, expected on both). Also how
+        often sessions pause (``pauses``, decision 60): halving weekly, whatever ``days`` is. Admins see everyone; team
+        leads their team."""
         from . import learned_jobs
 
         p = await principal(request)
@@ -757,6 +758,7 @@ def build_router(gateway) -> APIRouter:
         rep = learned_jobs.report(rows, limit)
         rep["judged"].update(await judged_spend(since, now, scope, rows))
         rep["success"] = success_report(rows)
+        rep["pauses"] = gateway.router.pauses.report(scope, [t.name for t in gateway.cfg.teams])
         return {"days": days, "since": since.isoformat(), "status": status, **rep, "answered_by": answered_by()}
 
     @router.get("/compression")

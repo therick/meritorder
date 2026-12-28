@@ -19,7 +19,7 @@ import yaml
 from meritorder import controller, gpu, replica_gate, skypilot
 from meritorder.backends import build_backends
 from meritorder.backends.auth import ReplicaKeyAuth
-from meritorder.config import BackendConfig, Config, ModelConfig, Route, ServeConfig
+from meritorder.config import BackendConfig, Config, ModelConfig, Route, ServeConfig, hipaa_transport_problem
 from meritorder.gpu import API_ONLY, PROVISIONING, WARM, Deployment
 from meritorder.skypilot import Fleet, Identity, SkyError, SkyPilotProvisioner
 from meritorder.state import MemoryState
@@ -401,6 +401,7 @@ class _Res:
 class _Handle:
     def __init__(self, d):
         self.head_ip = d.get("head_ip")
+        self.cluster_name_on_cloud = "c-" + d["name"]
         self.launched_resources = _Res(d)
 
 
@@ -427,8 +428,9 @@ def status(refresh=None, cluster_names=None):
     _save(st)
     if os.environ.get("FAKE_SKY_FAIL") == "status":
         raise RuntimeError("API server unhappy")
-    return [{"name": n, "status": _Status(c["status"]), "handle": _Handle(c), "launched_at": 1700000000, "autostop": c.get("autostop", 5),
-             "to_down": c.get("to_down", True), "resources_str": "1x(gpus=A10:1, gpu_1x_a10)"} for n, c in st["clusters"].items()]
+    return [{"name": n, "status": _Status(c["status"]), "handle": _Handle({**c, "name": n}), "launched_at": 1700000000, "autostop": c.get("autostop", 5),
+             "to_down": c.get("to_down", True), "resources_str": "1x(gpus=A10:1, gpu_1x_a10)"} for n, c in st["clusters"].items()
+            if cluster_names is None or n in cluster_names]
 
 
 @_locked
@@ -847,6 +849,9 @@ async def test_ssh_tunnel_where_the_port_cant_be_reached(fake_sky, replicas, mon
     assert by_id[1]["status"] == "STARTING"
     st = await prov.status()
     assert {r["id"]: r.get("tunnel") for r in st.replicas_info} == {1: True, 2: True} and st.replicas == 2
+    for _ in range(skypilot.TUNNEL_AFTER + 1):  # and it stays on the tunnel: the port isn't tried again every cycle
+        prov.fleet.forget()
+        assert {r["id"]: r.get("tunnel") for r in (await prov.status()).replicas_info} == {1: True, 2: True}
     # KV events come through the gate, so through the tunnel too.
     kv = controller.kv_endpoints(ServeConfig(model="ow"), [{**r, "url": r["endpoint"]} for r in st.replicas_info])
     assert kv["2"] == "http://controller:40001/meritorder/kv-events" and set(kv) == {"1", "2"}
@@ -901,6 +906,127 @@ async def test_each_cloud_is_reached_its_own_way(fake_sky, replicas, monkeypatch
     by_id = {r["id"]: r for r in (await prov.status()).replicas_info}
     assert by_id[3]["status"] == "STARTING" and "only through an SSH tunnel" in by_id[3]["message"]
     await settle(prov)
+
+
+FAKE_VAST = '''
+import json, os
+
+
+def list_instances():
+    with open(os.environ["FAKE_SKY_STATE"]) as f:
+        st = json.load(f)
+    st["calls"].append(["vast_instances"])
+    with open(os.environ["FAKE_SKY_STATE"], "w") as f:
+        json.dump(st, f)
+    return {str(i): m for i, m in enumerate(st.get("vast", []))}
+'''
+
+
+@pytest.fixture
+def fake_vast(fake_sky):
+    """SkyPilot's Vast module beside the fake SDK, answering with the machines in the state file's ``vast``."""
+    pkg = fake_sky.path.parent / "site" / "sky" / "provision"
+    (pkg / "vast").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "vast" / "__init__.py").write_text("")
+    (pkg / "vast" / "utils.py").write_text(FAKE_VAST)
+
+    def machines(*found: dict) -> None:
+        st = fake_sky.state()
+        st["vast"] = [{"name": "c-mo-ab12-gpu-1-head", "status": "RUNNING", "public_ipaddr": "65.130.162.74", "ssh_host": "ssh3.vast.ai",
+                       "ssh_port": 40000, "ports": {"8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "33526"}]}, **m} for m in found]
+        fake_sky.path.write_text(json.dumps(st))
+
+    return machines
+
+
+def test_vast_direct_asks_vast_for_the_port_and_only_when_turned_on():
+    cfg = sky_config(clouds=["aws", "vast"], vast_direct=True, port=8123)
+    task = SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT)).task_config("x")
+    assert task["config"] == {"vast": {"create_instance_kwargs": {"env": {"-p 8123:8123": "1"}}}}
+    assert task["resources"]["any_of"] == [{"infra": "aws", "ports": [8123]}, {"infra": "vast"}]  # SkyPilot's own ports: as before
+    assert task["envs"]["MERITORDER_KEY_SHA256"] == IDENT.key_sha256(cfg.backends[0].name)  # the gate asks for the key
+    cfg = sky_config(clouds=["aws", "vast"])
+    assert not cfg.backends[0].serve.vast_direct
+    assert "config" not in SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT)).task_config("x")
+
+
+def test_vast_direct_config_rules():
+    assert ServeConfig(model="ow", vast_direct=True).vast_direct and ServeConfig(model="ow", clouds=["Vast", "aws"], vast_direct=True).vast_direct
+    for kw in ({"clouds": ["aws"]}, {"provisioner": "static"}, {"provisioner": "kubernetes"}):
+        with pytest.raises(ValueError, match="can't launch there"):
+            ServeConfig(model="ow", vast_direct=True, **kw)
+    with pytest.raises(ValueError, match="public internet, which ssh_tunnel: always rules out"):
+        ServeConfig(model="ow", vast_direct=True, ssh_tunnel="always")
+    with pytest.raises(ValueError, match="public internet, which private_network: true rules out"):
+        ServeConfig(model="ow", vast_direct=True, private_network=True)
+    with pytest.raises(ValueError, match="opens no ports on vast"):  # a host may have no port to give
+        ServeConfig(model="ow", clouds=["vast"], vast_direct=True, ssh_tunnel="never")
+    assert "plain HTTP" in hipaa_transport_problem(ServeConfig(model="ow", vast_direct=True))  # so a hipaa backend is refused
+
+
+async def test_vast_direct_uses_the_port_vast_reports(fake_sky, fake_vast, replicas, monkeypatch):
+    cfg = sky_config(vast_direct=True)
+    prov = SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT))
+    monkeypatch.setattr(skypilot.Tunnel, "ensure", lambda self: pytest.fail("no tunnel is needed"))
+    fake_sky.add("mo-ab12-gpu-1", cloud="vast", head_ip="ssh3.vast.ai")
+    fake_vast({"name": "someone-elses-head", "public_ipaddr": "8.8.8.8"}, {})
+    prov.restore({"state": WARM, "replicas": 1})
+    for _ in range(2):
+        [r] = (await prov.status()).replicas_info
+        assert r["endpoint"] == "http://65.130.162.74:33526/v1" and r["status"] == "READY" and "tunnel" not in r
+        prov.fleet.forget()
+    assert len(fake_sky.calls("vast_instances")) == 1 and not fake_sky.calls("endpoints")  # once, and never SkyPilot's guess
+    assert {s[2] for s in replicas.seen if skypilot.LEASE_PATH in s[1]} == {f"Bearer {IDENT.api_key(cfg.backends[0].name)}"}
+
+
+@pytest.mark.parametrize("machine", [
+    {"ports": None}, {"ports": {}}, {"ports": {"22/tcp": [{"HostPort": "33000"}]}}, {"ports": {"8000/tcp": [{"HostPort": "x"}, {}]}},
+    {"ports": {"8000/tcp": [{"HostPort": "0"}]}}, {"public_ipaddr": None}, {"public_ipaddr": "ssh3.vast.ai"}, {"public_ipaddr": "10.0.0.8"},
+    {"status": "LOADING"}, {"name": "c-mo-ab12-gpu-10-head"}])
+async def test_vast_direct_falls_back_to_the_tunnel_without_a_port(fake_sky, fake_vast, replicas, monkeypatch, caplog, machine):
+    cfg = sky_config(vast_direct=True)
+    prov = SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT))
+
+    async def ensure(self):
+        self.port = 40003
+        return self.url()
+
+    monkeypatch.setattr(skypilot.Tunnel, "ensure", ensure)
+    fake_sky.add("mo-ab12-gpu-1", cloud="vast", head_ip="ssh3.vast.ai")
+    fake_vast(machine)
+    prov.restore({"state": WARM, "replicas": 1})
+    for _ in range(skypilot.TUNNEL_AFTER):
+        [r] = (await prov.status()).replicas_info
+        assert r["status"] == "STARTING" and r["endpoint"] is None and "no public port" in r["message"]
+        prov.fleet.forget()
+    for _ in range(skypilot.TUNNEL_AFTER + 1):  # and stays there, without asking Vast again
+        [r] = (await prov.status()).replicas_info
+        assert r["tunnel"] and r["status"] == "READY"
+        prov.fleet.forget()
+    assert len(fake_sky.calls("vast_instances")) == skypilot.TUNNEL_AFTER and caplog.text.count("using an SSH tunnel instead") == 1
+    await prov.down()
+
+
+async def test_vast_direct_falls_back_when_the_port_times_out(fake_sky, fake_vast, replicas, monkeypatch):
+    cfg = sky_config(vast_direct=True)
+    prov = SkyPilotProvisioner(cfg.backends[0], cfg, Fleet(IDENT))
+
+    async def ensure(self):
+        self.port = 40004
+        return self.url()
+
+    monkeypatch.setattr(skypilot.Tunnel, "ensure", ensure)
+    fake_sky.add("mo-ab12-gpu-1", cloud="vast", head_ip="ssh3.vast.ai")
+    fake_vast({})
+    replicas.down["65.130.162.74"] = httpx.ConnectTimeout("dropped")
+    prov.restore({"state": WARM, "replicas": 1})
+    for _ in range(skypilot.TUNNEL_AFTER):
+        assert (await prov.status()).replicas_info[0]["status"] == "STARTING"
+        prov.fleet.forget()
+    [r] = (await prov.status()).replicas_info
+    assert r["tunnel"] and r["status"] == "READY"
+    await prov.down()
 
 
 async def test_a_cluster_without_autodown_gets_it_back(fake_sky, replicas, monkeypatch):

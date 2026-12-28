@@ -32,10 +32,13 @@ RUN mkdir -p /app/tiktoken && if /app/.venv/bin/python -c "import llmlingua" 2>/
 # SkyPilot replica can run on (src/meritorder/sky_clouds.py, DEFAULT_EXTRAS; docs/guides/gpus.md#which-clouds).
 # That's about 2.0 GB installed, 1 GB of it Azure's CLI; --build-arg SKYPILOT_EXTRAS=aws,gcp,kubernetes,lambda is about
 # 0.8 GB. pip rather than uv here: Azure's CLI pins pre-release Azure SDKs, which pip accepts when a pin names one.
+# The constraint counts only when Vast is among the extras: SkyPilot also accepts vastai-sdk 0.2.5, which pip picks
+# without it, and which drops the port mapping serve.vast_direct asks for.
 ARG SKYPILOT=""
 ARG SKYPILOT_EXTRAS="aws,gcp,azure,lambda,runpod,nebius,kubernetes,vast,fluidstack,paperspace,do,mithril,seeweb"
 RUN --mount=type=cache,target=/root/.cache/pip mkdir -p /opt/skypilot && if [ -n "$SKYPILOT" ]; then \
-      python -m venv /opt/skypilot && /opt/skypilot/bin/pip install --disable-pip-version-check \
+      echo "vastai-sdk>=1.0" > /tmp/sky-constraints.txt && \
+      python -m venv /opt/skypilot && /opt/skypilot/bin/pip install --disable-pip-version-check -c /tmp/sky-constraints.txt \
         "skypilot[${SKYPILOT_EXTRAS}]==${SKYPILOT}"; fi
 
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604

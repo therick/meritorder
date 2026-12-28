@@ -247,6 +247,7 @@ export const BACKEND = {
   weights_cache_usd_per_gb_month: "What the volume costs per GB a month, to count it in GPU spend. Blank: RunPod's published price ($0.07 a GB for the first TB); a Kubernetes volume isn't counted unless set.",
   autostop_minutes: "How long a SkyPilot machine sits with nothing running before SkyPilot deletes it: after its lease ran out, or vLLM exited. Default 5.",
   ssh_tunnel: "How the controller and gateways reach a replica. Only where needed: through an SSH tunnel from the controller when its port can't be reached (Lambda's us-south-1 has no firewall rules; a firewall that drops the controller). Gateways elsewhere reach the tunnel at MERITORDER_TUNNEL_HOST.",
+  vast_direct: "Have Vast map each replica's port to a public one, and call it there instead of through the controller's SSH tunnel. This is plain HTTP over the internet: prompts, replies and the replica's key travel unencrypted. A replica Vast gives no public port is tunneled as before.",
   serve_port: "The one port each SkyPilot replica opens: its gate, which checks the deployment's key and passes requests to vLLM. Default 8000.",
   vllm_args: "Extra arguments for `vllm serve`, such as --max-model-len 262144.",
   min_replicas: "Replicas kept running whatever the demand, paid for around the clock. Default 0: GPUs run only when demand justifies them.",
