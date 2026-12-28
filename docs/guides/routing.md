@@ -531,9 +531,9 @@ flowchart LR
 
 An agent's next request carries its tool results. `outcomes.py` reads only what's new and keeps, per task: edits
 (Claude Code's Edit/Write, Codex's `apply_patch`, pi's `edit`), test runs and builds with pass or fail (from the
-runner's summary, else the exit code, else `is_error`), fix loops, turns, tokens, corrections and the kinds of files
-touched. No command, path or output is stored: only counts and kinds. About 20 µs a turn
-(`meritorder_outcome_seconds`).
+runner's summary, or [rtk's](connect-your-tools.md#shorter-command-output-with-rtk), else the exit code, else
+`is_error`), fix loops, turns, tokens, corrections and the kinds of files touched. No command, path or output is
+stored: only counts and kinds. About 20 µs a turn (`meritorder_outcome_seconds`).
 
 #### Exploration
 

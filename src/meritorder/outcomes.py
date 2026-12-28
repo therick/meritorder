@@ -24,6 +24,10 @@ Formats: Anthropic messages (Claude Code: tool_use and tool_result blocks, ``is_
 Completions (pi and other OpenAI-format agents: tool_calls and tool messages), and the Responses API (Codex CLI: its
 items arrive here as Chat Completions after formats.responses; function_call_output text with "Exit code: N", or JSON
 with metadata.exit_code; apply_patch as a custom tool whose input names the files).
+
+A command's output may be rtk's (github.com/rtk-ai/rtk), a tool on the person's machine that runs the agent's commands and
+prints a short summary of its own. Its hook changes the command after the agent recorded it, so requests still say
+`cargo test`: only the output shows that rtk ran.
 """
 
 from __future__ import annotations
@@ -44,17 +48,26 @@ EDIT_TOOLS = {"edit", "multiedit", "write", "notebookedit", "str_replace_editor"
               "edit_file", "write_file", "create_file", "replace_in_file", "patch"}
 SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "shell_command", "run_terminal_cmd", "run_command", "terminal",
                "container.exec", "execute_command"}
-TEST_CMD = re.compile(r"\b(py\.?test|jest|vitest|mocha|go\s+test|cargo\s+(?:test|nextest)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|"
+TEST_CMD = re.compile(r"\b(py\.?test|jest|vitest|mocha|go\s+test|cargo\s+(?:test|nextest)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|rtk\s+test|"
                       r"unittest|rspec|phpunit|tox|nox|make\s+test|mvn\s+test|gradle\w*\s+test|dotnet\s+test|ctest)\b", re.I)
 BUILD_CMD = re.compile(r"\b(tsc|mypy|pyright|cargo\s+(?:build|check|clippy)|go\s+(?:build|vet)|make|cmake|(?:npm|pnpm|yarn)\s+(?:run\s+)?"
                        r"(?:build|lint|typecheck|type-check)|gcc|g\+\+|clang|javac|mvn\s+(?:compile|package)|gradle\w*\s+build|"
-                       r"dotnet\s+build|swift\s+build|ruff\s+check|eslint)\b", re.I)
+                       r"dotnet\s+build|swift\s+build|ruff\s+check|eslint|rtk\s+lint)\b", re.I)
 # A runner's own verdict, read from the end of its output.
 FAILED = re.compile(r"(\b[1-9]\d* failed\b|^FAILED\b|^FAIL\b|--- FAIL|test result: FAILED|\b[1-9]\d* (?:failing|errors?)\b|"
-                    r"^ERROR\b|AssertionError|panicked at|BUILD FAILED|Traceback \(most recent call last\))", re.M)
-PASSED = re.compile(r"(\b\d+ passed\b|^ok\s|^PASS\b|test result: ok\.|Tests:\s+\d+ passed|\b\d+ passing\b|^OK\b|BUILD SUCCESS)", re.M)
+                    r"\b\d+ (?:examples|runs|tests|assertions), [1-9]\d* failures?\b|^ERROR\b|AssertionError|panicked at|BUILD FAILED|Traceback \(most recent call last\))", re.M)
+PASSED = re.compile(r"(\b\d+ passed\b|^ok\s|^PASS\b(?! \(0\))|test result: ok\.|Tests:\s+\d+ passed|\b\d+ passing\b|^OK\b|BUILD SUCCESS)", re.M)
 BUILD_ERROR = re.compile(r"(error TS\d+|error\[E\d+\]|^\S+:\d+:\d+: error|: error:|SyntaxError|IndentationError|cannot find symbol|"
                          r"undefined: |Found \d+ errors?|found \d+ errors?|\berror: could not compile|compilation failed)", re.M | re.I)
+# rtk's own summaries (0.49 to 1.4): Jest, Vitest and Playwright share "PASS (5) FAIL (1)", the others name the tool.
+_RTK = (r"(?:Pytest|RSpec|PHPUnit|Go (?:test|build|vet)|cargo [\w-]+|ctest|rake test|sbt \w+|TypeScript|mypy|Ruff|ESLint|Pylint|Lint|"
+        r"golangci-lint)")
+# The summary comes first, before the failures: read from the start of a long result, as well as its end.
+RTK_SUMMARY = re.compile(rf"^(?:PASS \(\d+\) FAIL \(\d+\)|\[ok\]\d+ \[x\]\d+|(?:\u2713 )?{_RTK}: |(?:ok|fail) dotnet \w+: ).*(?:\n\n1\. )?", re.M)
+RTK_SUMMARY_WITHIN = 600  # characters from the start: after what the harness puts first (Codex: exit code, time)
+RTK_FAILED = re.compile(r"^PASS \(\d+\) FAIL \((?:[1-9]\d*\)|0\).*\n\n1\. )|^\[ok\]\d+ \[x\][1-9]|"  # FAIL (0), then a file that didn't load
+                        rf"^{_RTK}: (?:failed \(exit|.*\b[1-9]\d* (?:issues|exec failed|timed out)\b)", re.M)
+RTK_CLEAN = re.compile(rf"^{_RTK}: (?:No (?:issues|errors) found|Success|ok)\b|^cargo [\w-]+ \(\d+ crates compiled\)|^\[ok\][1-9]\d* \[x\]0", re.M)
 EXIT = re.compile(r"(?:exit(?:ed)?(?: with)? code|exit_code\"?)\s*[:=]?\s*(-?\d+)", re.I)
 # The person's next prompt saying the last answer was wrong. Only the rule's name is kept.
 CORRECTIONS = [
@@ -86,13 +99,21 @@ def _hash(path: str) -> str:
     return hashlib.blake2b(path.strip().encode("utf-8", "replace"), digest_size=4).hexdigest()
 
 
+def _end(text: str) -> str:
+    """The end of a result, where runners print their summary, after rtk's if it starts with one."""
+    if len(text) <= TAIL:
+        return text
+    summary = RTK_SUMMARY.search(text, 0, RTK_SUMMARY_WITHIN)
+    return (summary.group() + "\n" if summary else "") + text[-TAIL:]
+
+
 def _text(content: Any) -> str:
     """A tool result's text, its end only (where runners print their summary)."""
     if isinstance(content, str):
-        return content[-TAIL:]
+        return _end(content)
     if isinstance(content, list):
         parts = [b.get("text") or "" if isinstance(b, dict) else str(b) for b in content]
-        return "\n".join(p for p in parts if p)[-TAIL:]
+        return _end("\n".join(p for p in parts if p))
     return "" if content is None else str(content)[-TAIL:]
 
 
@@ -150,7 +171,7 @@ def calls_and_results(messages: list) -> tuple[dict[str, tuple[str, dict]], list
 
 def verdict(text: str, error: bool | None) -> bool | None:
     """Did the run pass (True), fail (False), or can't we tell (None)? The runner's summary first, then the exit code."""
-    if FAILED.search(text):  # any failure counts, even next to passes ("1 failed, 4 passed")
+    if FAILED.search(text) or RTK_FAILED.search(text):  # any failure counts, even next to passes ("1 failed, 4 passed")
         return False
     if PASSED.search(text):
         return True
@@ -159,7 +180,7 @@ def verdict(text: str, error: bool | None) -> bool | None:
         return code[-1] == "0"
     if error is not None:
         return not error
-    return None
+    return True if RTK_CLEAN.search(text) else None  # last: a clean build is silent without rtk, and an exit code says more
 
 
 def correction(body: dict) -> str | None:
