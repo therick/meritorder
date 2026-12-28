@@ -240,6 +240,39 @@ function Rows({ r }: { r: RouterReport }) {
   );
 }
 
+/** How often sessions pause past a 5-minute cache: the share routing credits 1-hour caches with, by team. */
+function Pauses({ p }: { p: NonNullable<RouterReport["pauses"]> }) {
+  const rows = [...(p.organization ? [{ team: null, ...p.organization }] : []), ...p.teams];
+  return (
+    <Panel title="Pauses between turns">
+      <Text size="xs" c="dimmed" mb="sm">
+        The share of sessions' later turns that come 5 to 60 minutes after the last: a 5-minute cache is gone by then, a 1-hour one isn't, so
+        routing counts that saving. Measured whether or not the learned router is on; counts halve every week, whatever period is chosen
+        above. With few turns, routing leans on the organization's share, and that on {pct(p.prior)}.
+      </Text>
+      <Table.ScrollContainer minWidth={560}>
+        <Table>
+          <Table.Thead>
+            <Table.Tr><Table.Th>Team</Table.Th><Table.Th ta="right">Routing uses</Table.Th><Table.Th ta="right">Measured</Table.Th>
+              <Table.Th ta="right">Later turns</Table.Th><Table.Th ta="right">After a pause</Table.Th></Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {rows.map((t) => (
+              <Table.Tr key={t.team ?? ""}>
+                <Table.Td>{t.team ?? <b>Organization</b>}</Table.Td>
+                <Table.Td className="num">{pct(t.share)}</Table.Td>
+                <Table.Td className="num">{share(t.measured)}</Table.Td>
+                <Table.Td className="num">{num(t.turns)}</Table.Td>
+                <Table.Td className="num">{num(t.paused)}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+    </Panel>
+  );
+}
+
 /** Reports → Learned router: the shadow report (admins and team leads; versions and training for admins). */
 export function LearnedRouter({ api, me }: { api: Api; me: Me }) {
   const [days, setDays] = useState("7");
@@ -284,6 +317,7 @@ export function LearnedRouter({ api, me }: { api: Api; me: Me }) {
             ? <ExpectedCost s={r.success} status={r.status} />
             : <Text size="xs" c="dimmed">No team routes by expected total cost yet. With Config → Routing → Choose models by → Expected total cost,
               each task start records the chance it was given and what followed, and this page compares them.</Text>}
+          {r.pauses && <Pauses p={r.pauses} />}
           {(r.compared > 0 || r.rows.length > 0) && <Rows r={r} />}
           {me.role === "admin" && <Versions api={api} s={r.status} onChange={() => void res.reload()} />}
         </>

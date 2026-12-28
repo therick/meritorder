@@ -525,6 +525,18 @@ def _judged_report(j: dict) -> None:
         print(f"    {n:,} × {why}")
 
 
+def _pauses_report(p: dict) -> None:
+    """The session pauses part of `meritorder router report`: the share routing uses, and the counts behind it."""
+    lines = ([("organization", p["organization"])] if p.get("organization") else []) + [(t["team"], t) for t in p.get("teams") or []]
+    if not lines:
+        return
+    print(f"\n  Later turns 5-60 minutes after the last (counts halve weekly; {p['prior']:.0%} is assumed before there's data):")
+    print(f"  {'':20} {'routing uses':>12} {'measured':>9} {'turns':>9} {'paused':>8}")
+    for name, d in lines:
+        measured = "–" if d["measured"] is None else f"{d['measured']:.1%}"
+        print(f"  {name:20} {d['share']:>12.1%} {measured:>9} {d['turns']:>9,} {d['paused']:>8,}")
+
+
 def _router_report(gateway: str, key: str, args) -> None:
     resp = httpx.get(f"{gateway}/v1/reports/router", params={"days": args.days, "limit": args.limit},
                      headers={"authorization": f"Bearer {key}"}, timeout=60)
@@ -556,6 +568,7 @@ def _router_report(gateway: str, key: str, args) -> None:
             print(f"  {g['task']:8} {g['rules']:>5} {g['learned']:>7} {g['requests']:>9,} {g['used']:>5,} {g['with_signal']:>8,} "
                   f"{_money(g['rules_cost']):>11} {_money(g['learned_cost']):>11} {pct(g['expected_rules']):>10} {pct(g['expected_learned']):>12}")
     _judged_report(rep.get("judged") or {})
+    _pauses_report(rep.get("pauses") or {})
     for r in rep["rows"][:args.limit]:
         print(f"  {r['ts'][:19]} {r['user'] or '':20} {r['task']}:{r['rules']} → {r['task']}:{r['learned']} "
               f"({r['confidence']:.0%}, v{r['version']}) "
