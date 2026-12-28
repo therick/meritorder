@@ -354,6 +354,10 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
           <Num label="Keep head + tail beyond (chars)" value={team.compression?.max_chars} onChange={(v) => set(["compression", "max_chars"], v)} min={100} placeholder="24,000" help={H.max_chars} />
         </SimpleGrid>
       )}
+      {team.compression?.enabled && (
+        <Switch {...lbl("Shorten test, build and lint output", H.compression_commands)} checked={!!team.compression?.commands}
+          onChange={(e) => set(["compression", "commands"], e.currentTarget.checked || undefined)} />
+      )}
       <Switch {...lbl("Model-based compression (LLMLingua-2)", H.compression_model)}
         description="Shortens prose in tool results with a small model. Each result is decided once and stored, so caches keep hitting."
         checked={!!team.compression?.model?.enabled} onChange={(e) => set(["compression", "model", "enabled"], e.currentTarget.checked || undefined)} />
