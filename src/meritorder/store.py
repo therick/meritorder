@@ -1817,6 +1817,11 @@ class _HourRows:
     def __init__(self, conn, hour: datetime):
         self.conn, self.start, self.end = conn, hour, hour + timedelta(hours=1)
 
+    async def alone(self) -> None:
+        """Until this hour is done, no other copy that asks for this writes: ClickHouse's replicated tables take one
+        majority write at a time. Slot -1 is no ledger hour's."""
+        await self.conn.execute("SELECT pg_advisory_xact_lock($1::int4, -1)", COPY_LOCK)
+
     async def minutes(self) -> dict[datetime, int]:
         rows = await self.conn.fetch("SELECT date_trunc('minute', ts) AS m, count(*) AS n FROM requests WHERE ts >= $1 AND ts < $2 "
                                      "GROUP BY 1", self.start, self.end)

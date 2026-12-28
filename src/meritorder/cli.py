@@ -189,7 +189,7 @@ def _size(n: int) -> str:
 def _print_clickhouse(d: dict) -> None:
     from .clickhouse import EVERYTHING
 
-    print(f"ClickHouse {d['url']}, database {d['database']} (user {d['user']}, {'password set' if d['password_set'] else 'no password'})")
+    print(f"ClickHouse {d['url']}, database {d['database']}{', cluster ' + d['cluster'] if d.get('cluster') else ''} (user {d['user']}, {'password set' if d['password_set'] else 'no password'})")
     print(f"  reachable: version {d['version']}, {d['latency_ms']} ms" if d["ok"] else f"  not reachable: {d['error']}")
     tables = d.get("tables") or {}
     for name, label in (("requests", "ledger rows"), ("usage_hourly", "hourly rollup rows")):

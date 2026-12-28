@@ -697,7 +697,7 @@ env: {GOOGLE_CLOUD_PROJECT: my-project}
 | `metrics.serviceMonitor`, `.tokenKey`, `.grafanaDashboard.enabled` | `false`, `""`, `false` | Scrape the gateway and worker Services (with the Secret key holding `MERITORDER_METRICS_TOKEN`); a dashboard ConfigMap ([reporting](reporting.md)) |
 | `networkPolicy.enabled`, `.gatewayFrom`, `.metricsFrom` | `false`, `[]`, `[]` | [Ingress and TLS](#ingress-and-tls) |
 | `ingress.enabled`, `.host`, `.tls` | `false`, `meritorder.example.com`, `[]` | An Ingress for the gateway |
-| `reporting.clickhouse.url`, `.database`, `.user` | `""`, `meritorder`, `default` | External ClickHouse; password as `MERITORDER_CLICKHOUSE_PASSWORD` in the Secret |
+| `reporting.clickhouse.url`, `.database`, `.user`, `.cluster` | `""`, `meritorder`, `default`, `""` | External ClickHouse (`cluster`: your own replicated one); password as `MERITORDER_CLICKHOUSE_PASSWORD` in the Secret |
 
 ## The console demo
 

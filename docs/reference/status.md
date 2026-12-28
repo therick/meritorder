@@ -34,6 +34,7 @@ tested in CI.
 | Helm | Rendered with a chart-made Secret and with External Secrets, validated with kubeconform | CI |
 | Compression | LLMLingua-2 on a laptop's CPU and GPU: rates, latency, identifiers intact, cache stable across turns and gateways | By hand |
 | ClickHouse | Same numbers as Postgres for every report; 20M rows in both stores, 60M in ClickHouse | CI and by hand |
+| ClickHouse, replicated | Three replicas in Docker: one down and back, one lagging, one added later, a repair, a schema change | By hand, 28 Dec |
 | Console | Every page and role, keys, budgets, config, sign-in with a password or a key, invite links | Playwright, CI |
 | Grafana | Dashboard queries against real Prometheus and Grafana | By hand |
 | Load | ~1,100 requests/s per process, 7,100 with 8 (mock backends, in memory) | By hand, 14 Nov |
@@ -65,7 +66,7 @@ how to run each one.
 | Media | Azure Document Intelligence, Cohere, Voyage and Jina |
 | Routing on real traffic | Token calibration; cost-per-success chances; what a failure puts at stake; outcome signals and coding signals; exploration; judged labels against people; measured eval scores |
 | Compression | Whether agents still succeed on compressed results (the holdout comparison is tested on made-up sessions only); latency on an NVIDIA GPU and an x86 CPU |
-| Scale | Load against Redis and Postgres over a real network; ClickHouse at hundreds of millions of rows, Cloud and replicated clusters |
+| Scale | Load against Redis and Postgres over a real network; ClickHouse at hundreds of millions of rows, Cloud, and a replicated cluster across machines |
 
 ## Known limits in the design
 

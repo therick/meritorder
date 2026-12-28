@@ -37,6 +37,9 @@ MERITORDER_TEST_DATABASE_URL=postgresql://postgres:pw@localhost:5432/motest \
 uv run pytest -q --cov
 ```
 
+CI doesn't run the tests of a replicated ClickHouse cluster. `tests/test_clickhouse_cluster_live.py` says how to: run
+them after a change to `clickhouse.py`.
+
 New code needs tests. Mock external services (the existing tests use `httpx.MockTransport`); a test must never
 call a real LLM provider or cloud API.
 

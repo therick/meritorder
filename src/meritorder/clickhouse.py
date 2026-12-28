@@ -9,6 +9,10 @@ breakdowns read the copy (``Reporting``) once it covers their range, and fall ba
 ClickHouse fails. Every query here returns what the Postgres query in store.py returns for the same rows.
 
 ClickHouse is reached over its HTTP interface with httpx (no driver): ClickHouse 24.8 or newer; CI runs 26.3.
+
+With ``reporting.clickhouse.cluster`` the tables are replicated on every server of that cluster (decision 115): the schema
+is created ON CLUSTER with Replicated engines, inserts wait for a majority of the replicas, and a query on a replica that
+doesn't have every such insert yet fails rather than answering short. Unset, nothing here differs from one server.
 """
 
 from __future__ import annotations
@@ -58,6 +62,8 @@ RECHECK = timedelta(hours=3)  # each cycle compares the last 3 hours again: rows
 STATE_SECONDS = 15  # how long a gateway trusts what it last read of the copy's progress
 RETRY_SECONDS = 30  # after a failed query, reports read Postgres this long before trying ClickHouse again
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+CLUSTER_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")  # a cluster's name in the server's configuration; quoted in the SQL
+DDL_SECONDS = 30.0  # how long a schema change waits for a cluster's servers; one that's down runs it when it's back
 
 
 def column_types() -> list[tuple[str, str]]:
@@ -255,6 +261,13 @@ class ClickHouse:
         self.cfg = cfg
         self.url = cfg.url.rstrip("/")
         self.client = httpx.AsyncClient(base_url=self.url, timeout=cfg.timeout_seconds, transport=transport)
+        # On a cluster, any replica may take a query (a load balancer's choice). A SELECT sees every insert a majority has,
+        # or fails (REPLICA_IS_NOT_IN_QUORUM): the copy would send rows again that a lagging replica doesn't have yet. Both
+        # settings need the other, and one insert into a table at a time (Copier._sync_hour, PostgresStore's alone()).
+        self.reads = {"select_sequential_consistency": 1} if cfg.cluster else {}
+        # A write waits this long for a majority, for each of the two tables: less than this client waits for the insert.
+        self.writes = {"insert_quorum": "auto", "insert_quorum_parallel": 0,
+                       "insert_quorum_timeout": max(1000, int(cfg.timeout_seconds * 1000 / 3))} if cfg.cluster else {}
         _quiet.urls.add(self.url + "/")
         if _quiet not in logging.getLogger("httpx").filters:
             logging.getLogger("httpx").addFilter(_quiet)
@@ -290,14 +303,14 @@ class ClickHouse:
         await self._post(sql, self._params(params, {"wait_end_of_query": 1, **(settings or {})}))
 
     async def query(self, sql: str, params: dict | None = None, settings: dict | None = None) -> list[dict]:
-        resp = await self._post(sql + "\nFORMAT JSONEachRow", self._params(params, {"wait_end_of_query": 1, **(settings or {})}))
+        resp = await self._post(sql + "\nFORMAT JSONEachRow", self._params(params, {"wait_end_of_query": 1, **self.reads, **(settings or {})}))
         return [json.loads(line) for line in resp.text.splitlines() if line.strip()]
 
     async def stream(self, sql: str, params: dict | None = None) -> AsyncIterator[dict]:
         """Rows as ClickHouse sends them, for results too big to hold (exports). An error after the first rows arrives as
         text in the stream: it raises here rather than ending the export early."""
         try:
-            async with self.client.stream("POST", "/", params=self._params(params, None), content=sql + "\nFORMAT JSONEachRow",
+            async with self.client.stream("POST", "/", params=self._params(params, self.reads), content=sql + "\nFORMAT JSONEachRow",
                                           headers=self._headers()) as resp:
                 if resp.status_code != 200:
                     raise self._error(resp, (await resp.aread()).decode(errors="replace"))
@@ -318,7 +331,7 @@ class ClickHouse:
         """One synchronous INSERT of RowBinary rows (row_binary) into these columns. ClickHouse's async inserts (the
         default from 26.3) are off here: the rows come in batches already. A token unique to this insert keeps ClickHouse
         from dropping it as a repeat of an earlier block with the same rows (a copy that repairs an hour sends them again)."""
-        settings = {"async_insert": 0, "insert_deduplication_token": uuid.uuid4().hex}
+        settings = {"async_insert": 0, "insert_deduplication_token": uuid.uuid4().hex, **self.writes}
         query = f"INSERT INTO {table} ({', '.join(f'`{c}`' for c in columns)}) FORMAT RowBinary"
         await self._post(body, self._params(None, {**settings, "query": query}))
 
@@ -345,6 +358,25 @@ class Ledger:
             raise ValueError(f"reporting.clickhouse.database must be a plain name, got {cfg.database!r}")
         self.ch, self.cfg, self.db = ch, cfg, cfg.database
         self.requests, self.rollup = f"`{self.db}`.requests", f"`{self.db}`.usage_hourly"
+        self.cluster = cfg.cluster
+        if self.cluster and not CLUSTER_NAME.match(self.cluster):
+            raise ValueError(f"reporting.clickhouse.cluster must be a plain name, got {self.cluster!r}")
+        self.on = f" ON CLUSTER `{self.cluster}`" if self.cluster else ""
+        # Goes first in the WHERE of every query on each table; nothing on one server.
+        self.applied, self.rollup_applied = self._applied("requests"), self._applied("usage_hourly")
+
+    def _applied(self, table: str) -> str:
+        """On a cluster: the replica that answers has applied every delete (`delete_hour`), or the query fails.
+        select_sequential_consistency only checks inserts, so a replica that has an hour's rows again, but not yet the delete
+        of the old ones, would count both. It refuses while a delete waits there, and while Keeper has one it hasn't heard of
+        (just made, or made while it was down)."""
+        if not self.cluster:
+            return ""
+        mine = f"database = '{self.db}' AND table = '{table}'"
+        return (f"throwIf((SELECT count() FROM system.mutations WHERE {mine} AND NOT is_done AND position(command, '_row_exists') > 0) > 0 "
+                f"OR (SELECT max(name) FROM system.zookeeper WHERE path IN (SELECT concat(zookeeper_path, '/mutations') FROM system.replicas "
+                f"WHERE {mine})) > (SELECT max(mutation_id) FROM system.mutations WHERE {mine}), "
+                f"'this replica still has a delete from {table} to apply') = 0 AND ")
 
     # ------------------------------------------------------------ schema
 
@@ -358,6 +390,12 @@ class Ledger:
         """The materialized view's name carries a hash of its query, so a changed rollup replaces the view."""
         return "usage_hourly_mv_" + hashlib.sha256(self.mv_select().encode()).hexdigest()[:10]
 
+    def _engine(self, name: str, table: str) -> str:
+        """The table's engine: the plain one, or on a cluster its Replicated twin. The path in Keeper is written out rather
+        than left to the server's default, which holds a UUID: a replica added later would get a path of its own, and share
+        no rows with the others. {shard} and {replica} are the servers' own macros."""
+        return f"Replicated{name}('/clickhouse/tables/{{shard}}/{self.db}/{table}', '{{replica}}')" if self.cluster else name
+
     def ddl(self) -> list[str]:
         cols = ", ".join(f"`{f}` {t}" for f, t in column_types())
         ttl = _ttl("toDateTime(ts)", self.cfg.ttl_days)
@@ -367,46 +405,125 @@ class Ledger:
         # backend. Teams are few, so a filter on a person alone still skips most of a day. Months are partitions; with a
         # TTL, ClickHouse drops whole parts once every row in them has expired (ttl_only_drop_parts) rather than rewriting.
         return [
-            f"CREATE DATABASE IF NOT EXISTS `{self.db}`",
-            f"CREATE TABLE IF NOT EXISTS {self.requests} ({cols}) ENGINE = MergeTree PARTITION BY toYYYYMM(ts) "
+            f"CREATE DATABASE IF NOT EXISTS `{self.db}`{self.on}",
+            f"CREATE TABLE IF NOT EXISTS {self.requests}{self.on} ({cols}) ENGINE = {self._engine('MergeTree', 'requests')} PARTITION BY toYYYYMM(ts) "
             f"ORDER BY (toDate(ts), team, user_id, served_model, backend, ts){' TTL ' + ttl if ttl else ''} "
             "SETTINGS allow_nullable_key = 1, ttl_only_drop_parts = 1",
-            f"CREATE TABLE IF NOT EXISTS {self.rollup} ({rcols}) ENGINE = SummingMergeTree PARTITION BY toYYYYMM(hour) "
+            f"CREATE TABLE IF NOT EXISTS {self.rollup}{self.on} ({rcols}) ENGINE = {self._engine('SummingMergeTree', 'usage_hourly')} "
+            "PARTITION BY toYYYYMM(hour) "
             f"ORDER BY (hour, team, user_id, served_model, backend){' TTL ' + rttl if rttl else ''} SETTINGS ttl_only_drop_parts = 1",
         ]
 
     async def migrate(self) -> list[str]:
         """Create what's missing and bring the rest up to date: new ledger columns, a changed rollup view, the TTLs.
         Returns what changed, CREATED first when there was no ledger table (an empty ClickHouse)."""
-        existing = await self.ch.query("SELECT name FROM system.tables WHERE database = {db:String}", {"db": self.db})
-        done = [] if any(r["name"] == "requests" for r in existing) else [CREATED]
-        for sql in self.ddl():
-            await self.ch.command(sql)
+        if self.cluster:
+            done = await self._create_on_cluster()
+        else:
+            existing = await self.ch.query("SELECT name FROM system.tables WHERE database = {db:String}", {"db": self.db})
+            done = [] if any(r["name"] == "requests" for r in existing) else [CREATED]
+            for sql in self.ddl():
+                await self.ch.command(sql)
         have = await self.ch.query("SELECT table, name FROM system.columns WHERE database = {db:String}", {"db": self.db})
         cols = {(r["table"], r["name"]) for r in have}
         for table, types in (("requests", column_types()), ("usage_hourly", rollup_types())):
             for f, t in types:
                 if (table, f) not in cols:
-                    await self.ch.command(f"ALTER TABLE `{self.db}`.{table} ADD COLUMN IF NOT EXISTS `{f}` {t}")
+                    await self._ddl(f"ALTER TABLE `{self.db}`.{table}{self.on} ADD COLUMN IF NOT EXISTS `{f}` {t}")
                     done.append(f"added {table}.{f}")
         tables = {r["name"]: r["create_table_query"] for r in await self.ch.query(
             "SELECT name, create_table_query FROM system.tables WHERE database = {db:String}", {"db": self.db})}
-        view = self.mv_name()
+        view, has_view = self.mv_name(), self.mv_name() in tables
+        if self.cluster:  # a view on any server counts its inserts, so one left over or missing on any of them is replaced
+            servers = await self._servers()
+            tables = {name: t["create_table_query"] for s in servers.values() for name, t in s.items()} | tables
+            has_view = all(view in s for s in servers.values())
         for name in tables:
             if name.startswith("usage_hourly_mv_") and name != view:  # dropped first: two views would count every row twice
-                await self.ch.command(f"DROP VIEW IF EXISTS `{self.db}`.`{name}`")
+                await self._ddl(f"DROP VIEW IF EXISTS `{self.db}`.`{name}`{self.on}")
                 done.append(f"dropped {name}")
-        if view not in tables:
-            await self.ch.command(f"CREATE MATERIALIZED VIEW IF NOT EXISTS `{self.db}`.`{view}` TO {self.rollup} AS {self.mv_select()}")
+        if not has_view:
+            await self._ddl(f"CREATE MATERIALIZED VIEW IF NOT EXISTS `{self.db}`.`{view}`{self.on} TO {self.rollup} AS {self.mv_select()}")
             done.append(f"created {view}")
         for table, expr, days in (("requests", "toDateTime(ts)", self.cfg.ttl_days), ("usage_hourly", "hour", self.cfg.rollup_ttl_days)):
             current = tables.get(table, "")
             if days and f"TTL {_ttl(expr, days)}" not in current:
-                await self.ch.command(f"ALTER TABLE `{self.db}`.{table} MODIFY TTL {_ttl(expr, days)}")
+                await self._ddl(f"ALTER TABLE `{self.db}`.{table}{self.on} MODIFY TTL {_ttl(expr, days)}")
                 done.append(f"{table} keeps {days} days")
             elif not days and " TTL " in current:
-                await self.ch.command(f"ALTER TABLE `{self.db}`.{table} REMOVE TTL")
+                await self._ddl(f"ALTER TABLE `{self.db}`.{table}{self.on} REMOVE TTL")
                 done.append(f"{table} keeps everything")
+        return done
+
+    # ------------------------------------------------------------ a replicated cluster (decision 115)
+
+    async def _ddl(self, sql: str, every_server: bool = False) -> None:
+        """A schema change; on a cluster, one that runs on each server. A server that fails it raises here. One that's down
+        runs it when it's back, and only `every_server` makes that an error."""
+        if not self.cluster:
+            return await self.ch.command(sql)
+        await self.ch.command(sql, settings={
+            "distributed_ddl_task_timeout": max(1, int(min(DDL_SECONDS, self.cfg.timeout_seconds / 2))),
+            "distributed_ddl_output_mode": "throw" if every_server else "null_status_on_timeout"})
+
+    async def _servers(self) -> dict[str, dict[str, dict]]:
+        """Each server of the cluster that answers, with this database's tables there: {server: {table: its row}}."""
+        everywhere = f"clusterAllReplicas(`{self.cluster}`, system.{{}})"
+        skip = {"skip_unavailable_shards": 1}
+        name = "concat(hostName(), ':', toString(tcpPort()))"
+        out: dict[str, dict[str, dict]] = {r["server"]: {} for r in await self.ch.query(
+            f"SELECT {name} AS server FROM {everywhere.format('one')}", settings=skip)}
+        for r in await self.ch.query(f"SELECT {name} AS server, name, engine, create_table_query FROM {everywhere.format('tables')} "
+                                     "WHERE database = {db:String}", {"db": self.db}, skip):
+            out.setdefault(r["server"], {})[r["name"]] = r
+        return out
+
+    async def _create_on_cluster(self) -> list[str]:
+        """Create the replicated tables where they're missing, and refuse a cluster they can't work on. Nothing is changed
+        before every check has passed, and no existing table is ever dropped or converted."""
+        where = f"reporting.clickhouse.cluster {self.cluster!r}"
+        size = (await self.ch.query("SELECT uniqExact(shard_num) AS shards, count() AS replicas FROM system.clusters "
+                                    "WHERE cluster = {cluster:String}", {"cluster": self.cluster}))[0]
+        shards, replicas = int(size["shards"]), int(size["replicas"])
+        if not replicas:
+            raise ClickHouseError(f"{where}: ClickHouse has no cluster of that name (see system.clusters)")
+        if shards > 1:
+            raise ClickHouseError(f"{where} has {shards} shards. Reports read one server, which must hold every row: "
+                                  "use a cluster with one shard and any number of replicas")
+        engine = await self.ch.query("SELECT engine FROM system.databases WHERE name = {db:String}", {"db": self.db})
+        if engine and engine[0]["engine"] in ("Replicated", "Shared"):
+            raise ClickHouseError(f"{where}: database {self.db} has the {engine[0]['engine']} engine, which copies schema changes itself "
+                                  "and refuses ON CLUSTER. Use another database; on ClickHouse Cloud, leave cluster unset")
+        servers = await self._servers()
+        plain = sorted({f"{name} on {server} ({t['engine']})" for server, tables in servers.items() for name, t in tables.items()
+                        if name in ("requests", "usage_hourly") and not t["engine"].startswith("Replicated")})
+        if plain:
+            raise ClickHouseError(f"{where}: database {self.db} already has tables that aren't replicated: {', '.join(plain)}. They were left "
+                                  "as they are. Set reporting.clickhouse.database to a new name and backfill it (docs/guides/reporting.md, "
+                                  "\"A replicated cluster\")")
+        new = not any("requests" in tables for tables in servers.values())
+        if new and len(servers) < replicas:  # the tables may be on a server that's down: don't start the copy over
+            raise ClickHouseError(f"{where}: {len(servers)} of {replicas} servers answer. Creating the tables needs all of them")
+        done = [CREATED] if new else []
+        if any(t not in tables for tables in servers.values() for t in ("requests", "usage_hourly")):
+            sqls = self.ddl()
+            for i, table in ((1, "requests"), (2, "usage_hourly")):
+                # A server added later gets the table as the others have it: a column added since is last there, not in the
+                # ledger's order, and a replica whose definition differs is refused.
+                have = next((s[table]["create_table_query"] for s in servers.values() if table in s), None)
+                if have:
+                    sqls[i] = re.sub(r"^CREATE TABLE \S+", lambda _: f"CREATE TABLE IF NOT EXISTS `{self.db}`.{table}{self.on}", have, count=1)
+            for sql in sqls:
+                await self._ddl(sql, every_server=new)
+            if not new:
+                done.append(f"created the tables on every server of {self.cluster}")
+        # The same path in Keeper on every server, or they'd be separate tables that never exchange a row.
+        for r in await self.ch.query(f"SELECT table, uniqExact(zookeeper_path) AS paths FROM clusterAllReplicas(`{self.cluster}`, system.replicas) "
+                                     "WHERE database = {db:String} AND table IN ('requests', 'usage_hourly') GROUP BY table",
+                                     {"db": self.db}, {"skip_unavailable_shards": 1}):
+            if int(r["paths"]) > 1:
+                raise ClickHouseError(f"{where}: {self.db}.{r['table']} has {r['paths']} different paths in Keeper, so its servers don't "
+                                      "replicate each other. Every server of the shard needs the same {shard} macro")
         return done
 
     async def sizes(self) -> dict[str, dict]:
@@ -420,7 +537,7 @@ class Ledger:
                       team: str | None = None, gpu_backends: Sequence[str] = ()) -> list[dict]:
         tag = _TAG.match(group_by)
         use_rollup = not tag and (end - start) > ROLLUP_AFTER
-        table, ts_col = (self.rollup, "hour") if use_rollup else (self.requests, "ts")
+        table, ts_col, applied = (self.rollup, "hour", self.rollup_applied) if use_rollup else (self.requests, "ts", self.applied)
         params: dict[str, Any] = {"start": start, "end": end}
         if tag:
             params["tag"] = tag.group(1)
@@ -449,7 +566,7 @@ class Ledger:
         gpu = "sumIf(actual_cost, ifNull(backend, '') IN {gpus:Array(String)}) AS gpu_cost"  # see PostgresStore.summary
         # The sums are aliased with their columns' names; gpu_cost needs the column, not the sum (ClickHouse would read
         # actual_cost in sumIf as the alias, an aggregate inside an aggregate).
-        rows = await self.ch.query(f"SELECT {key} AS key, {counts}, {sums}, {gpu} FROM {table} WHERE {' AND '.join(where)} GROUP BY key "
+        rows = await self.ch.query(f"SELECT {key} AS key, {counts}, {sums}, {gpu} FROM {table} WHERE {applied}{' AND '.join(where)} GROUP BY key "
                                    "SETTINGS prefer_column_name_to_alias = 1", params)
         out = []
         for r in rows:
@@ -465,7 +582,7 @@ class Ledger:
         day = start
         while day < end:
             nxt = min(datetime.combine(day.astimezone(UTC).date(), datetime.min.time(), tzinfo=UTC) + timedelta(days=1), end)
-            sql = (f"SELECT {cols} FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}}"
+            sql = (f"SELECT {cols} FROM {self.requests} WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}}"
                    + (" AND team = {team:String}" if team else "") + " ORDER BY ts, toString(id)")
             async for r in self.ch.stream(sql, {"start": day, "end": nxt, **({"team": team} if team else {})}):
                 yield decode_row(r)
@@ -476,7 +593,7 @@ class Ledger:
         rows = await self.ch.query(
             f"SELECT toStartOfHour(ts) AS hour, floor, served_model, requested_model, sum(served_api_cost) AS cost, "
             f"sum(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens) AS tokens, count() AS requests, {mix} "
-            f"FROM {self.requests} WHERE ts >= {{since:{TS}}} AND NOT ifNull(upgraded, false) AND ifNull(status, 0) < 400 "
+            f"FROM {self.requests} WHERE {self.applied}ts >= {{since:{TS}}} AND NOT ifNull(upgraded, false) AND ifNull(status, 0) < 400 "
             "AND ifNull(service_tier, '') != 'batch' GROUP BY hour, floor, served_model, requested_model", {"since": since})
         for r in rows:
             r["hour"] = parse_time(r["hour"])
@@ -488,7 +605,7 @@ class Ledger:
         rows = await self.ch.query(
             f"SELECT toDate(ts) AS day, backend, ifNull(served_model, '') AS served_model, ifNull(upstream_model, '') AS upstream_model, "
             f"ifNull(service_tier, '') AS service_tier, count() AS requests, {sums} FROM {self.requests} "
-            f"WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}} AND backend IN {{backends:Array(String)}} "
+            f"WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}} AND backend IN {{backends:Array(String)}} "
             "GROUP BY day, backend, served_model, upstream_model, service_tier",
             {"start": start, "end": end, "backends": list(backends)})
         for r in rows:
@@ -519,7 +636,7 @@ class Ledger:
                        maxOrNullIf(toInt32OrZero(right(ifNull(floor, ''), 1)), match(ifNull(floor, ''), ':[1-5]$')) AS level,
                        count() AS n, sum(actual_cost) AS c,
                        sum(input_tokens + cache_read_tokens + cache_write_tokens) AS input, sum(output_tokens) AS output
-                FROM {self.requests} WHERE {' AND '.join(where)} GROUP BY task)
+                FROM {self.requests} WHERE {self.applied}{' AND '.join(where)} GROUP BY task)
             GROUP BY work, by, level, effort, did""", params)
         return [{"work": r["work"], "by": r["by"], "level": None if r["level"] is None else int(r["level"]), "effort": r["effort"],
                  "did": r["did"], "tasks": int(r["tasks"]), "requests": int(r["requests"]), "cost": float(r["cost"]),
@@ -530,16 +647,16 @@ class Ledger:
     async def minute_counts(self, start: datetime, end: datetime) -> dict[datetime, tuple[int, int]]:
         """Rows and distinct ids per minute: more rows than ids means a row was copied twice."""
         rows = await self.ch.query(f"SELECT toStartOfMinute(ts) AS m, count() AS n, uniqExact(id) AS u FROM {self.requests} "
-                                   f"WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}} GROUP BY m", {"start": start, "end": end})
+                                   f"WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}} GROUP BY m", {"start": start, "end": end})
         return {parse_time(r["m"]): (int(r["n"]), int(r["u"])) for r in rows}
 
     async def hour_rollups(self, start: datetime, end: datetime) -> dict[datetime, int]:
-        rows = await self.ch.query(f"SELECT hour, sum(requests) AS n FROM {self.rollup} WHERE hour >= {{start:{TS}}} "
+        rows = await self.ch.query(f"SELECT hour, sum(requests) AS n FROM {self.rollup} WHERE {self.rollup_applied}hour >= {{start:{TS}}} "
                                    f"AND hour < {{end:{TS}}} GROUP BY hour", {"start": start, "end": end})
         return {parse_time(r["hour"]): int(r["n"]) for r in rows}
 
     async def ids_in(self, start: datetime, end: datetime, minutes: list[datetime]) -> set[str]:
-        rows = await self.ch.query(f"SELECT toString(id) AS id FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}} "
+        rows = await self.ch.query(f"SELECT toString(id) AS id FROM {self.requests} WHERE {self.applied}ts >= {{start:{TS}}} AND ts < {{end:{TS}}} "
                                    "AND toStartOfMinute(ts) IN {minutes:Array(DateTime('UTC'))}",
                                    {"start": start, "end": end, "minutes": sorted(minutes)})
         return {r["id"] for r in rows}
@@ -551,8 +668,12 @@ class Ledger:
         """Remove an hour from both tables, so it can be copied again whole. Lightweight deletes: the rows are marked
         at once and dropped by later merges; the rollup view doesn't see deletes, so its hour goes too."""
         end = hour + timedelta(hours=1)
-        await self.ch.command(f"DELETE FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}}", {"start": hour, "end": end})
-        await self.ch.command(f"DELETE FROM {self.rollup} WHERE hour = {{start:{TS}}}", {"start": hour})
+        # On a cluster this waits for the replica that takes the delete; the others apply it on their own, and refuse queries
+        # until they have (`_applied`). Waiting for them all (the default) fails while one is down and stops at the first that
+        # is. Rows inserted after a delete are never touched by it, on any replica.
+        wait = {"lightweight_deletes_sync": 1} if self.cluster else None
+        await self.ch.command(f"DELETE FROM {self.requests} WHERE ts >= {{start:{TS}}} AND ts < {{end:{TS}}}", {"start": hour, "end": end}, wait)
+        await self.ch.command(f"DELETE FROM {self.rollup} WHERE hour = {{start:{TS}}}", {"start": hour}, wait)
 
 
 # ---------------------------------------------------------------------------- the copy
@@ -627,6 +748,8 @@ class Copier:
             if pg is None:
                 res.busy.append(hour.isoformat())
                 return res
+            if self.reporting.cfg.cluster:
+                await pg.alone()  # inserts that wait for a majority are refused while another one does (a backfill's, say)
             counts = await pg.minutes()
             plan = plan_hour(counts, await self.ledger.minute_counts(hour, end), (await self.ledger.hour_rollups(hour, end)).get(hour, 0))
             if plan.action == "ok":
@@ -853,7 +976,7 @@ class Reporting:
         c = self.cfg
         out: dict[str, Any] = {"url": c.url, "database": c.database, "user": c.user, "password_set": bool(c.auth.key()),
                                "reads": c.reads, "ttl_days": c.ttl_days, "rollup_ttl_days": c.rollup_ttl_days,
-                               "copy_seconds": c.copy_seconds, "ok": False, "version": None, "error": None, "latency_ms": None,
+                               "copy_seconds": c.copy_seconds, "cluster": c.cluster, "ok": False, "version": None, "error": None, "latency_ms": None,
                                "tables": {}}
         t0 = time.monotonic()
         try:
