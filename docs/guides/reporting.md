@@ -45,7 +45,7 @@ up exactly to baseline − actual with no double counting:
 | 3 | **Self-hosting** | Served model's API cost − what the GPUs cost: per request its share of GPU time; for the organization the GPU time accrued, idle included ([below](#gpu-time-in-spend)). Can be negative. For batch work on a GPU, its batch price − the share |
 | 4 | **Batch discount** | Served model's API cost − the same tokens at its batch price, for requests through a provider's batch API. Kept apart because a client could get it directly |
 | 5 | **Compression (rules)** | What the tokens the rules removed from tool results would have cost on the served model: new tokens at input price, older history at cache-read price, including any long-prompt tier avoided |
-| 6 | **Compression (model)** | The same for what model-based compression removed from what the rules left. Requests are tagged `compression: rules` or `model` |
+| 6 | **Compression (model)** | The same for what model-based compression removed from what the rules left. Requests are tagged `compression: rules` or `model`. Whether whole sessions end up cheaper is [measured apart](caching-and-sessions.md#does-it-help) |
 | 7 | **Response cache** | What the request cost the first time, for each one answered from the response cache (not for evals or judged labels) |
 
 A GPU request's batch price is what a provider's batch API would have charged: its fallback route's, else the model's
@@ -201,7 +201,8 @@ detail (`/v1/reports/requests` and `/v1/console/feed` answer 403); an admin ever
 
 ## Other ways to get reports
 
-- **CLI:** `meritorder usage`; `meritorder usage --bills` (finance, admins); `meritorder router report` (admins, leads).
+- **CLI:** `meritorder usage`; `meritorder usage --bills` (finance, admins); `meritorder usage --compression` and
+  `meritorder router report` (admins, leads).
 - **Weekly digests** per team, to a webhook (Slack, Teams, anything that takes JSON).
 - **Alerts** to the same webhook and the console: budget thresholds (team, person, org, GPU), **spend spikes** (a
   person at 5× normal, usually an agent in a loop), GPU state changes and admin actions, provider outages and
@@ -396,7 +397,7 @@ values up to 200 characters, no commas); more are dropped.
 The last two need `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, which `meritorder setup claude-code` sets.
 
 **The gateway's own tags**, which clients and keys can't set: `usage` (`estimated`), `compression` (`rules`, `model`),
-`compaction` (`responses`), `judged_label` (`replay`, `judge`; never counted as savings), `explore` and `explore_from`
+`compression_arm` and `compression_holdout` ([the comparison](caching-and-sessions.md#does-it-help)), `compaction` (`responses`), `judged_label` (`replay`, `judge`; never counted as savings), `explore` and `explore_from`
 (exploration), `escalation` and `escalated_from` (escalation), plus the [work types](#work-types) and
 [Security](security.md) tags.
 

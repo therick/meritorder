@@ -161,6 +161,7 @@ What operators notice, and what would make us revisit it.
 | 78 | [Work types for reports: each task labeled once, by rules or a local embedding model](078-work-types-for-reports.md) | Accepted |
 | 115 | [A replicated ClickHouse cluster: majority writes, and reads that see them](115-clickhouse-replicated-cluster.md) | Accepted |
 | 100 | [Late ledger rows say which hour to recompute; the rollup remembers where it stopped](100-late-ledger-rows-mark-hours.md) | Accepted |
+| 116 | [Whether compression helps is measured by holding sessions out at random](116-compression-measured-by-a-holdout.md) | Accepted |
 
 ## Evals
 

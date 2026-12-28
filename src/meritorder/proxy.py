@@ -34,7 +34,8 @@ from .backends.base import MODEL_SCOPED_STATUS
 from .backends.mock import LOAD_TEST_BACKEND, LoadTestBackend
 from .cache_shaping import HOUR, has_cache_control, marker_ttls, needs_cache_marker, shape_anthropic, shape_openai
 from .compression import Result as CompressionResult
-from .compression import compress_tool_results, model_candidates
+from .compression import ARM_TAG, HELD_OUT, SHARE_TAG, compress_tool_results, draw_arm, model_candidates
+from .compression import OFF as NO_COMPRESSION
 from .compressor import ModelCompressor
 from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, TeamConfig, batch_api, effort_format, needs_price,
                      other_version, unpriced_message, uses_reported_cost)
@@ -343,14 +344,15 @@ def parse_tags(value: str) -> dict[str, str]:
 
 # Set by the gateway on the ledger row, never by a client or a key: how tool results were compressed (rules or model),
 # which of the gateway's own requests for judged labels it was (replay or judge), and a summary it wrote for the Responses
-# API's compaction (responses_compact.py), and the exploration arm of a task start and the level it would have had
+# API's compaction (responses_compact.py), and the session's arm in the compression comparison (decision 116), and the
+# exploration arm of a task start and the level it would have had
 # (decision 59), and an escalation inside a task: how many so far and the model it left (decision 62).
 # A load test's request (loadtest.py) chooses whether its team's rate limits apply to it with this header, read only on a
 # load test's key: "apply" counts it against them, as anyone's; else it skips them, to measure capacity.
 LOAD_TEST_LIMITS_HEADER = "x-meritorder-load-test-rate-limits"
 REPLICA = os.environ.get("MERITORDER_REPLICA") or socket.gethostname()  # this gateway, on a load test's replies (a pod's name)
 
-RESERVED_TAGS = ("compression", "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
+RESERVED_TAGS = ("compression", ARM_TAG, SHARE_TAG, "compaction", JUDGED_TAG, "explore", "explore_from", "escalation", "escalated_from", "usage",
                  "screen", "screen_untrusted", "budget_step_down", "agent_tools", "ocr_annotated", "provider_options", "image_edit", "chat_image", "screen_redacted", "screen_blocked", "screen_response",
                  "moderation", "untrusted_route", "data_policy", *worktypes.TAGS)
 
@@ -559,11 +561,13 @@ class Gateway:
         """The client for model-based compression's service, when the configuration names one."""
         return ModelCompressor(cfg.compressor, self.state, self.metrics) if cfg.compressor.url else None
 
-    async def compress(self, body: dict, fmt: str, team: TeamConfig, model: bool = True) -> tuple[dict, CompressionResult]:
+    async def compress(self, body: dict, fmt: str, team: TeamConfig, model: bool = True,
+                       held_out: bool = False) -> tuple[dict, CompressionResult]:
         """Tool-result compression for one request: the team's rules, then model-based compression of what's left
         (compressor.py), which looks up or makes each result's stored decision first. ``model``: False keeps the text
-        away from the compressor service (HIPAA): the rules alone, which run here."""
-        cfg = team.compression
+        away from the compressor service (HIPAA): the rules alone, which run here. ``held_out``: the session was drawn to
+        go uncompressed (decision 116): no method touches it."""
+        cfg = NO_COMPRESSION if held_out else team.compression
         compressed, outcomes = None, None
         items, rules = model_candidates(body, fmt, cfg)
         if items and model and self.compressor is not None:
@@ -1327,7 +1331,7 @@ class Gateway:
         # prefix) are keyed, so a guessed text can't be checked against them.
         no_content = datapolicy.no_content_kept(datapolicy.from_headers(headers))
         hash_key = await self.content_key() if no_content else None
-        sid, _ = session_id(headers, body, client_fmt, principal.user_id, hash_key)
+        sid, sid_source = session_id(headers, body, client_fmt, principal.user_id, hash_key)
         thread = sid + thread_suffix(headers)  # the conversation within the session (a subagent, a side request)
         est = estimate(body)  # once per request: each model then gets it in its own tokens (Router, tokens.Calibration)
         prompt_tokens = est.tokens
@@ -1545,6 +1549,14 @@ class Gateway:
         tags.update(tool_tags)
         tags.update(mod_tags)
         tags.update(screen_tags)
+        # Compression's comparison (decision 116): every request of a session the client named gets its arm, whether or not
+        # there's anything to compress. The whole session draws once, its subagents too. Not the gateway's own requests, evals
+        # or load tests, nor a session guessed from the first prompt: calls that share a template would share one.
+        trial = team.compression
+        if (trial.holdout and trial.on and sid_source != "fingerprint"
+                and not (principal.internal or principal.tags.get("eval_run") or "eval" in tags or load_test)):
+            tags[ARM_TAG] = draw_arm(principal.team, session_key(principal.user_id, sid), trial.holdout)
+            tags[SHARE_TAG] = f"{trial.holdout:g}"
         work_tags, work_pending = self.work.start(session, body, headers, team, boundary and not continuing,
                                                   bool(principal.internal or principal.tags.get("eval_run") or "eval" in tags or load_test))
         tags.update(work_tags)
@@ -1581,7 +1593,7 @@ class Gateway:
                   if decision.learned and not no_content and not load_test else None)
 
         # The same history every turn (cache-safe): the rules are deterministic, and the model's decisions are stored.
-        send_body, compression = await self.compress(body, client_fmt, team, model=not no_content)
+        send_body, compression = await self.compress(body, client_fmt, team, model=not no_content, held_out=tags.get(ARM_TAG) == HELD_OUT)
 
         last_error: BackendError | None = None
         failed: set[str] = set()

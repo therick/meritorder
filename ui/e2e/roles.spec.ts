@@ -70,6 +70,9 @@ test("a team lead sees their team's pages but not the config or controls", async
   // How often sessions pause: their team's, not the organization's.
   await expect(page.getByText("Pauses between turns")).toBeVisible();
   await expect(page.getByRole("cell", { name: "Organization", exact: true })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Compression" }).click();
+  await expectLoaded(page);
+  await expect(page.getByText("No sessions are held out now.")).toBeVisible();
   // Whether each level is right for the work, for their team (recommendations are the admins').
   await page.getByRole("tab", { name: "Levels" }).click();
   await expectLoaded(page);

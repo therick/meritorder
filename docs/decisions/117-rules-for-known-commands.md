@@ -24,4 +24,4 @@ result: the way back to the full text, as the gateway stores none.
 ## Consequences
 77–95% off output full of passing tests or one repeated error; little off quiet output. An agent that wanted the list of
 passing tests must run the command again. Whether agents do as well hasn't been measured, so it stays off by default.
-Revisit when a comparison on real sessions shows it helps, or that agents often ask for the raw output.
+Revisit when a [holdout](116-compression-measured-by-a-holdout.md) on real sessions shows it helps, or that agents often ask for the raw output.

@@ -609,8 +609,37 @@ def cmd_router(args) -> None:
     asyncio.run(run())
 
 
+def _compression_report(gateway: str, key: str, args) -> None:
+    """Whether compression helps: sessions sent compressed against those held out (decision 116)."""
+    resp = httpx.get(f"{gateway}/v1/reports/compression", params={"days": args.days}, headers={"authorization": f"Bearer {key}"}, timeout=60)
+    if resp.status_code != 200:
+        raise SystemExit(f"{resp.status_code}: {resp.text}")
+    rep = resp.json()
+    parts = ([("all teams", rep["all"])] if rep["all"] else []) + [(t["team"], t) for t in rep["teams"]]
+    held = [f"{s['team']} {s['holdout']:.0%}" for s in rep["settings"] if s["on"] and s["holdout"]]
+    print(f"Compression, sessions begun in the last {rep['days']} days (held out now: {', '.join(held) or 'none'})")
+    if not rep["teams"]:
+        print("  no finished sessions to compare yet" if held else "  set teams.<team>.compression.holdout, such as 0.1, to compare")
+    for name, d in parts if rep["teams"] else []:
+        a, b, ch = d["arms"]["compressed"], d["arms"]["held_out"], d["change"]
+        print(f"\n{name}: {d['verdict']['text']}")
+        print(f"  {'per session':22} {'compressed':>12} {'held out':>12} {'change':>8}  99% interval")
+        print(f"  {'sessions':22} {a['sessions']:>12,} {b['sessions']:>12,}")
+        for k, label in (("cost", "cost"), ("turns", "turns"), ("prompt_tokens", "prompt tokens"), ("output_tokens", "output tokens")):
+            def show(v, money=k == "cost", small=k == "turns"):
+                return "–" if v is None else f"${v:,.4f}" if money else f"{v:,.1f}" if small else f"{v:,.0f}"
+            c = ch[k]
+            print(f"  {label:22} {show(a[k]):>12} {show(b[k]):>12} " + (f"{c['change']:>+8.1%}  {c['low']:+.1%} to {c['high']:+.1%}" if c else f"{'–':>8}"))
+        rates = ["–" if x["success"] is None else f"{x['success']:.1%}" for x in (a, b)]
+        c = ch["success"]
+        print(f"  {'tasks that succeeded':22} {rates[0]:>12} {rates[1]:>12} "
+              + (f"{c['change'] * 100:>+7.1f}p  {c['low'] * 100:+.1f} to {c['high'] * 100:+.1f} points" if c else f"{'–':>8}"))
+
+
 def cmd_usage(args) -> None:
     gateway, key = _gateway(args), _key(args)
+    if args.compression:
+        return _compression_report(gateway, key, args)
     if args.bills:
         return _bills(gateway, key, args)
     resp = httpx.get(f"{gateway}/v1/reports/me", headers={"authorization": f"Bearer {key}"}, timeout=30)
@@ -1479,10 +1508,14 @@ def main(argv: list[str] | None = None) -> None:
         a.add_argument("--hours", type=int, default=72, help="how long the link works (default 72)")
     ac.set_defaults(func=cmd_accounts)
 
-    u = sub.add_parser("usage", help="show your spend and savings this month, or (--bills) the ledger against providers' bills")
+    u = sub.add_parser("usage", help="show your spend and savings this month, the ledger against providers' bills (--bills), or whether "
+                       "compression helps (--compression)")
     u.add_argument("--gateway")
     u.add_argument("--key")
     u.add_argument("--bills", action="store_true", help="recorded against billed, by provider, model and day (finance and admins)")
+    u.add_argument("--compression", action="store_true", help="whether compression helps: compressed sessions against those held out "
+                   "(admins and team leads)")
+    u.add_argument("--days", type=int, default=30, help="--compression: how far back (default: 30, at most 90)")
     u.add_argument("--start", help="--bills: YYYY-MM-DD (default: first of this month)")
     u.add_argument("--end", help="--bills: YYYY-MM-DD, exclusive (default: tomorrow)")
     u.add_argument("--by", choices=["day", "month"], help="--bills: one row per model and day (default) or month")

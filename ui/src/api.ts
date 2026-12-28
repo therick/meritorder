@@ -164,6 +164,21 @@ export type SuccessReport = {
     by_reason: Record<string, number> };
   cost: { tasks: number; expected: number | null; actual: number | null };
 };
+/** A difference between compressed and held-out sessions, with its 99% interval: a share of the held-out arm's, or for success, points. */
+export type TrialChange = { change: number; low: number; high: number };
+export type TrialArm = { sessions: number; cost: number | null; turns: number | null; prompt_tokens: number | null; output_tokens: number | null;
+  over_cap: number; tasks: number; task_sessions: number; success: number | null; signals: Record<string, number | null> };
+export type TrialGroup = {
+  arms: Record<"compressed" | "held_out", TrialArm>;
+  change: Record<"cost" | "turns" | "prompt_tokens" | "output_tokens" | "success", TrialChange | null>;
+  cost_cap: number; verdict: { code: "not_enough" | "helps" | "hurts" | "cheaper" | "unclear"; cost: string; success: string; text: string };
+};
+/** /v1/reports/compression: sessions sent compressed against those held out at random (decision 116). `all`: admins only. */
+export type CompressionReport = {
+  days: number; since: string; team: string | null; min_sessions: number; margin: number; recording: boolean;
+  left_out: { running: number; earlier: number; changed: number }; all: TrialGroup | null; teams: (TrialGroup & { team: string })[];
+  settings: { team: string; on: boolean; holdout: number }[]; answered_by?: AnsweredBy;
+};
 /** How often later turns come 5-60 minutes after the last (decision 60). Counts halve weekly. */
 export type PauseShare = {
   /** What routing uses: shrunk towards the organization's share, and that towards the prior. */
@@ -902,6 +917,10 @@ export class Api {
   dismissLevel(rec: Pick<LevelRecommendation, "task" | "level" | "to" | "direction">, undo = false) {
     return this.send<{ dismissed: Record<string, unknown> }>("POST", "/v1/admin/levels/dismiss",
       { task: rec.task, level: rec.level, to: rec.to, direction: rec.direction, undo });
+  }
+
+  compressionReport(days: number) {
+    return this.get<CompressionReport>(`/v1/reports/compression?days=${days}`);
   }
 
   routerReport(days: number) {

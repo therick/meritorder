@@ -306,6 +306,15 @@ test.describe("as an admin", () => {
     await expect(page.getByRole("button", { name: "Training requested" })).toBeDisabled();
   });
 
+  test("Compression tab says how to start a comparison when no sessions are held out", async ({ page }) => {
+    await open(page, "reports");
+    await page.getByRole("tab", { name: "Compression" }).click();
+    await expectLoaded(page);
+    await expect(page.getByText("No sessions are held out now.")).toBeVisible();
+    await expect(page.getByText(/^Nothing to compare\./)).toBeVisible();
+    await expect(page.getByText("Answered by Postgres")).toBeVisible();
+  });
+
   test("Batches tab shows each batch, where its requests went and what it saved", async ({ page }) => {
     await open(page, "reports");
     await page.getByRole("tab", { name: "Batches" }).click();
