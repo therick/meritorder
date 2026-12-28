@@ -463,6 +463,11 @@ uv run python scripts/bench_ledger.py sizes
 **Pass:** report times stay close to the 60M-row baseline in [Reporting](../guides/reporting.md). ClickHouse Cloud is
 charged by the hour, so tear it down after.
 
+**A replicated cluster across machines:** run the same steps with `MERITORDER_CLICKHOUSE_CLUSTER` set, on three servers
+and Keeper ([what it needs](../guides/reporting.md#a-replicated-cluster)). Stop one server during the backfill, then
+start it again. **Pass:** the backfill finishes, the server catches up, and `meritorder clickhouse status` shows the
+copy keeping up. Leave the setting unset on ClickHouse Cloud.
+
 ## Routing and quality on real traffic
 
 These need weeks of real traffic, and most need the learned router recording: `routing.learned.mode: shadow`.
@@ -489,7 +494,6 @@ Found while writing this runbook. Each needs a change before its check can run, 
 | Bedrock (smoke test, batches) | The account's Claude quota is 0; waiting on the AWS support case |
 | DeepSeek, Moonshot, Z.ai, MiniMax | No model routes on these backends; add them after `meritorder models discover` |
 | Jina | No rerank route |
-| ClickHouse replicated clusters | Tables are created as plain `MergeTree`, with no `ON CLUSTER` or `Replicated*` |
 | Judges against people | Judged labels are only compared with outcome signals; nothing records a person's label |
 | Compression and agent success | No report compares outcomes with and without compression |
 | Claude web search, org without it | No handling written; the check finds out what happens |
