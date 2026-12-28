@@ -100,10 +100,12 @@ reasoning tokens a level-1 question doesn't write saves $0.005. It isn't reporte
 
 Off by default, per team, tool results only. **The rules** (`compression: {enabled: true}`) strip terminal codes,
 collapse repeated lines, and keep the first 60% and last 40% of anything over 24,000 characters (`max_chars`,
-`head_fraction`), plus the first failures in between; results under 4,000 characters (`min_chars`) and file reads (`skip_tools`) are left alone. **The model**
-(`compression.model`, LLMLingua-2 in its own service) drops the least useful words from prose. Each result is cut the
-same way every turn, so the prompt cache holds. **To see whether it helps**, `compression.holdout` sends a random share of
-sessions uncompressed, and Reports → Compression compares what whole sessions cost and how often their tasks succeed.
+`head_fraction`), plus the first failures in between; results under 4,000 characters (`min_chars`) and file reads
+(`skip_tools`) are left alone. **Rules for commands** (`compression.commands`) turn passing tests into a count and list
+a repeated compiler error once with every place. **The model** (`compression.model`, LLMLingua-2 in its own service)
+drops the least useful words from prose. Each result is cut the same way every turn, so the prompt cache holds. **To see
+whether it helps**, `compression.holdout` sends a random share of sessions uncompressed, and Reports → Compression
+compares what whole sessions cost and how often their tasks succeed.
 
 Illustration: a 100,000-character test log becomes about 24,000 characters, roughly 25,000 fewer tokens: on Claude
 Sonnet 5.5, $0.10 less on the turn it arrives and $0.0025 less on every later turn. Measured on the published

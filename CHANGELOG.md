@@ -27,6 +27,12 @@
 - Work-type rules are about 3 to 5 times cheaper on a prompt that matches none (0.45–0.7 ms down to 0.13–0.16 ms per
   task start, on a 2,000-character prompt): a type's regex only runs when the prompt contains one of the words every
   match of it needs. Answers don't change; a prompt with non-ASCII text runs every regex, as before.
+- Compression can shorten what test runners, compilers and linters print (`compression.commands`, per team, off by
+  default): runs of passing tests become a count, and one error in many places becomes one line that lists every place.
+  Failures stay. On output made of these, 77–95% is removed. The gateway reads the command from the tool call, so Claude
+  Code, Codex and pi need nothing installed, and an agent gets the full text with `MERITORDER_RAW=1` before a command
+  ([rules for commands](docs/guides/caching-and-sessions.md#rules-for-commands),
+  [decision 117](docs/decisions/117-rules-for-known-commands.md)).
 - Compression's rules no longer cut the failures out of long tool results. Past `max_chars` they kept only the start and
   end, so a failed test in the middle of a long run was lost. The first failures in between (failed tests, compiler and
   linter errors, exceptions, `ERROR` log lines) now stay, with the lines around them, in up to a quarter of `max_chars`

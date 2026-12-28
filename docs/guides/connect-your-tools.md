@@ -154,6 +154,47 @@ Setup adds a "Merit Order" provider to `~/.pi/agent/models.json` (the old file k
 sessions stay on the backend that holds their cache, and adds cache markers that survive translation. In pi, open
 `/model` and pick "auto (Merit Order)".
 
+## Shorter command output with rtk
+
+[rtk](https://github.com/rtk-ai/rtk) is a separate, open source tool for your own machine. A hook in the agent runs
+`cargo test` as `rtk cargo test`, and rtk prints a short summary in place of the full output: failures with their
+assertion, passing tests as a count. Merit Order doesn't include it, and works with or without it.
+
+| | rtk | [Merit Order's compression](caching-and-sessions.md#compressing-tool-results) |
+|---|---|---|
+| Runs | On your machine, before the agent reads the output | In the gateway, on each request |
+| Covers | Shell commands it has a filter for | Large tool results from any tool, except file reads |
+| The full output | Kept on your machine for a while, for failed runs and cut results, which end with a line such as `[full output: rtk recall 3f9a1c]` | Not kept: Merit Order stores no content |
+| Turned on by | Each person, per agent | An admin, per team |
+
+**Install** the Apache-2.0 edition, then set up your agent and restart it:
+
+```bash
+brew install rtk-ai/tap/rtk-oss
+rtk init -g --agent claude         # Claude Code
+rtk init --global --codex          # Codex CLI
+rtk init --agent pi --global       # pi
+rtk gain                           # later: what it has cut so far
+```
+
+Each `rtk init` changes that agent's own settings; add `--dry-run` to see how first. Other systems and agents:
+[rtk's guide](https://github.com/rtk-ai/rtk/blob/develop/docs/guide/getting-started/supported-agents.md).
+
+**Licenses.** The usual `rtk` download also holds a compression engine under the Business Source License (BUSL-1.1), and the
+separate `rtk-proxy` is under it too. That license allows production use, but not offering them to others as a paid or
+hosted product. `rtk-oss` has the same hooks and command filters without the engine
+([editions](https://github.com/rtk-ai/rtk/blob/develop/docs/guide/resources/editions.md)). You don't need `rtk-proxy`
+here: it changes API traffic, which is the gateway's job.
+
+**Using both:**
+
+- **Savings.** rtk shortens the output before Merit Order sees it, so our reports can't count what it saved. `rtk gain`
+  shows it, as an estimate (bytes ÷ 4) of command output, not of your bill.
+- **Test and build results** still count: Merit Order reads rtk's summaries for its
+  [coding outcomes](routing.md#coding-outcomes).
+- **Quality isn't proven.** rtk's published figures measure how much shorter the output gets, not whether agents finish
+  their tasks as well. A cut result can cost an extra turn to recall. Compare the cost of whole tasks, not output size.
+
 ## SDKs and other clients
 
 Any OpenAI-compatible client needs only the base URL `<gateway>/v1` and a key. The Anthropic SDK takes the gateway

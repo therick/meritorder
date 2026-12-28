@@ -8,6 +8,8 @@ Rules:
 * Model-based compression (LLMLingua-2, compressor.py) runs on top of the rules. A model isn't
   deterministic across versions, so each result is compressed once and what to drop is kept in the
   shared store by content hash; this module applies it the same way on every turn.
+* With ``commands``, the output of test runners, compilers and linters gets rules of its own (commands.py), known by the
+  command in the tool call. The same command and text always give the same output.
 * Changing the settings mid-session changes the history once (one cache miss).
 """
 
@@ -15,12 +17,15 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
 
+from . import commands
 from .tokens import text_tokens
 
 # Linear time on hostile input (these run on the event loop): an OSC sequence stops at the next ESC, and
@@ -28,7 +33,7 @@ from .tokens import text_tokens
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _BLANKS = re.compile(r"\n{3,}")
 
-# A line that reports a failure, in the output of test runners, compilers, linters and services. Bounded repeats only, so
+# A line a cut keeps: one that reports a failure, in the output of test runners, compilers, linters and services. Bounded repeats only, so
 # it stays linear. Names such as test_error_handling don't match, and neither do counts of nothing ("0 failed").
 _FAILURE = re.compile(
     r"\b(?:FAILED|FAIL|FATAL|ERROR|CRITICAL|PANIC)\b"
@@ -36,7 +41,8 @@ _FAILURE = re.compile(
     r"|(?:Error|Exception)(?: \[\w{1,40}\])?:"  # AssertionError: / Error [ERR_X]:
     r"|\bpanicked at\b|Traceback \(most recent call last\)"
     r"|\d:\d{1,6}\s{1,8}error\b"  # eslint: 12:5  error  message
-    r"|^E {2,8}\S|^\s{0,16}(?:not ok \d|[\u2717\u2718\u2715\u2716\u274c\u00d7] )", re.M)
+    r"|^E {2,8}\S|^\s{0,16}(?:not ok \d|[\u2717\u2718\u2715\u2716\u274c\u00d7] )"
+    r"|\[(?:full output|see remaining|\+\d{1,9} hidden): ", re.M)  # where rtk put what it left out
 FAILURE_SHARE = 0.25  # of max_chars, at most, for the failures in what a cut leaves out
 FAILURE_BEFORE, FAILURE_AFTER = 2, 6  # lines kept around one: the source line above, the message and location below
 FAILURE_LINE = 500  # characters kept of one such line
@@ -46,6 +52,11 @@ MARKER = 80  # about what a "[... omitted ...]" line takes
 # their results, by a character. Claude Code's Read prints line numbers, which the model's guard keeps anyway; the
 # rules would still take a file's trailing spaces and its runs of blank lines, so these are left out of both.
 SKIP_TOOLS = ["read", "read_file", "readfile", "view", "view_file", "open_file", "notebookread", "str_replace_based_edit_tool"]
+
+
+# Tools that run a command: Claude Code's Bash, Codex's shell and exec_command, pi's bash, and other agents'.
+SHELL_TOOLS = {"bash", "shell", "exec_command", "local_shell", "shell_command", "run_terminal_cmd", "run_command", "terminal",
+               "exec", "execute_command"}
 
 
 class ModelCompressionConfig(BaseModel):
@@ -71,6 +82,8 @@ class CompressionConfig(BaseModel):
     min_chars: int = 4000  # leave anything shorter alone
     max_chars: int = 24000  # beyond this, keep the head and tail
     head_fraction: float = 0.6
+    # With ``enabled``: also shorten what test runners, compilers and linters print (commands.py), from 1,000 characters.
+    commands: bool = False
     model: ModelCompressionConfig = ModelCompressionConfig()
     # The share of sessions sent uncompressed, by every method, to compare with the rest (decision 116, compression_trial.py).
     # 0: no comparison. Drawn at random by session, so it stays the same on every turn and every gateway.
@@ -141,18 +154,19 @@ class Result:
 # The rules are deterministic and an agent resends its history every turn, so each long result's output is kept per
 # process (about 0.15 ms saved per 10 KB result and turn), by the text and the settings that shaped it.
 REMEMBERED_CHARS = 16_000_000  # how much text (in and out) is kept; the oldest goes first
-_remembered: dict[tuple[str, int, int, float], str] = {}
+_remembered: dict[tuple[str, int, int, float, bool], str] = {}
 _remembered_chars = 0
 
 
-def compress_text(text: str, cfg: CompressionConfig) -> str:
+def compress_text(text: str, cfg: CompressionConfig, known: bool = False) -> str:
+    """``known``: the output of a command commands.py has rules for."""
     global _remembered_chars
-    if len(text) < cfg.min_chars:
+    if len(text) < (min(commands.MIN_CHARS, cfg.min_chars) if known else cfg.min_chars):
         return text
-    key = (text, cfg.min_chars, cfg.max_chars, cfg.head_fraction)
+    key = (text, cfg.min_chars, cfg.max_chars, cfg.head_fraction, known)
     out = _remembered.get(key)
     if out is None:
-        out = _remembered[key] = _apply_rules(text, cfg)
+        out = _remembered[key] = _apply_rules(text, cfg, known)
         _remembered_chars += len(text) + len(out)
         while _remembered_chars > REMEMBERED_CHARS and _remembered:
             oldest = next(iter(_remembered))
@@ -160,10 +174,12 @@ def compress_text(text: str, cfg: CompressionConfig) -> str:
     return out
 
 
-def _apply_rules(text: str, cfg: CompressionConfig) -> str:
+def _apply_rules(text: str, cfg: CompressionConfig, known: bool = False) -> str:
     out = _ANSI.sub("", text)
     out = "\n".join(line.rstrip(" \t") for line in out.split("\n"))
     out = _BLANKS.sub("\n\n", out)
+    if known:
+        out = commands.shorten(out)
     # Collapse runs of identical lines (progress bars, repeated log lines).
     lines = out.split("\n")
     collapsed: list[str] = []
@@ -228,7 +244,14 @@ def _failure_lines(lines: list[str], budget: int) -> set[int]:
 
 # ------------------------------------------------------------------ walking a request's tool results
 
-TextFn = Callable[[str, bool, str | None], str]  # (text, in the newest messages, tool name) -> new text
+class Call(NamedTuple):
+    """The tool call a result answers: the tool's name, and the command a shell tool ran."""
+
+    tool: str
+    command: str | None = None
+
+
+TextFn = Callable[[str, bool, Call | None], str]  # (text, in the newest messages, its call) -> new text
 
 
 def newest_from(messages: list) -> int:
@@ -240,21 +263,40 @@ def newest_from(messages: list) -> int:
     return 0
 
 
-def tool_names(messages: list, fmt: str) -> dict[str, str]:
-    """Tool call id -> the tool's name, from the assistant messages that made the calls."""
-    out: dict[str, str] = {}
+def tool_calls(messages: list, fmt: str) -> dict[str, Call]:
+    """Tool call id -> the call, from the assistant messages that made them."""
+    out: dict[str, Call] = {}
     for m in messages:
         if not isinstance(m, dict) or m.get("role") != "assistant":
             continue
         if fmt == "openai":
             for call in m.get("tool_calls") or []:
                 if isinstance(call, dict) and call.get("id"):
-                    out[str(call["id"])] = str((call.get("function") or {}).get("name") or "")
+                    fn = call.get("function") or {}
+                    out[str(call["id"])] = _call(fn.get("name"), fn.get("arguments"))
         elif isinstance(m.get("content"), list):
             for b in m["content"]:
                 if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id"):
-                    out[str(b["id"])] = str(b.get("name") or "")
+                    out[str(b["id"])] = _call(b.get("name"), b.get("input"))
     return out
+
+
+def _call(name: Any, args: Any) -> Call:
+    tool = str(name or "")
+    if tool.lower().rsplit(".", 1)[-1] not in SHELL_TOOLS:
+        return Call(tool)
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return Call(tool)
+    if not isinstance(args, dict):
+        return Call(tool)
+    command = args.get("command") or args.get("cmd")
+    if isinstance(command, list):  # Codex: ["bash", "-lc", "pytest -q"], or a program and its arguments
+        words = [str(w) for w in command]
+        command = words[2] if len(words) == 3 and words[1] in ("-c", "-lc") else " ".join(words)
+    return Call(tool, command if isinstance(command, str) else None)
 
 
 def _map_value(value, fn: Callable[[str], str]) -> tuple[object, bool]:
@@ -280,15 +322,15 @@ def map_tool_results(body: dict, fmt: str, fn: TextFn) -> dict:
     and assistant text never reach ``fn``."""
     messages = body.get("messages") or []
     first_new = newest_from(messages)
-    names = tool_names(messages, fmt)
+    calls = tool_calls(messages, fmt)
     new_messages = []
     any_change = False
     for idx, m in enumerate(messages):
         changed = m
         newest = idx >= first_new
         if fmt == "openai" and isinstance(m, dict) and m.get("role") == "tool":
-            tool = names.get(str(m.get("tool_call_id")))
-            content, did = _map_value(m.get("content"), lambda t: fn(t, newest, tool))
+            call = calls.get(str(m.get("tool_call_id")))
+            content, did = _map_value(m.get("content"), lambda t: fn(t, newest, call))
             if did:
                 changed = {**m, "content": content}
         elif fmt == "anthropic" and isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), list):
@@ -296,8 +338,8 @@ def map_tool_results(body: dict, fmt: str, fn: TextFn) -> dict:
             did_any = False
             for b in m["content"]:
                 if isinstance(b, dict) and b.get("type") == "tool_result":
-                    tool = names.get(str(b.get("tool_use_id")))
-                    content, did = _map_value(b.get("content"), lambda t: fn(t, newest, tool))
+                    call = calls.get(str(b.get("tool_use_id")))
+                    content, did = _map_value(b.get("content"), lambda t: fn(t, newest, call))
                     if did:
                         b, did_any = {**b, "content": content}, True
                 blocks.append(b)
@@ -313,14 +355,18 @@ class _Rules:
 
     def __init__(self, cfg: CompressionConfig) -> None:
         self.cfg = cfg
-        self.seen: dict[str, str] = {}
+        self.seen: dict[tuple[str, bool], str] = {}
 
-    def __call__(self, text: str, tool: str | None = None) -> str:
-        if not self.cfg.enabled or self.cfg.model.skips(tool):
+    def __call__(self, text: str, call: Call | None = None) -> str:
+        if not self.cfg.enabled or self.cfg.model.skips(call and call.tool):
             return text  # a skipped tool's result (a file the agent read) goes as it is: no rule touches it
-        out = self.seen.get(text)
+        kind = commands.kind_of(call.command) if self.cfg.commands and call and call.command else None
+        if kind == "raw":
+            return text
+        key = (text, kind == "known")
+        out = self.seen.get(key)
         if out is None:
-            out = self.seen[text] = compress_text(text, self.cfg)
+            out = self.seen[key] = compress_text(text, self.cfg, kind == "known")
         return out
 
 
@@ -332,9 +378,9 @@ def model_candidates(body: dict, fmt: str, cfg: CompressionConfig) -> tuple[list
     if not cfg.model.enabled:
         return [], rules
 
-    def see(text: str, newest: bool, tool: str | None) -> str:
-        out = rules(text, tool)
-        if len(out) >= cfg.model.min_chars and not cfg.model.skips(tool):
+    def see(text: str, newest: bool, call: Call | None) -> str:
+        out = rules(text, call)
+        if len(out) >= cfg.model.min_chars and not cfg.model.skips(call and call.tool):
             found[out] = found.get(out, True) and newest
         return text
 
@@ -351,11 +397,11 @@ def compress_tool_results(body: dict, fmt: str, cfg: CompressionConfig, compress
         return body, result
     rules = rules or _Rules(cfg)
 
-    def shrink(text: str, newest: bool, tool: str | None) -> str:
-        out = rules(text, tool)
+    def shrink(text: str, newest: bool, call: Call | None) -> str:
+        out = rules(text, call)
         if out != text:
             result.add(newest, len(text) - len(out), text_tokens(text) - text_tokens(out))
-        if compressed and not cfg.model.skips(tool) and len(out) >= cfg.model.min_chars:
+        if compressed and not cfg.model.skips(call and call.tool) and len(out) >= cfg.model.min_chars:
             model_out = compressed.get(out)
             if model_out is not None and model_out != out:
                 result.add(newest, len(out) - len(model_out), text_tokens(out) - text_tokens(model_out), model=True)
