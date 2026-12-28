@@ -48,7 +48,7 @@ function TeamTrial({ title, d }: { title: string; d: TrialGroup }) {
             {row("Prompt tokens", (x) => val(x.prompt_tokens, num), d.change.prompt_tokens)}
             {row("Output tokens", (x) => val(x.output_tokens, num), d.change.output_tokens)}
             {row("Tasks that succeeded", (x) => (x.success === null ? "–" : `${(x.success * 100).toFixed(1)}% of ${num(x.tasks)}`), d.change.success, true)}
-            {seen.map((k) => row(`Tasks ${SIGNALS[k]}`, (x) => val(x.signals[k] ?? null, pct)))}
+            {seen.map((k) => row(`Signal: ${SIGNALS[k]}`, (x) => val(x.signals[k] ?? null, pct)))}
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
