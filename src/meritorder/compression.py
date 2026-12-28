@@ -27,6 +27,20 @@ from .tokens import text_tokens
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _BLANKS = re.compile(r"\n{3,}")
 
+# A line that reports a failure, in the output of test runners, compilers, linters and services. Bounded repeats only, so
+# it stays linear. Names such as test_error_handling don't match, and neither do counts of nothing ("0 failed").
+_FAILURE = re.compile(
+    r"\b(?:FAILED|FAIL|FATAL|ERROR|CRITICAL|PANIC)\b"
+    r"|\b(?:error|fatal|panic)(?:\[\w{1,20}\]| \w{1,20})?:"  # error: / error[E0308]: / error TS2304:
+    r"|(?:Error|Exception)(?: \[\w{1,40}\])?:"  # AssertionError: / Error [ERR_X]:
+    r"|\bpanicked at\b|Traceback \(most recent call last\)"
+    r"|\d:\d{1,6}\s{1,8}error\b"  # eslint: 12:5  error  message
+    r"|^E {2,8}\S|^\s{0,16}(?:not ok \d|[\u2717\u2718\u2715\u2716\u274c\u00d7] )", re.M)
+FAILURE_SHARE = 0.25  # of max_chars, at most, for the failures in what a cut leaves out
+FAILURE_BEFORE, FAILURE_AFTER = 2, 6  # lines kept around one: the source line above, the message and location below
+FAILURE_LINE = 500  # characters kept of one such line
+MARKER = 80  # about what a "[... omitted ...]" line takes
+
 # Tools whose output an agent quotes back exactly (to edit a file it read): neither the rules nor a model change
 # their results, by a character. Claude Code's Read prints line numbers, which the model's guard keeps anyway; the
 # rules would still take a file's trailing spaces and its runs of blank lines, so these are left out of both.
@@ -140,16 +154,54 @@ def _apply_rules(text: str, cfg: CompressionConfig) -> str:
         collapsed.append(lines[i] if run < 3 else f"{lines[i]}\n[previous line repeated {run - 1} more times]")
         i = j + 1
     out = "\n".join(collapsed)
-    if len(out) > cfg.max_chars:
-        head = int(cfg.max_chars * cfg.head_fraction)
-        tail = cfg.max_chars - head
-        omitted = out[head : len(out) - tail]
-        out = (
-            out[:head]
-            + f"\n[... {omitted.count(chr(10)) + 1} lines, {len(omitted)} characters omitted by Merit Order ...]\n"
-            + out[len(out) - tail :]
-        )
-    return out
+    return out if len(out) <= cfg.max_chars else _cut(out, cfg)
+
+
+def _marker(omitted: str) -> str:
+    return f"\n[... {omitted.count(chr(10)) + 1} lines, {len(omitted)} characters omitted by Merit Order ...]\n"
+
+
+def _cut(text: str, cfg: CompressionConfig) -> str:
+    """The head and tail of a text over ``max_chars``, and between them the first failures the cut would have lost."""
+    head = int(cfg.max_chars * cfg.head_fraction)
+    end = len(text) - (cfg.max_chars - head)
+    keep: set[int] = set()
+    if _FAILURE.search(text, head, end):
+        budget = int(cfg.max_chars * FAILURE_SHARE)  # taken from the head and the tail
+        near = int((cfg.max_chars - budget) * cfg.head_fraction)
+        far = len(text) - (cfg.max_chars - budget - near)
+        lines = text[near:far].split("\n")  # the first and last are the rest of a line the head or tail has part of
+        keep = _failure_lines(lines, budget)
+    if not keep:
+        return text[:head] + _marker(text[head:end]) + text[end:]
+    out, i = [text[:near]], 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and (j in keep) == (i in keep):
+            j += 1
+        out.append("\n".join(map(_clip, lines[i:j])) if i in keep else _marker("\n".join(lines[i:j])))
+        i = j
+    return "".join(out) + text[far:]
+
+
+def _clip(line: str) -> str:
+    return line if len(line) <= FAILURE_LINE else f"{line[:FAILURE_LINE]} [... {len(line) - FAILURE_LINE} characters omitted by Merit Order ...]"
+
+
+def _failure_lines(lines: list[str], budget: int) -> set[int]:
+    """The lines that report a failure and the few around each, from the first on, while they fit in ``budget``."""
+    keep: set[int] = set()
+    for i, line in enumerate(lines):
+        if _FAILURE.search(line[:FAILURE_LINE]) is None:
+            continue
+        new = [n for n in range(max(i - FAILURE_BEFORE, 0), min(i + FAILURE_AFTER + 1, len(lines))) if n not in keep]
+        budget -= sum(len(_clip(lines[n])) + 1 for n in new)
+        if new and new[0] - 1 not in keep:
+            budget -= MARKER  # what was left out before it is marked
+        if budget < 0:
+            break
+        keep.update(new)
+    return keep
 
 
 # ------------------------------------------------------------------ walking a request's tool results
