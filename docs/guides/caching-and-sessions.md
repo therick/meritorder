@@ -151,7 +151,9 @@ A tool result of `min_chars` (4,000) characters or more is rewritten:
 3. Three or more line breaks become two.
 4. Three or more identical lines become one and `[previous line repeated N more times]`.
 5. Past `max_chars` (24,000), the first 60% (`head_fraction`) and last 40% are kept, with
-   `[... N lines, M characters omitted by Merit Order ...]` between.
+   `[... N lines, M characters omitted by Merit Order ...]` between. If the middle reports failures (failed tests,
+   compiler and linter errors, exceptions, `ERROR` log lines), the first of them are kept too, with the 2 lines before
+   and 6 after each. They get up to a quarter of `max_chars`, taken from the head and tail.
 
 Results of the tools in `compression.model.skip_tools` are left exactly as they came, by both methods: by default
 `read`, `read_file`, `readfile`, `view`, `view_file`, `open_file`, `notebookread` and `str_replace_based_edit_tool`

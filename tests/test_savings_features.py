@@ -1,5 +1,6 @@
 import uuid
 
+import pytest
 from conftest import LEAD_KEY, auth, last_row, ledger
 
 from meritorder.compression import CompressionConfig, compress_text, compress_tool_results
@@ -17,6 +18,57 @@ def test_compress_text_is_deterministic_and_bounded():
     assert "repeated 399 more times" in a
     assert "omitted by Merit Order" in a and len(a) < 2200
     assert compress_text("short", CFG) == "short"
+
+
+FAILURES = [
+    "tests/test_a.py::test_total FAILED",
+    "E       assert 41 == 42",
+    "AssertionError: expected 41",
+    "Error [ERR_MODULE_NOT_FOUND]: no such module",
+    "Traceback (most recent call last):",
+    "src/a.ts(3,5): error TS2304: Cannot find name 'foo'.",
+    "error[E0308]: mismatched types",
+    "  12:5  error  'x' is not defined  no-undef",
+    "--- FAIL: TestTotal (0.00s)",
+    "thread 'main' panicked at src/main.rs:4:5:",
+    "not ok 7 - adds up",
+    "  \u2717 adds up",
+    "2026-12-28 ERROR payment refused",
+    "fatal: not a git repository",
+]
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+def test_a_cut_keeps_the_failure_and_the_lines_around_it(failure):
+    before, after = [f"case_{i} passed" for i in range(3000)], [f"case_{i} passed" for i in range(3000, 5000)]
+    out = compress_text("\n".join([*before, "the source line", failure, "where.py:88", *after]), CFG)
+    assert f"\nthe source line\n{failure}\nwhere.py:88\n" in out
+    assert out.count("omitted by Merit Order") == 2 and len(out) < 2200
+    assert out.startswith("case_0 passed\n") and out.endswith("case_4999 passed")
+
+
+def test_a_cut_without_failures_is_the_head_and_tail_as_before():
+    text = "\n".join(f"test_error_handling_{i} passed, 0 failed, 0 errors" for i in range(1000))  # names and counts of none
+    out = compress_text(text, CFG)
+    assert out.startswith(text[:1200] + "\n[...") and out.endswith("...]\n" + text[-800:]) and out.count("omitted") == 1
+
+
+def test_many_failures_stay_within_max_chars_and_the_first_are_kept():
+    text = "\n".join(f"case_{i} FAILED\n" + "\n".join(f"step {i}.{j}" for j in range(20)) for i in range(2000))
+    out = compress_text(text, CompressionConfig(enabled=True, min_chars=200, max_chars=24000))
+    assert len(out) < 24000 + 200
+    kept = [int(x.split("_")[1].split()[0]) for x in out.splitlines() if x.startswith("case_")]
+    head = kept[:next(i for i, n in enumerate(kept) if n > i)]
+    assert len(head) > 60 and kept == sorted(kept)
+
+
+def test_a_failure_far_into_one_huge_line_isnt_kept_but_a_long_failure_line_is_clipped():
+    pad = "\n".join(f"case_{i} passed" for i in range(1000))
+    deep = compress_text(f"{pad}\n{'x' * 5000} Error: deep\n{pad}", CFG)
+    assert deep.count("omitted") == 1 and "Error" not in deep
+    cfg = CompressionConfig(enabled=True, min_chars=200, max_chars=4000)  # room for a line of 500 characters
+    long = compress_text(f"{pad}\nError: {'x' * 5000}\n{pad}", cfg)
+    assert f"\nError: {'x' * 493} [... 4507 characters omitted by Merit Order ...]\n" in long and len(long) < 4300
 
 
 def test_rules_output_is_remembered_per_text_and_settings(monkeypatch):

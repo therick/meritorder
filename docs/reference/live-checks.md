@@ -334,6 +334,22 @@ The script doesn't cover these, so test them by hand on the GPUs page:
 - **Prices against the bill:** in Reports → Bills. Only AWS, GCP and Azure machines are matched, by their
   `meritorder-deployment` tag; Lambda takes no tags.
 
+### Vast without the tunnel
+
+**Cost:** under a dollar, for one small GPU for about half an hour. Set `max_gpu_usd_per_hour` in the
+safeguards first; it covers every GPU deployment.
+
+This is plain HTTP over the internet, so send only made-up prompts, from a test install or with a
+`MERITORDER_GPU_KEY` you change afterwards.
+
+1. Use the `-gpu` image, or install `vastai-sdk` 1.0 or later next to SkyPilot.
+2. On a test backend, set `serve.clouds: [vast]` and `serve.vast_direct: true`, with a small model, and scale it to one.
+3. Send a request pinned to the backend, then the same request straight to the replica's address without a key.
+
+**Pass:** the GPUs page shows a public address and no tunnel, the pinned request answers, and the one without a key is
+refused. If the controller logs that Vast mapped no public port, that host had none open: note it and try another. How
+often that happens is part of the result. Afterwards, nothing is left in Vast's instance list.
+
 ### Azure's self-delete with a scoped service principal
 
 **Setup:**
@@ -459,7 +475,7 @@ These need weeks of real traffic, and most need the learned router recording: `r
 | Outcome signals | Learned router recording | Reports → Learned router: signal rates; `meritorder router report` | Each signal fires often enough to train (200 with a signal). With judged labels on, signals catch more bad answers than they flag good ones (J clearly above 0) |
 | Coding signals | The same, with Claude Code, Codex and pi in use | Reports → Levels outcomes, by `client:` tag | Each agent's signals show up (tests, edits, exit codes) |
 | Exploration | `teams.<t>.exploration.enabled` | Reports → Levels → "Is each level right for the work?" | 200 task starts per side within a quarter. "No failure signal" lines up with judged "good enough" |
-| Pause share | Always on | Not shown anywhere yet (see below) | The measured share isn't far from the 0.10 prior |
+| Pause share | Always on | Reports → Learned router → Pauses between turns; `meritorder router report`; `meritorder_session_pause_share` | The measured share isn't far from the 0.10 prior |
 | Judged labels | `teams.<t>.judged_labels`, with `max_usd_month` | Reports → Learned router → Judged labels | Cost is near the estimate (`POST /v1/admin/judged-labels/estimate`); order bias about half; agreement with people, by hand (see below) |
 | Measured scores | `uv run meritorder eval --models a,b --max-cost N` | Models → Evals | 10 or more graded hard tasks per type; the routing score falls inside the measured range. **The estimate comes first, and real runs have cost up to 3× it** |
 | Compression | The compressor service; `teams.<t>.compression.model.enabled` | `scripts/bench_compressor.py --url http://127.0.0.1:8090 --pid <pid>` on an NVIDIA GPU and an x86 CPU | p95 under the 1-second deadline at 16k characters. Agents' success on compressed results: compare outcome signals by the `compression` tag, by hand |
@@ -473,9 +489,7 @@ Found while writing this runbook. Each needs a change before its check can run, 
 | Bedrock (smoke test, batches) | The account's Claude quota is 0; waiting on the AWS support case |
 | DeepSeek, Moonshot, Z.ai, MiniMax | No model routes on these backends; add them after `meritorder models discover` |
 | Jina | No rerank route |
-| Vast's ports | The code always tunnels Vast; reaching a replica directly needs a code change |
 | ClickHouse replicated clusters | Tables are created as plain `MergeTree`, with no `ON CLUSTER` or `Replicated*` |
-| Pause share | Stored in the `session_pauses` setting; no page, endpoint or metric shows it |
 | Judges against people | Judged labels are only compared with outcome signals; nothing records a person's label |
 | Compression and agent success | No report compares outcomes with and without compression |
 | Claude web search, org without it | No handling written; the check finds out what happens |

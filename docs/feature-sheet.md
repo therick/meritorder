@@ -100,7 +100,7 @@ reasoning tokens a level-1 question doesn't write saves $0.005. It isn't reporte
 
 Off by default, per team, tool results only. **The rules** (`compression: {enabled: true}`) strip terminal codes,
 collapse repeated lines, and keep the first 60% and last 40% of anything over 24,000 characters (`max_chars`,
-`head_fraction`); results under 4,000 characters (`min_chars`) and file reads (`skip_tools`) are left alone. **The model**
+`head_fraction`), plus the first failures in between; results under 4,000 characters (`min_chars`) and file reads (`skip_tools`) are left alone. **The model**
 (`compression.model`, LLMLingua-2 in its own service) drops the least useful words from prose. Each result is cut the
 same way every turn, so the prompt cache holds.
 
