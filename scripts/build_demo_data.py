@@ -973,6 +973,22 @@ class Demo:
              "text": "qwen3-coder-next is now the cheapest at coding:2 (was deepseek-v4.1-flash)"},
         ]})
 
+    async def pauses(self) -> None:
+        """How often each team's sessions come back after 5 to 60 minutes (pauses.py). The invented traffic's session ids
+        are random, so the shares are made up too: only the turns behind them come from the ledger."""
+        from meritorder.pauses import HALF_LIFE, SETTING
+
+        paused = {"platform": 0.12, "mobile": 0.14, "data-science": 0.19, "support-bots": 0.02}
+        teams = {t: [0.0, 0.0] for t in paused}
+        for r in self.store.ledger:
+            if r["team"] in teams and r["session_id"]:
+                turns = 0.8 * 0.5 ** ((self.now - r["ts"]).total_seconds() / HALF_LIFE)  # one request in five starts a session
+                teams[r["team"]][0] += turns
+                teams[r["team"]][1] += turns * paused[r["team"]]
+        doc = {"gateways": {"gw-2": {"at": self.now.timestamp(), "teams": teams}}}
+        await self.store.set_setting(SETTING, doc)
+        self.gw.router.pauses.load(doc)
+
     async def live(self) -> None:
         """What Dispatch reads from the shared state: the feed, backend health and speeds of the last minutes, and alerts."""
         import meritorder.state as state_module
@@ -1172,6 +1188,7 @@ async def main(seed: int) -> None:
     await demo.gpus()
     await demo.bills()
     await demo.evals()
+    await demo.pauses()
     await demo.live()
     print(f"{len(demo.store.ledger)} requests in {time.time() - t0:.1f}s", file=sys.stderr)
     answers = as_deployed(await demo.record())
