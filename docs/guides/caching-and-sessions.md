@@ -161,6 +161,38 @@ Results of the tools in `compression.model.skip_tools` are left exactly as they 
 goes through the rules: add the shell tool if your agents edit from it. Changing settings mid-session costs one cache
 miss.
 
+### Rules for commands
+
+`compression: {enabled: true, commands: true}` adds two rules for the output of test runners, compilers and linters. The
+gateway reads the command in the agent's tool call, so it works for Claude Code, Codex and pi with nothing to install.
+
+- **Runs of passing tests and build steps** become one line: `[93 lines of passing or skipped tests omitted by Merit
+  Order; ...]`. Failures and everything else stay.
+- **The same error in several places** becomes one line listing every place:
+  `error TS2304: Cannot find name 'foo'. [6 places: src/a.ts:1:5, 2:5, 3:5; src/b.ts:1:5, 2:5, 3:5]`.
+
+Both need three lines or more, and apply from 1,000 characters rather than `min_chars`. Measured on real output, with
+one failure in 120 tests or two errors in 72 places each:
+
+| Output | Characters | Less |
+|---|---|---|
+| `go test -v` | 6,078 → 282 | 95% |
+| `tsc` | 9,810 → 1,128 | 89% |
+| `node --test` | 9,406 → 1,101 | 88% |
+| `cargo test` | 3,952 → 901 | 77% |
+
+These were made to have a lot to remove. Quiet output (`pytest -q`) hardly changes, and tool output is only part of a
+prompt, most of it read from the cache, so expect a much smaller share off the bill.
+
+**Which commands.** pytest, unittest, jest, vitest, mocha, `node --test`, `go test|build|vet`, `cargo
+test|build|check|clippy`, `npm|pnpm|yarn|bun test|build|lint`, make, Maven, Gradle, dotnet, ctest, tsc, mypy, pyright, ruff,
+flake8, pylint, eslint, biome, golangci-lint, gcc, clang, javac and a few more, also through `uv run`, `npx`, `timeout` and
+the like. Every part of the command must be one of these or print next to nothing (`cd`, `echo`). A pipe to `tail`, `head`,
+`tee` or `cat` is fine. With any other (`grep`), or a quoted script, the general rules apply alone.
+
+**Getting the full output.** An agent puts `MERITORDER_RAW=1` before the command and runs it again; the first note in each
+result says so. No rule touches that result, whatever its length. The gateway keeps no copy to fetch.
+
 ### Model-based (LLMLingua-2)
 
 [LLMLingua-2](https://arxiv.org/abs/2403.12968) is a token classifier that labels each word keep or drop. It isn't
