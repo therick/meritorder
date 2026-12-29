@@ -81,7 +81,7 @@ resource "aws_iam_role_policy" "external_dns" {
 
 # The bedrock-mantle endpoint (the shipped `bedrock` backend) is its own IAM service; bedrock-runtime (the shipped
 # `bedrock-runtime` backend) is Bedrock's own, where a call through an inference profile needs the profile and the model in
-# every region it can run in. Not yet checked live: the account's Claude quota is 0 (docs/reference/live-checks.md). Batches on Bedrock need more: docs/guides/deployment.md, "Secrets".
+# every region it can run in. The same actions were checked live on an IAM user (docs/reference/live-checks.md). Batches on Bedrock need more: docs/guides/deployment.md, "Secrets".
 data "aws_iam_policy_document" "bedrock" {
   statement {
     actions = [

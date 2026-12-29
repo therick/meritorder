@@ -567,9 +567,10 @@ Bedrock has two endpoints, and each serves models the other doesn't. The shipped
   Service Quotas, and calls refused with "not available for this account". Ask AWS Sales for access and Support for the
   default quota. Until then requests go to the next route, and the gateway tries that model on Bedrock less and less
   often; `MERITORDER_BEDROCK=false` stops it trying.
-- **Opus 5.6 keeps your data for 30 days**, on every provider, unless Anthropic or AWS has confirmed you for zero
-  retention. On Bedrock you turn retention on for the account first, from the model's card in the AWS console; until
-  then AWS refuses the model. Teams that need zero retention should stay on Opus 5.5.
+- **Fable 5.2 and Opus 5.6 keep your data for 30 days**, on every provider, unless Anthropic or AWS has confirmed you
+  for zero retention. On Bedrock you turn retention on first, from the model's card in the AWS console, and it applies to
+  the whole account in that region. Until then AWS refuses the model ("data retention mode 'default' is not available")
+  and requests go to the next route. Teams that need zero retention should stay on Opus 5.5.
 - **Not on `bedrock-runtime`:** images and documents given by URL, Claude's own web search, and the Files API.
 
 <details><summary>Bucket permissions for batches</summary>

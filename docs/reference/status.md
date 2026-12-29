@@ -52,7 +52,7 @@ how to run each one.
 
 | Area | Not yet checked |
 |---|---|
-| Providers | Smoke test on both Bedrock endpoints (the account's Claude quota is 0), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai, MiniMax |
+| Providers | Claude Fable 5.2 on Bedrock (needs data retention turned on in the account), Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai, MiniMax |
 | Gemini | With a key and on Vertex: `thinkingLevel`, thought signatures, mid-stream errors |
 | Bills | Anthropic caching savings against an invoice; each provider's real cost data in Reports → Bills; a broken-off stream's estimate against the bill |
 | Batches | Each provider's real batch API (file shapes, Bedrock's S3 layout, Azure's v1 fields); vLLM preempting batch work |

@@ -128,9 +128,12 @@ async def test_http_errors(sent, kind, status, retryable):
 
 
 @pytest.mark.parametrize("c", [cfg(), cfg(flavor="standard", base_url="https://bedrock-mantle.us-east-1.api.aws/anthropic")])
-async def test_a_model_closed_to_the_account_is_skipped_alone(c):
-    said = "anthropic.claude-haiku-5-5 is not available for this account. You can explore other available models on Amazon Bedrock."
-    b = wire(c, Upstream(httpx.Response(403, json={"message": said})))
+@pytest.mark.parametrize("sent, said", [
+    (403, "anthropic.claude-haiku-5-5 is not available for this account. You can explore other available models on Amazon Bedrock."),
+    (400, "data retention mode 'default' is not available for this model"),
+])
+async def test_a_model_closed_to_the_account_is_skipped_alone(c, sent, said):
+    b = wire(c, Upstream(httpx.Response(sent, json={"message": said})))
     with pytest.raises(BackendError) as e:
         await b.send({"model": "global.anthropic.claude-haiku-5-5", "messages": []}, False, {})
     assert e.value.status == 404

@@ -4,9 +4,9 @@
 
 - Claude through Amazon Bedrock's `bedrock-runtime` endpoint (`flavor: bedrock-runtime`, the shipped `bedrock-runtime`
   backend): Sonnet, Haiku and Fable, which `bedrock-mantle` doesn't serve, and Opus 5.6 and Sonnet 5.6 once you route to
-  them ([deployment guide](docs/guides/deployment.md#claude-on-bedrock)). Tested against a fake
-  endpoint; on AWS itself only signing, errors and the model list are checked so far. A model AWS hasn't opened to the
-  account is skipped alone, on both Bedrock backends. `MERITORDER_BEDROCK=false` turns off both Bedrock backends.
+  them ([deployment guide](docs/guides/deployment.md#claude-on-bedrock)). Checked live with
+  Sonnet 5.5 and Haiku 5.5. A model AWS hasn't opened to the account, or that needs its data retention turned on (Fable
+  5.2, Opus 5.6), is skipped alone, on both Bedrock backends. `MERITORDER_BEDROCK=false` turns off both Bedrock backends.
 - Ready for Claude Opus 5.6 and Sonnet 5.6: thinking turned off becomes low effort on both, and their
   `schema_enforcement_failed` stop reaches OpenAI clients as `length`, never as a finished tool call. The shipped routes
   still name 5.5.
