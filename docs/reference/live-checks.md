@@ -49,7 +49,8 @@ tool call with its arguments, and a `message_stop` event.
 
 | Backend | Turn it on | Note |
 |---|---|---|
-| `bedrock` | `AWS_PROFILE`/`AWS_REGION` or `AWS_BEARER_TOKEN_BEDROCK`, and `MERITORDER_BEDROCK=true` | Blocked until AWS restores the Claude quota (the support case) |
+| `bedrock` | `AWS_PROFILE`/`AWS_REGION` or `AWS_BEARER_TOKEN_BEDROCK`, and `MERITORDER_BEDROCK=true` | Blocked: AWS answers "not available for this account", and the Claude quota is 0 (AWS support cases opened 29 December) |
+| `bedrock-runtime` | The same, with `bedrock:InvokeModel` and `InvokeModelWithResponseStream` allowed | Blocked the same way: signing and the error are checked against AWS, a reply isn't. Also check a cache read on a second turn (the marker goes on the last block here), and that a mid-stream error arrives as an `error` event |
 | `vertex` (Claude) | `GOOGLE_CLOUD_PROJECT`, ADC or `GOOGLE_APPLICATION_CREDENTIALS`, `MERITORDER_VERTEX=true` | A 429 means no Model Garden quota for Claude yet |
 | `gemini` | `GEMINI_API_KEY` | Has embedding routes too |
 | `xai` | `XAI_API_KEY` | One route: `grok` |
@@ -498,7 +499,7 @@ Found while writing this runbook. Each needs a change before its check can run, 
 
 | Check | What's missing |
 |---|---|
-| Bedrock (smoke test, batches) | The account's Claude quota is 0; waiting on the AWS support case |
+| Bedrock (smoke test, batches) | AWS hasn't opened the Claude 5 models to the account, and their quota is 0; waiting on AWS (support cases opened 29 December) |
 | DeepSeek, Moonshot, Z.ai, MiniMax | No model routes on these backends; add them after `meritorder models discover` |
 | Jina | No rerank route |
 | Judges against people | Judged labels are only compared with outcome signals; nothing records a person's label |

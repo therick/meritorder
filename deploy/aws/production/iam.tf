@@ -79,8 +79,9 @@ resource "aws_iam_role_policy" "external_dns" {
 
 # ------------------------------------------------------------------ Merit Order: Claude on Bedrock without a key
 
-# The bedrock-mantle endpoint (the shipped `bedrock` backend) is its own IAM service. Not yet checked live: the account's
-# Claude quota is 0 (docs/reference/live-checks.md). Batches on Bedrock need more: docs/guides/deployment.md, "Secrets".
+# The bedrock-mantle endpoint (the shipped `bedrock` backend) is its own IAM service; bedrock-runtime (the shipped
+# `bedrock-runtime` backend) is Bedrock's own, where a call through an inference profile needs the profile and the model in
+# every region it can run in. Not yet checked live: the account's Claude quota is 0 (docs/reference/live-checks.md). Batches on Bedrock need more: docs/guides/deployment.md, "Secrets".
 data "aws_iam_policy_document" "bedrock" {
   statement {
     actions = [
@@ -90,6 +91,14 @@ data "aws_iam_policy_document" "bedrock" {
       "bedrock-mantle:ListModels",
     ]
     resources = ["arn:${local.partition}:bedrock-mantle:${var.region}:${local.account}:project/*"]
+  }
+  statement {
+    actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = [
+      "arn:${local.partition}:bedrock:${var.region}:${local.account}:inference-profile/*.anthropic.claude-*",
+      "arn:${local.partition}:bedrock:*::foundation-model/anthropic.claude-*",
+      "arn:${local.partition}:bedrock:::foundation-model/anthropic.claude-*", # global profiles name no region
+    ]
   }
 }
 

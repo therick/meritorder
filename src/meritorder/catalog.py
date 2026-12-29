@@ -28,8 +28,9 @@ OPENROUTER_RERANK = "https://openrouter.ai/api/v1/rerank/models"
 OPENROUTER_IMAGE_ENDPOINTS = "https://openrouter.ai/api/v1/images/models/{id}/endpoints"  # an image model's providers and prices
 LITELLM_PRICES = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 DISAGREE = 0.02  # first-party list prices that differ from OpenRouter's by more than this are flagged
-# LiteLLM's key prefix for each provider API, by the backend's host (Anthropic, OpenAI and Bedrock use bare ids).
-_PREFIXES = [("anthropic.com", ""), ("bedrock", ""), ("api.openai.com", ""), ("mistral.ai", "mistral/"), ("deepseek.com", "deepseek/"),
+# LiteLLM's key prefix for each provider API, by the backend's host (Anthropic, OpenAI and Bedrock use bare ids). Bedrock
+# charges 10% more in one region (bedrock-mantle, or a us. profile) than through a global. profile.
+_PREFIXES = [("anthropic.com", ""), ("bedrock-mantle", "bedrock_mantle/"), ("bedrock", ""), ("api.openai.com", ""), ("mistral.ai", "mistral/"), ("deepseek.com", "deepseek/"),
              ("moonshot", "moonshot/"), ("z.ai", "zai/"), ("minimax", "minimax/"), ("x.ai", "xai/"), ("groq.com", "groq/"),
              ("generativelanguage.googleapis.com", "gemini/"), ("api.cohere.com", ""), ("voyageai.com", "voyage/"), ("jina.ai", "")]
 _TIER = re.compile(r"(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost_above_1hr"
@@ -495,6 +496,16 @@ async def discover(cfg: Config, backends: dict) -> dict[str, list[str] | str]:
             if backend.kind == "mock" or backend.cfg.flavor == "vertex":
                 continue
             base = backend.cfg.base_url.rstrip("/")
+            if backend.cfg.flavor == "bedrock-runtime":  # what it runs is listed by Bedrock's control plane
+                url = f"{base.replace('bedrock-runtime', 'bedrock', 1)}/inference-profiles?maxResults=1000&type=SYSTEM_DEFINED"
+                try:
+                    resp = await client.get(url, headers=await backend.auth.apply("GET", url, {}, b""))
+                    out[name] = (sorted(p["inferenceProfileId"] for p in resp.json().get("inferenceProfileSummaries") or []
+                                        if ".anthropic." in p.get("inferenceProfileId", ""))
+                                 if resp.status_code == 200 else f"HTTP {resp.status_code}: {resp.text[:200]}")
+                except Exception as e:  # report and keep going
+                    out[name] = f"{type(e).__name__}: {e}"
+                continue
             gemini = backend.cfg.api == "gemini"  # the Gemini API lists {"models": [{"name": "models/<id>"}]}, 50 a page by default
             url = f"{base}/v1/models" if backend.format == "anthropic" else f"{base}/models?pageSize=1000" if gemini else f"{base}/models"
             headers = {"anthropic-version": "2023-06-01"} if backend.format == "anthropic" else {}

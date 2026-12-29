@@ -243,7 +243,7 @@ object (a content part), not null`), in the client's error format.
   parameters) is asked for in words at the end of the system prompt instead. So is `json_object` or a schema-less
   `json_schema`: an instruction, not a guarantee. A Responses `text.format` is carried the same way. Which models give
   structured output: [routing](../guides/routing.md#requests-for-structured-output).
-- **Forced tool choice.** Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 refuse a forced choice,
+- **Forced tool choice.** Claude Opus and Sonnet 5.5 and 5.6, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 refuse a forced choice,
   as does any model with manual (`enabled`) thinking. There the choice becomes `auto` plus a line in the system prompt
   saying which tool to call, as Anthropic suggests. Opus 5 and Haiku 5.5 take it. `parallel_tool_calls: false` and
   `disable_parallel_tool_use` map to each other.
@@ -256,7 +256,7 @@ out for those backends.
 
 | Reply | Claude backend, OpenAI client | OpenAI-format backend, Anthropic client | Chat backend, Responses client |
 |---|---|---|---|
-| Stop reason | `refusal` → `content_filter`, `tool_use` → `tool_calls` | `tool_use` whenever tools were called; `refusal` → text with `stop_reason: refusal` | `content_filter`, `length` → `incomplete` |
+| Stop reason | `refusal` → `content_filter`, `tool_use` → `tool_calls`, `schema_enforcement_failed` → `length` | `tool_use` whenever tools were called; `refusal` → text with `stop_reason: refusal` | `content_filter`, `length` → `incomplete` |
 | Refusal | | | A `refusal` content part |
 | Usage | `thinking_tokens` → `reasoning_tokens` | | `cached_tokens`, `cache_write_tokens`, `reasoning_tokens` |
 | Error in the stream | Error chunk, then `[DONE]` | `error` event ends the stream | `error`, then `response.failed` |
@@ -268,8 +268,9 @@ out for those backends.
   batch lines.
 - **Claude across platforms.** Failover can move a session between Anthropic's API, Bedrock and Vertex AI. Thinking
   blocks go back as they came; a block the new account can't read is dropped by the API without error. Blocks from
-  Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 work only in the account that made them. Bedrock is called through
-  `bedrock-mantle`, which accepts the top-level `cache_control` marker.
+  Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 work only in the account that made them. Bedrock's
+  `bedrock-mantle` accepts the top-level `cache_control` marker; on `bedrock-runtime`, which doesn't, the gateway puts it
+  on the last block instead.
 - **`/v1/messages/count_tokens`** refuses an unconfigured model (404); `auto` counts for the team's models, and the
   prompt goes only to a backend the [data policy](../guides/security.md) allows, else the gateway estimates.
 

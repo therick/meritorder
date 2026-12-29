@@ -27,6 +27,8 @@ STOP_A2O = {
     "tool_use": "tool_calls",
     "pause_turn": "stop",
     "refusal": "content_filter",
+    # Claude 5.6: the output never matched the schema. What came is incomplete, and a tool call in it mustn't run.
+    "schema_enforcement_failed": "length",
 }
 STOP_O2A = {
     "stop": "end_turn",

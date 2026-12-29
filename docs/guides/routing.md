@@ -602,7 +602,8 @@ would also match `gpt-6-astra-mini` and answer it at the flagship's price.
 
 Settings the current version refuses are fitted to it (`formats/thinking.py`): an old thinking budget becomes adaptive
 thinking with an effort from the budget (under 4,096 `low`, 16,384 `medium`, 32,768 `high`, else `xhigh`);
-`thinking: {type: disabled}` becomes `between_tools` on Sonnet 5.5 and low effort on Fable and Opus 5.5.
+`thinking: {type: disabled}` becomes `between_tools` on Sonnet 5.5, and low effort on Fable, Opus 5.5 and the 5.6 models,
+which always think.
 
 ### Images, PDFs and audio in a chat
 

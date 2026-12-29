@@ -116,8 +116,11 @@ def make_auth(spec: BackendAuth) -> BackendAuthProvider:
         return ApiKeyAuth(spec)
     if spec.type == "aws_sigv4":
         # Like the official SDKs: a Bedrock bearer token takes priority over the AWS credential chain.
-        if (spec.service or "bedrock-mantle") == "bedrock-mantle" and os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
-            return ApiKeyAuth(BackendAuth(type="api_key", header="x-api-key", value_env="AWS_BEARER_TOKEN_BEDROCK"))
+        if os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
+            if (spec.service or "bedrock-mantle") == "bedrock-mantle":
+                return ApiKeyAuth(BackendAuth(type="api_key", header="x-api-key", value_env="AWS_BEARER_TOKEN_BEDROCK"))
+            if spec.service == "bedrock":  # bedrock-runtime takes it as a bearer token
+                return ApiKeyAuth(BackendAuth(type="api_key", value_env="AWS_BEARER_TOKEN_BEDROCK"))
         return SigV4Auth(spec)
     if spec.type == "azure_ad":
         return AzureADAuth(spec)

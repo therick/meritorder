@@ -12,9 +12,11 @@ from urllib.parse import quote
 
 import httpx
 
+from ..cache_shaping import explicit_marker
 from ..config import BackendConfig
 from ..containers import valid_id
 from ..formats import gemini_upstream as gemini
+from ..formats.aws_events import iter_aws_events
 from ..formats.assemble import anthropic_message, openai_completion, plain_content
 from ..formats.responses_upstream import PROVIDER_CHAIN, chat_to_responses_request, responses_to_chat_completion, to_chat_stream
 from ..formats.sse import event, iter_sse
@@ -142,6 +144,16 @@ class HTTPBackend(Backend):
     async def close(self) -> None:
         await self.pools.aclose()
 
+    def _status(self, resp: httpx.Response, raw: bytes) -> int:
+        """An error answer's status, as the gateway counts it."""
+        return resp.status_code
+
+    def _streams(self, content_type: str) -> bool:
+        return "event-stream" in content_type
+
+    def _events(self, chunks):
+        return iter_sse(chunks)
+
     async def _post(self, url: str, body: dict, headers: dict[str, str], stream: bool, assemble: bool = False) -> UpstreamResponse:
         """``assemble``: a stream the gateway will read whole (see ``_collect``), so a provider that answers it with
         something other than an event stream (a JSON body, often an error reported with status 200) is read as the
@@ -181,16 +193,17 @@ class HTTPBackend(Backend):
                 err_body = json.loads(raw)
             except json.JSONDecodeError:
                 err_body = None
+            status = self._status(resp, raw)
             raise BackendError(
-                resp.status_code,
+                status,
                 f"{self.name}: {_error_message(err_body, raw)}",
                 body=err_body if isinstance(err_body, dict) else None,
                 said=_said(err_body, raw),
-                retryable=resp.status_code in RETRYABLE_STATUS,
+                retryable=status in RETRYABLE_STATUS,
                 retry_after=retry_after(resp.headers),
             )
         headers_out = {k.lower(): v for k, v in resp.headers.items()}
-        if stream and assemble and "event-stream" not in headers_out.get("content-type", ""):
+        if stream and assemble and not self._streams(headers_out.get("content-type", "")):
             stream = False
             try:
                 raw = await read_capped(resp, self.name)
@@ -199,7 +212,7 @@ class HTTPBackend(Backend):
             finally:
                 await resp.aclose()
         elif stream:
-            events = iter_sse(capped(resp.aiter_bytes(), self.name))
+            events = self._events(capped(resp.aiter_bytes(), self.name))
             return UpstreamResponse(resp.status_code, headers_out, events=_plain_events(events) if self.format == "openai" else events,
                                     _close=resp.aclose)
         try:
@@ -331,8 +344,35 @@ class HTTPBackend(Backend):
         return UpstreamResponse(resp.status, resp.headers, body=body)
 
 
+# Bedrock's InvokeModel says more in the exception's name than in its status: a quota used up is a 400 there, and a model
+# that failed at its end a 424, neither of which would be tried elsewhere.
+_BEDROCK_STATUS = {"servicequotaexceededexception": 429, "modelerrorexception": 502}
+
+
 class AnthropicBackend(HTTPBackend):
-    """Anthropic Messages API: Anthropic, Claude in Amazon Bedrock, Foundry, Vertex AI."""
+    """Anthropic Messages API: Anthropic, Claude in Amazon Bedrock, Foundry, Vertex AI. With ``flavor: bedrock-runtime``,
+    Bedrock's InvokeModel: the same body with the model in the URL, the version and betas in the body, and AWS's framing
+    around the stream's events (formats/aws_events.py)."""
+
+    @property
+    def _runtime(self) -> bool:
+        return self.cfg.flavor == "bedrock-runtime"
+
+    def _status(self, resp: httpx.Response, raw: bytes) -> int:
+        # Bedrock's answer for a model AWS hasn't opened to the account (29 December 2026, a 403): about that model, not the
+        # credentials, so only it is skipped here.
+        if resp.status_code == 403 and "bedrock" in self.cfg.base_url and b"not available for this account" in raw:
+            return 404
+        if self._runtime:
+            kind = resp.headers.get("x-amzn-errortype", "").split(":")[0].rsplit("#", 1)[-1].lower()
+            return _BEDROCK_STATUS.get(kind, 502 if resp.status_code == 424 else resp.status_code)
+        return resp.status_code
+
+    def _streams(self, content_type: str) -> bool:
+        return "eventstream" in content_type if self._runtime else super()._streams(content_type)
+
+    def _events(self, chunks):
+        return iter_aws_events(chunks, self.name) if self._runtime else super()._events(chunks)
 
     def _base(self, base_url: str | None = None) -> str:
         return (base_url or self.cfg.base_url).rstrip("/")
@@ -345,11 +385,13 @@ class AnthropicBackend(HTTPBackend):
             )
             method = "streamRawPredict" if stream else "rawPredict"
             return f"{host}/v1/projects/{self.cfg.project}/locations/{region}/publishers/anthropic/models/{model}:{method}"
+        if self._runtime:  # quoted whole: an ARN has slashes, and older ids a colon
+            return f"{self._base(base_url)}/model/{quote(model, safe='')}/{'invoke-with-response-stream' if stream else 'invoke'}"
         return f"{self._base(base_url)}/v1/messages"
 
     def _headers(self, client_headers: dict[str, str]) -> dict[str, str]:
         out: dict[str, str] = {}
-        if self.cfg.flavor != "vertex":
+        if self.cfg.flavor == "standard":
             out["anthropic-version"] = self.cfg.anthropic_version or client_headers.get("anthropic-version") or "2023-06-01"
         beta = client_headers.get("anthropic-beta")
         if beta and self.cfg.forward_anthropic_beta:
@@ -367,17 +409,22 @@ class AnthropicBackend(HTTPBackend):
             body.pop("model", None)
             body["anthropic_version"] = "vertex-2023-10-16"
         long = not stream and body.get("max_tokens") is not None and runs_long(body["max_tokens"])  # the gateway always sets it
-        if stream or long:
+        if (stream or long) and not self._runtime:
             body["stream"] = True
         else:
             body.pop("stream", None)
         hdrs = {**self._headers(headers), **({"x-session-id": session_tag} if session_tag else {})}
+        if self._runtime:
+            body.pop("model", None)
+            body = {"anthropic_version": self.cfg.anthropic_version or "bedrock-2023-05-31", **explicit_marker(body)}
+            if beta := hdrs.pop("anthropic-beta", None):
+                body["anthropic_beta"] = list(dict.fromkeys([*(body.get("anthropic_beta") or []), *(b.strip() for b in beta.split(","))]))
         resp = await self._post(self._url(model, stream or long, base_url), body, hdrs, stream or long, assemble=long)
         return await self._collect(resp) if long and resp.events is not None else resp
 
     async def count_tokens(self, body, headers):
-        if self.cfg.flavor == "vertex":
-            return None
+        if self.cfg.flavor != "standard":
+            return None  # Vertex AI has none, and Bedrock's CountTokens isn't documented for the current models' profiles
         keep = ("model", "messages", "system", "tools", "tool_choice", "thinking")
         payload = {k: body[k] for k in keep if k in body}
         resp = await self._post(f"{self._base()}/v1/messages/count_tokens", payload, self._headers(headers), False)
