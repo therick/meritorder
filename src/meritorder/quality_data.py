@@ -78,8 +78,8 @@ def model_keys(m: ModelConfig) -> list[str]:
     for r in m.routes:
         ident = r.price_key or r.model
         names.append(ident.rsplit("/", 1)[-1])
-        if ident.startswith("anthropic."):  # Bedrock ids
-            names.append(ident.split(".", 1)[1])
+        if (m_ := re.match(r"(?:[a-z-]+\.)?anthropic\.(.+)", ident)):  # Bedrock ids, with or without a profile's region
+            names.append(m_.group(1))
     if m.hf_id:
         names.append(m.hf_id.rsplit("/", 1)[-1])
     names += [a.rsplit("/", 1)[-1] for a in m.aliases if "*" not in a and "?" not in a]

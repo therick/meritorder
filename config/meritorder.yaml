@@ -104,6 +104,18 @@ backends:
     cache_ttl_seconds: 3600
     auth: {type: aws_sigv4, service: bedrock-mantle, region: "${AWS_REGION:-us-east-1}", profile: "${AWS_PROFILE:-}"}
 
+  bedrock-runtime:              # Claude through Bedrock's InvokeModel: the models bedrock-mantle doesn't serve
+    # `meritorder models discover --backend bedrock-runtime` lists the ids. global. runs in any AWS region at the list
+    # price; us. (or eu., where there is one) stays in that geography for 10% more. Opus 5.6 is only here, and AWS
+    # refuses it until the account turns on 30-day data retention (docs/guides/deployment.md, "Claude on Bedrock").
+    enabled: ${MERITORDER_BEDROCK:-true}
+    format: anthropic
+    flavor: bedrock-runtime
+    base_url: https://bedrock-runtime.${AWS_REGION:-us-east-1}.amazonaws.com
+    forward_anthropic_beta: false
+    cache_ttl_seconds: 3600
+    auth: {type: aws_sigv4, service: bedrock, region: "${AWS_REGION:-us-east-1}", profile: "${AWS_PROFILE:-}"}
+
   foundry-claude:               # Claude in Microsoft Foundry
     enabled: ${MERITORDER_FOUNDRY_CLAUDE:-true}   # false until the Claude deployments exist
     format: anthropic
@@ -287,6 +299,7 @@ models:
     quality: {coding: 5, general: 5}
     routes:
       - {backend: anthropic, model: claude-fable-5-2}
+      - {backend: bedrock-runtime, model: global.anthropic.claude-fable-5-2}
       - {backend: foundry-claude, model: claude-fable-5-2}
       - {backend: vertex, model: claude-fable-5-2}
       - {backend: openrouter, model: anthropic/claude-fable-5.2}
@@ -308,6 +321,7 @@ models:
     quality: {coding: 5, general: 4}
     routes:
       - {backend: anthropic, model: claude-sonnet-5-5}
+      - {backend: bedrock-runtime, model: global.anthropic.claude-sonnet-5-5}
       - {backend: foundry-claude, model: claude-sonnet-5-5}
       - {backend: vertex, model: claude-sonnet-5-5}
       - {backend: openrouter, model: anthropic/claude-sonnet-5.5}
@@ -322,6 +336,7 @@ models:
     quality_override: {coding: 3.0}
     routes:
       - {backend: anthropic, model: claude-haiku-5-5}
+      - {backend: bedrock-runtime, model: global.anthropic.claude-haiku-5-5}
       - {backend: foundry-claude, model: claude-haiku-5-5}
       - {backend: vertex, model: claude-haiku-5-5}
       - {backend: openrouter, model: anthropic/claude-haiku-5.5}

@@ -53,7 +53,7 @@ Each row is the router's own estimate (`Router.estimate`). Sonnet's prices: inpu
 $2.50, 1-hour write $4, output $10 per million tokens. The estimates count a pause of 5 to 60 minutes on one later turn
 in ten (decision 60), which is why Haiku's 1-hour cache on the direct backends wins. Haiku is about 19 times cheaper than
 Sonnet here. A level-4 agent task ("fix the race condition") with 80,000 tokens goes to GPT-6.1 Terra at $0.116 for
-three turns, against $0.499 on Claude Opus 5.5 through Anthropic, Bedrock, Vertex or Foundry. A request that names a
+three turns, against $0.499 on Claude Opus 5.5 through Anthropic, Vertex or Foundry. A request that names a
 model always gets that model; Merit Order only picks the cheapest of its routes.
 
 ### Sticky sessions and prompt caching

@@ -87,6 +87,40 @@ def shape_anthropic(body: dict, backend: BackendConfig, later_turn: bool = False
     return True
 
 
+_UNMARKED = ("thinking", "redacted_thinking")  # blocks that can't carry a marker
+
+
+def _mark_last(content: Any, cc: dict) -> Any:
+    """``content`` with the marker on its last block that can carry one; None when none can."""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content, "cache_control": cc}] if content.strip() else None
+    if not isinstance(content, list):
+        return None
+    for i in range(len(content) - 1, -1, -1):
+        b = content[i]
+        if not isinstance(b, dict) or b.get("type") in _UNMARKED or (b.get("type") == "text" and not str(b.get("text") or "").strip()):
+            continue
+        return content if "cache_control" in b else [*content[:i], {**b, "cache_control": cc}, *content[i + 1:]]
+    return None
+
+
+def explicit_marker(body: dict) -> dict:
+    """The request with its top-level ``cache_control`` (automatic caching) as a marker on the last block that can carry
+    one, which is where automatic caching puts it: Bedrock's InvokeModel takes only markers on blocks. The caller's
+    messages aren't changed."""
+    cc = body.get("cache_control")
+    out = {k: v for k, v in body.items() if k != "cache_control"}
+    if not isinstance(cc, dict):
+        return out
+    messages = out.get("messages") or []
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if isinstance(m, dict) and (marked := _mark_last(m.get("content"), cc)) is not None:
+            out["messages"] = [*messages[:i], {**m, "content": marked}, *messages[i + 1:]]
+            return out
+    return out
+
+
 def shape_openai(body: dict, backend: BackendConfig, session_id: str, later_turn: bool = False) -> bool:
     """OpenAI-style caching is automatic; a stable cache key improves hit rates. Claude through OpenRouter
     is the exception: it gets the same automatic-caching marker as the Anthropic API.

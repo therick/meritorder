@@ -83,11 +83,41 @@
       "output": 0.0,
       "source": "litellm"
     },
-    "bedrock:anthropic.claude-opus-5-5": {
-      "input": 4.0,
-      "output": 20.0,
+    "bedrock-runtime:global.anthropic.claude-fable-5-2": {
+      "input": 8.0,
+      "output": 40.0,
       "cache_read": 0.2,
-      "cache_write": 5.0,
+      "cache_write": 10.0,
+      "source": "litellm"
+    },
+    "bedrock-runtime:global.anthropic.claude-haiku-5-5": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_read": 0.01,
+      "cache_write": 0.125,
+      "tiers": [
+        {
+          "above": 100000,
+          "input": 0.5,
+          "output": 2.5,
+          "cache_write": 0.625,
+          "cache_read": 0.05
+        }
+      ],
+      "source": "litellm"
+    },
+    "bedrock-runtime:global.anthropic.claude-sonnet-5-5": {
+      "input": 2.0,
+      "output": 10.0,
+      "cache_read": 0.1,
+      "cache_write": 2.5,
+      "source": "litellm"
+    },
+    "bedrock:anthropic.claude-opus-5-5": {
+      "input": 4.4,
+      "output": 22.0,
+      "cache_read": 0.22,
+      "cache_write": 5.5,
       "source": "litellm"
     },
     "cohere:rerank-v5.0-fast": {

@@ -63,7 +63,7 @@ async def test_bedrock_bearer_token_takes_priority(no_aws, monkeypatch):
     # Only for the Bedrock (Mantle) service: other services still sign.
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
-    assert isinstance(make_auth(BackendAuth(type="aws_sigv4", service="bedrock")), SigV4Auth)
+    assert isinstance(make_auth(BackendAuth(type="aws_sigv4", service="s3")), SigV4Auth)
 
 
 def test_sigv4_without_credentials_is_unavailable(no_aws):

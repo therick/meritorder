@@ -1,12 +1,15 @@
 """A request's thinking settings, fitted to the Claude model it's sent to.
 
 Clients written for older Claude models send ``thinking: {type: "enabled", budget_tokens: N}``, which the current models
-refuse with a 400 (Claude API reference, read 22 November 2026):
+refuse with a 400 (Claude API reference, read 22 November 2026; the 5.6 models, 29 December):
 
-* ``budget_tokens`` is rejected by Fable 5/5.1/5.2 and Mythos, Opus 5.5, 5, 4.8 and 4.7, Sonnet 5.5 and 5, and Haiku 5.5.
+* ``budget_tokens`` is rejected by Fable 5/5.1/5.2 and Mythos, Opus 5.6, 5.5, 5, 4.8 and 4.7, Sonnet 5.6, 5.5 and 5, and
+  Haiku 5.5.
   Opus 4.6 and Sonnet 4.6 still take it (deprecated); Haiku 4.5 and older need it.
-* ``{type: "disabled"}`` is rejected by Fable and Mythos, Opus 5.5 and Sonnet 5.5 (whose way to turn thinking off is
-  ``{type: "between_tools"}``, at effort high or below), and by Haiku 5.5 and Opus 5 at effort xhigh or max.
+* ``{type: "disabled"}`` is rejected by Fable and Mythos, Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, and by Haiku 5.5 and Opus 5
+  at effort xhigh or max.
+* ``{type: "between_tools"}`` is Sonnet 5.5's way to turn thinking off, at effort high or below. No other model takes it:
+  Sonnet 5.6 always thinks.
 
 So a request for an older model's settings, sent to a current model (routing.upgrade_versions, or a client that never
 updated), would fail. Here ``enabled`` becomes ``adaptive``, its budget becoming an effort when the request names none, and
@@ -84,9 +87,10 @@ def fit_thinking(up: dict, model_id: str, levels: list[str]) -> str | None:
             up["output_config"] = {**config, "effort": e}
             return f"thinking budget {thinking.get('budget_tokens')} sent as adaptive thinking at effort {e}"
         return "thinking budget sent as adaptive thinking"
-    if kind == "disabled" and disabled_refused(model_id, effort):
-        v = _version(model_id)
-        if v and v[0] == "sonnet" and effort not in ("xhigh", "max"):
+    v = _version(model_id)
+    only_sonnet = v == ("sonnet", 5, 5)
+    if (kind == "disabled" and disabled_refused(model_id, effort)) or (kind == "between_tools" and v and not only_sonnet):
+        if only_sonnet and effort not in ("xhigh", "max"):
             up["thinking"] = {"type": "between_tools"}
             return "thinking off sent as between_tools"
         up.pop("thinking", None)

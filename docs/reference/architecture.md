@@ -94,7 +94,7 @@ every backend speaks one of two formats:
 
 | Format | Backends |
 |---|---|
-| **Anthropic Messages** | Anthropic, Claude on Bedrock (Anthropic-compatible endpoint), Vertex AI and Foundry |
+| **Anthropic Messages** | Anthropic, Claude on Bedrock (`bedrock-mantle`, and `bedrock-runtime` through InvokeModel), Vertex AI and Foundry |
 | **OpenAI-compatible** | OpenAI (Responses API: `api: responses`), Azure OpenAI, Gemini on Vertex AI or the Gemini API (native: `api: gemini`), OpenRouter, xAI, DeepSeek, Mistral, Moonshot, Z.ai, MiniMax, vLLM, SGLang, most others |
 
 - **Same format: pass through.** Only the model id, output limit, effort and cache markers change. Fields the gateway

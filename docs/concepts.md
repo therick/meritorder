@@ -176,7 +176,7 @@ A level-4 agent task ("fix the race condition"), 80,000 tokens in:
 |---|---|---|---|---|
 | **GPT-6.1 Terra (Azure, OpenAI)** | 4.2 | $0.074 | $0.009, then $0.016 | **$0.116** |
 | Gemini 4 Carbon (Vertex, OpenRouter) | 4.4 | $0.148 | $0.018, then $0.033 | $0.231 |
-| Claude Opus 5.5 (Anthropic, Bedrock, Vertex, Foundry) | 4.1 | $0.374 | $0.038, then $0.044 | $0.499 |
+| Claude Opus 5.5 (Anthropic, Vertex, Foundry) | 4.1 | $0.374 | $0.038, then $0.044 | $0.499 |
 | Claude Opus 5.5 (OpenRouter) | 4.1 | $0.374 | $0.038, then $0.075 | $0.562 |
 
 "Then" is the later turns: on the direct Claude backends at the 1-hour write price, elsewhere with a tenth of a

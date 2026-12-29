@@ -542,13 +542,35 @@ Any long random string works for these keys: `openssl rand -base64 32`.
 
 | Models | Config | Identity |
 |---|---|---|
-| Claude on Bedrock | `auth: {type: aws_sigv4, service: bedrock-mantle, region: …}` | IRSA or EKS Pod Identity, allowed to invoke the models |
+| Claude on Bedrock | `auth: {type: aws_sigv4, service: bedrock-mantle, region: …}`, or `service: bedrock` on `bedrock-runtime` | IRSA or EKS Pod Identity, allowed to invoke the models ([below](#claude-on-bedrock)) |
 | Claude and Gemini on Vertex | `auth: {type: google}` | GKE Workload Identity with `roles/aiplatform.user` |
 | Azure OpenAI, Foundry | `auth: {type: azure_ad}` | AKS Workload Identity with *Cognitive Services OpenAI User* |
 
 In Helm, put the identity on `serviceAccount.annotations` (AKS also needs `podLabels: {azure.workload.identity/use:
 "true"}`). Third-party providers (Anthropic direct, OpenAI, the Gemini API, OpenRouter, xAI, DeepSeek, Moonshot, Z.ai,
 MiniMax, Mistral) always need a key.
+
+#### Claude on Bedrock
+
+Bedrock has two endpoints, and each serves models the other doesn't. The shipped config has a backend for each.
+
+| | `bedrock` (`bedrock-mantle`) | `bedrock-runtime` (`flavor: bedrock-runtime`) |
+|---|---|---|
+| Shipped routes | Opus | Sonnet, Haiku, Fable |
+| Opus 5.6, Sonnet 5.6 | No | Yes |
+| Model id | `anthropic.claude-opus-5-5` | `global.anthropic.claude-sonnet-5-5`, or `us.` to stay in the US |
+| Price | List price + 10% | `global.` list price; `us.` + 10% |
+| Token counting | Bedrock counts | The gateway estimates |
+| IAM actions | `bedrock-mantle:CreateInference`, `CountTokens`, `GetModel`, `ListModels` | `bedrock:InvokeModel`, `InvokeModelWithResponseStream`, on the inference profile and on the model in every region it runs in; `bedrock:ListInferenceProfiles` for `models discover` |
+
+- **Access.** AWS may not have opened the newest models to your account. The signs are a quota of 0 tokens a minute in
+  Service Quotas, and calls refused with "not available for this account". Ask AWS Sales for access and Support for the
+  default quota. Until then requests go to the next route, and the gateway tries that model on Bedrock less and less
+  often; `MERITORDER_BEDROCK=false` stops it trying.
+- **Opus 5.6 keeps your data for 30 days**, on every provider, unless Anthropic or AWS has confirmed you for zero
+  retention. On Bedrock you turn retention on for the account first, from the model's card in the AWS console; until
+  then AWS refuses the model. Teams that need zero retention should stay on Opus 5.5.
+- **Not on `bedrock-runtime`:** images and documents given by URL, Claude's own web search, and the Files API.
 
 <details><summary>Bucket permissions for batches</summary>
 

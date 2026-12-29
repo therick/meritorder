@@ -43,13 +43,14 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
         )}
         {(b.format === "anthropic" || b.api === "gemini") && (
           <Select {...lbl("Flavor", H.flavor)} allowDeselect={false} value={b.flavor ?? "standard"} onChange={(v) => set(["flavor"], v === "standard" ? undefined : v)}
-            data={[{ value: "standard", label: b.api === "gemini" ? "Standard (the Gemini API)" : "Standard (Anthropic, Bedrock, Foundry)" },
-              { value: "vertex", label: "Vertex AI" }]} />
+            data={[{ value: "standard", label: b.api === "gemini" ? "Standard (the Gemini API)" : "Standard (Anthropic, Bedrock's bedrock-mantle, Foundry)" },
+              { value: "vertex", label: "Vertex AI" },
+              ...(b.format === "anthropic" ? [{ value: "bedrock-runtime", label: "Amazon Bedrock InvokeModel (bedrock-runtime)" }] : [])]} />
         )}
       </SimpleGrid>
       {kind !== "mock" && b.flavor !== "vertex" && (
         <Txt label="Base URL" value={b.base_url} onChange={(v) => set(["base_url"], v)} mono help={H.base_url}
-          placeholder={b.format === "anthropic" ? "https://api.anthropic.com" : b.api === "gemini" ? "https://generativelanguage.googleapis.com/v1beta" : "https://openrouter.ai/api/v1"}
+          placeholder={b.flavor === "bedrock-runtime" ? "https://bedrock-runtime.us-east-1.amazonaws.com" : b.format === "anthropic" ? "https://api.anthropic.com" : b.api === "gemini" ? "https://generativelanguage.googleapis.com/v1beta" : "https://openrouter.ai/api/v1"}
           description="May use ${ENV} references. For self-hosted backends started by SkyPilot, leave blank." />
       )}
       {b.flavor === "vertex" && (
@@ -76,7 +77,7 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
           )}
           {authType === "aws_sigv4" && (
             <SimpleGrid cols={3}>
-              <Txt label="Service" value={auth.service} onChange={(v) => set(["auth", "service"], v)} placeholder="bedrock-mantle" help={H.aws_service} />
+              <Txt label="Service" value={auth.service} onChange={(v) => set(["auth", "service"], v)} placeholder={b.flavor === "bedrock-runtime" ? "bedrock" : "bedrock-mantle"} help={H.aws_service} />
               <Txt label="Region" value={auth.region} onChange={(v) => set(["auth", "region"], v)} placeholder="${AWS_REGION:-us-east-1}" mono help={H.aws_region} />
               <Txt label="Profile" value={auth.profile} onChange={(v) => set(["auth", "profile"], v)} placeholder="${AWS_PROFILE:-}" mono help={H.aws_profile} />
             </SimpleGrid>

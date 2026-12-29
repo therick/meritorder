@@ -38,7 +38,7 @@ def test_each_backend_knows_where_its_prices_come_from():
         return BackendConfig(name="x", **{"format": "openai", **kw})
     assert catalog.price_source(b(base_url="https://openrouter.ai/api/v1")) == ("openrouter", "")
     assert catalog.price_source(b(format="anthropic", base_url="https://api.anthropic.com")) == ("litellm", "")
-    assert catalog.price_source(b(format="anthropic", base_url="https://bedrock-mantle.us-east-1.api.aws/anthropic")) == ("litellm", "")
+    assert catalog.price_source(b(format="anthropic", base_url="https://bedrock-mantle.us-east-1.api.aws/anthropic")) == ("litellm", "bedrock_mantle/")
     assert catalog.price_source(b(format="anthropic", flavor="vertex")) == ("litellm", "vertex_ai/")
     assert catalog.price_source(b(format="anthropic", base_url="https://x.services.ai.azure.com/anthropic")) == ("litellm", "azure_ai/")
     assert catalog.price_source(b(base_url="https://x.openai.azure.com/openai/v1")) == ("litellm", "azure/")

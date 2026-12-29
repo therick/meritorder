@@ -631,7 +631,9 @@ class BackendConfig(BaseModel):
     format: Literal["anthropic", "openai"]
     base_url: str = ""
     auth: BackendAuth = BackendAuth()
-    flavor: Literal["standard", "vertex"] = "standard"  # vertex: Claude, or Gemini with api: gemini, on Vertex AI
+    # vertex: Claude, or Gemini with api: gemini, on Vertex AI. bedrock-runtime: Claude through Amazon Bedrock's InvokeModel
+    # (base_url https://bedrock-runtime.<region>.amazonaws.com), which serves the models bedrock-mantle doesn't have yet.
+    flavor: Literal["standard", "vertex", "bedrock-runtime"] = "standard"
     project: str | None = None  # vertex
     region: str | None = None  # vertex
     anthropic_version: str | None = None  # force this anthropic-version header
@@ -719,6 +721,17 @@ class BackendConfig(BaseModel):
         if v == "gemini" and info.data.get("format") != "openai":
             raise ValueError("api: gemini needs format: openai (the gateway sends it Chat Completions and converts them)")
         return v
+
+    @model_validator(mode="after")
+    def _bedrock_runtime(self) -> "BackendConfig":
+        if self.flavor == "bedrock-runtime":
+            if self.format != "anthropic":
+                raise ValueError("flavor: bedrock-runtime needs format: anthropic (it calls Claude through InvokeModel)")
+            if self.auth.type == "aws_sigv4" and not self.auth.service:
+                self.auth = self.auth.model_copy(update={"service": "bedrock"})  # what this endpoint's signatures name
+        elif self.format == "anthropic" and "bedrock-runtime" in self.base_url:
+            raise ValueError("a bedrock-runtime address needs flavor: bedrock-runtime (it has no Messages API of its own)")
+        return self
 
     @model_validator(mode="after")
     def _store_needs_responses(self) -> "BackendConfig":
@@ -855,7 +868,7 @@ def _bare(model_id: str) -> str:
     """A model id without its provider's prefix and with dots as dashes: anthropic.claude-sonnet-5-5,
     anthropic/claude-sonnet-5.5 and claude-sonnet-5-5 are all claude-sonnet-5-5."""
     tail = re.split(r"[/]", model_id)[-1]
-    tail = re.sub(r"^(anthropic|openai|google|x-ai|xai|meta|mistral|amazon|us|eu|apac|global)\.", "", tail)
+    tail = re.sub(r"^(?:(?:us|eu|apac|global|jp|au|ca|in|us-gov)\.)?(?:anthropic|openai|google|x-ai|xai|meta|mistral|amazon)\.", "", tail)
     return tail.replace(".", "-").lower()
 
 
