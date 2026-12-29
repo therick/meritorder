@@ -49,8 +49,8 @@ tool call with its arguments, and a `message_stop` event.
 
 | Backend | Turn it on | Note |
 |---|---|---|
-| `bedrock` | `AWS_PROFILE`/`AWS_REGION` or `AWS_BEARER_TOKEN_BEDROCK`, and `MERITORDER_BEDROCK=true` | Blocked: AWS answers "not available for this account", and the Claude quota is 0 (AWS support cases opened 29 December) |
-| `bedrock-runtime` | The same, with `bedrock:InvokeModel` and `InvokeModelWithResponseStream` allowed | Blocked the same way: signing and the error are checked against AWS, a reply isn't. Also check a cache read on a second turn (the marker goes on the last block here), and that a mid-stream error arrives as an `error` event |
+| `bedrock` | `AWS_PROFILE`/`AWS_REGION` or `AWS_BEARER_TOKEN_BEDROCK`, and `MERITORDER_BEDROCK=true` | Passed 29 December with Opus 5.5, a cache read on the second turn included |
+| `bedrock-runtime` | The same, with `bedrock:InvokeModel` and `InvokeModelWithResponseStream` allowed | Passed 29 December with Sonnet 5.5 and Haiku 5.5: plain, streaming, tools, and a cache read on the second turn. Left: Fable 5.2 (AWS refuses it until the account turns on data retention), the 5.6 models, and an error in the middle of a stream |
 | `vertex` (Claude) | `GOOGLE_CLOUD_PROJECT`, ADC or `GOOGLE_APPLICATION_CREDENTIALS`, `MERITORDER_VERTEX=true` | A 429 means no Model Garden quota for Claude yet |
 | `gemini` | `GEMINI_API_KEY` | Has embedding routes too |
 | `xai` | `XAI_API_KEY` | One route: `grok` |
@@ -209,7 +209,7 @@ What else to check per provider:
 
 | Provider | Check |
 |---|---|
-| Bedrock | Set `batch.bucket: s3://…` and `batch.role_arn`. Input lands at `<prefix>/<batch>/<job>/input.jsonl` and results are read from `*.jsonl.out` under `output/`. The role needs `iam:PassRole`. Blocked by the quota for now |
+| Bedrock | Set `batch.bucket: s3://…` and `batch.role_arn`. Input lands at `<prefix>/<batch>/<job>/input.jsonl` and results are read from `*.jsonl.out` under `output/`. The role needs `iam:PassRole`. |
 | Azure | A global-batch or data-zone-batch deployment as the model; the v1 API's dotted `expires_after.*` fields; expiry 14 to 30 days |
 | Gemini API | Each output line has `key` and `response` or `error`; an embeddings batch's pieces join into one reply per request |
 | Vertex AI | Set `batch.bucket: gs://…`. Output lines carry the key in `request.labels.meritorder_key` |
@@ -499,7 +499,7 @@ Found while writing this runbook. Each needs a change before its check can run, 
 
 | Check | What's missing |
 |---|---|
-| Bedrock (smoke test, batches) | AWS hasn't opened the Claude 5 models to the account, and their quota is 0; waiting on AWS (support cases opened 29 December) |
+| Fable 5.2 and Opus 5.6 on Bedrock | The account's data retention has to be turned on first |
 | DeepSeek, Moonshot, Z.ai, MiniMax | No model routes on these backends; add them after `meritorder models discover` |
 | Jina | No rerank route |
 | Judges against people | Judged labels are only compared with outcome signals; nothing records a person's label |
