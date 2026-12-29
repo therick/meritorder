@@ -29,7 +29,7 @@ variable "domain" {
 variable "kubernetes_version" {
   description = "EKS's Kubernetes version. Pick one in standard support: aws eks describe-cluster-versions."
   type        = string
-  default     = "1.35"
+  default     = "1.37"
 }
 
 variable "api_public_cidrs" {
