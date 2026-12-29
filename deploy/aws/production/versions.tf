@@ -15,7 +15,7 @@ terraform {
   #   key          = "meritorder/production.tfstate"
   #   region       = "us-east-1"
   #   encrypt      = true
-  #   use_lockfile = true
+  #   use_lockfile = true # Terraform 1.10 or newer; on an older one, use a DynamoDB table (dynamodb_table)
   # }
 }
 

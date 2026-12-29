@@ -1,8 +1,8 @@
 # Merit Order on AWS (production)
 
 > [!WARNING]
-> **A draft, not yet applied.** It passes `terraform validate`, and the chart renders with its values. No one has yet
-> run it against a real account. The first `apply` is a [live check](../../../docs/reference/live-checks.md#kubernetes-and-helm):
+> **A draft, not yet applied.** `terraform plan` succeeds against a real, empty account (93 resources to add), but no
+> one has applied it yet. The first `apply` is a [live check](../../../docs/reference/live-checks.md#kubernetes-and-helm):
 > EKS, External Secrets, Reloader and workload identity on a real cluster.
 
 Terraform for one production deployment in one region:
@@ -32,21 +32,22 @@ These are AWS list prices in us-east-1, at idle, with the defaults. Check them w
 | Item | About a month |
 |---|---|
 | EKS cluster | $73 |
-| Auto Mode nodes: two or three Graviton nodes at idle, with Auto Mode's fee | $120–180 |
+| Auto Mode nodes: two or three `large` Intel or AMD nodes at idle, with Auto Mode's fee | $125–250 |
 | RDS db.t4g.medium, Multi-AZ, 50 GB | $107 |
 | ElastiCache cache.t4g.small × 2 | $37 |
 | NAT gateway (one), plus $0.045 per GB out | $33 |
 | ALB | $20–25 |
 | Public IPv4 addresses (NAT, ALB) | $15 |
 | Secrets Manager, Route 53 queries | $1 |
-| **Total** | **about $410–470** |
+| **Total** | **about $410–540** |
 
 `db_multi_az = false` and `cache_replicas = 0` save about $75 a month; a database or Redis failure then means minutes
 to an hour of downtime instead of one or two. Provider tokens are billed by each provider, as always.
 
 ## Deploy
 
-You need Terraform 1.5.7 or newer, the AWS CLI, kubectl and helm, and an existing public Route 53 zone.
+You need Terraform 1.5.7 or newer (1.10 or newer to lock the state in S3), the AWS CLI, kubectl and helm, and an
+existing public Route 53 zone.
 
 1. **State.** Uncomment the `backend "s3"` block in `versions.tf` and point it at an encrypted, versioned bucket. The
    state holds the database password and the shared keys.
