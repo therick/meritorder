@@ -43,7 +43,7 @@ priced for three turns:
 
 | Route | Score | Estimate for 3 turns |
 |---|---|---|
-| Claude Sonnet 5.5 on Anthropic (the shipped savings baseline, `baseline_model: claude-sonnet`) | 3.9 | $0.115 |
+| Claude Sonnet 5.6 on Anthropic (the shipped savings baseline, `baseline_model: claude-sonnet`) | 4.6 | $0.115 |
 | Gemini 4 Argon (Vertex, OpenRouter) | 3.4 | $0.102 |
 | GPT-6.1 Terra (Azure, OpenAI) | 4.2 | $0.051 |
 | **Claude Haiku 5.5 on Anthropic, Bedrock, Vertex or Foundry (chosen)** | 3.0 | **$0.0060** |
@@ -64,7 +64,7 @@ at least 10% plus $0.01 (`routing.switch_margin_pct`, `switch_margin_usd`), and 
 On the shipped Claude backends (`cache_ttl_seconds: 3600`) a session's first turn gets a 5-minute cache and later turns
 a 1-hour one (decision 53). Subagents keep their own routing state.
 
-**Worked example** (arithmetic from Claude Sonnet 5.5's list prices). A 100,000-token conversation adding 2,000 tokens
+**Worked example** (arithmetic from Claude Sonnet 5.6's list prices). A 100,000-token conversation adding 2,000 tokens
 a turn: the 1-hour cache costs $0.003 more per turn, and after a 20-minute break the next turn reads the prefix for
 $0.01 instead of writing it again for $0.25. Moving an 80,000-token Claude Opus 5.5 session to a cold Claude backend
 would cost $0.61 to rebuild, against $0.044 a turn where it is. Checked live: gateway-added Claude caching, turns 2+ at
@@ -108,7 +108,7 @@ whether it helps**, `compression.holdout` sends a random share of sessions uncom
 compares what whole sessions cost and how often their tasks succeed.
 
 Illustration: a 100,000-character test log becomes about 24,000 characters, roughly 25,000 fewer tokens: on Claude
-Sonnet 5.5, $0.10 less on the turn it arrives and $0.0025 less on every later turn. Measured on the published
+Sonnet 5.6, $0.10 less on the turn it arrives and $0.0025 less on every later turn. Measured on the published
 LLMLingua-2 models, the model removes 5 to 13% of a web page, docs or search result, and nearly nothing from code, logs
 and JSON. Whether agents still succeed on compressed results hasn't been measured.
 
@@ -117,7 +117,7 @@ and JSON. Whether agents still succeed on compressed results hasn't been measure
 OpenAI's Batch API and Anthropic's Message Batches, each request routed among providers' batch APIs (ten supported)
 and running GPUs' spare capacity. GPU work runs at low priority, never starts a GPU, and moves to a batch API after 12
 hours. Batch APIs cost about half the live price (Moonshot 40% off, xAI 20%). Illustration: 10,000 summaries of 5,000
-tokens in and 500 out on Claude Sonnet 5.5 cost $150 live and $75 at the batch price. Tested against mocks only.
+tokens in and 500 out on Claude Sonnet 5.6 cost $150 live and $75 at the batch price. Tested against mocks only.
 
 ### Self-hosted GPUs at break-even
 

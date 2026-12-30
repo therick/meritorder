@@ -210,7 +210,7 @@ the measured one and the counts behind it. Admins see the organization and every
 **Stickiness.** A session moves only when the cheapest route beats staying by more than `switch_margin_pct` of
 staying's cost plus `switch_margin_usd`. Otherwise: `staying on <backend> (move would not pay for cache rebuild)`.
 
-Example, Claude Sonnet 5.5 ($2 input, $0.10 cache read, $4 1-hour write per million): a 120k-token session costs about
+Example, Claude Sonnet 5.6 ($2 input, $0.10 cache read, $4 1-hour write per million): a 120k-token session costs about
 $0.012 a turn to stay. Moving to another Claude backend set to an hour costs 118k × ($4 − $0.10) ≈ $0.46; to
 OpenRouter, at the $2.50 5-minute write, about $0.28. The move must save more than that plus the margin.
 
@@ -852,7 +852,7 @@ For `auto`, a refusal before any content is retried on the next eligible model, 
 
 | Harness sends | Behavior |
 |---|---|
-| `model: "claude-sonnet-5-5"` | No model substitution; the cheapest backend for it |
+| `model: "claude-sonnet-5-6"` | No model substitution; the cheapest backend for it |
 | `model: "auto"` | The classifier and router choose |
 | `X-Route-Floor: coding:3` | Sets the floor, whatever `model_choice` |
 | `X-Route-Hint: cheap` / `smart` | Nudges the floor down / up |

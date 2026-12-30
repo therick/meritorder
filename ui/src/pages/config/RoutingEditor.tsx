@@ -130,7 +130,7 @@ export function RoutingEditor({ api, draft, setDraft, modelNames, levelDefaults 
           <Num label="…and at most" value={r.max_expected_turns} onChange={(v) => set(["routing", "max_expected_turns"], v)} min={1} placeholder="30" help={H.max_expected_turns} />
         </SimpleGrid>
         <Switch mt="md" {...lbl("Send requests for older versions to the current one", H.upgrade_versions)}
-          description="claude-sonnet-4-5 gets claude-sonnet-5-5; responses say so. Off: other versions get a 404 naming the current one."
+          description="claude-sonnet-4-5 gets claude-sonnet-5-6; responses say so. Off: other versions get a 404 naming the current one."
           checked={r.upgrade_versions !== false} onChange={(e) => set(["routing", "upgrade_versions"], e.currentTarget.checked ? true : false)} />
       </Paper>
       <Paper>

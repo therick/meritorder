@@ -39,7 +39,7 @@ quality:
 
 routing:
   auto_model: auto              # clients send model="auto" to let the router choose
-  # A request for another version of a model (claude-sonnet-4-5) gets its current version (claude-sonnet-5-5), and the
+  # A request for another version of a model (claude-sonnet-4-5) gets its current version (claude-sonnet-5-6), and the
   # response says so in x-meritorder-upgraded-from. false: other versions get a 404 naming the current one.
   upgrade_versions: true
   switch_margin_pct: 10         # only move a session if it's this much cheaper (after cache rebuild)
@@ -320,11 +320,11 @@ models:
     aliases: ["claude-sonnet-[0-9]*", "anthropic/claude-sonnet-[0-9]*", "sonnet"]
     quality: {coding: 5, general: 4}
     routes:
-      - {backend: anthropic, model: claude-sonnet-5-5}
-      - {backend: bedrock-runtime, model: global.anthropic.claude-sonnet-5-5}
-      - {backend: foundry-claude, model: claude-sonnet-5-5}
-      - {backend: vertex, model: claude-sonnet-5-5}
-      - {backend: openrouter, model: anthropic/claude-sonnet-5.5}
+      - {backend: anthropic, model: claude-sonnet-5-6}
+      - {backend: bedrock-runtime, model: global.anthropic.claude-sonnet-5-6}
+      - {backend: foundry-claude, model: claude-sonnet-5-6}
+      - {backend: vertex, model: claude-sonnet-5-6}
+      - {backend: openrouter, model: anthropic/claude-sonnet-5.6}
 
   claude-haiku:
     effort_levels: [low, medium, high, xhigh, max]

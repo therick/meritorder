@@ -556,9 +556,9 @@ Bedrock has two endpoints, and each serves models the other doesn't. The shipped
 
 | | `bedrock` (`bedrock-mantle`) | `bedrock-runtime` (`flavor: bedrock-runtime`) |
 |---|---|---|
-| Shipped routes | Opus | Sonnet, Haiku, Fable |
+| Shipped routes | Opus | Sonnet (5.6), Haiku, Fable |
 | Opus 5.6, Sonnet 5.6 | No | Yes |
-| Model id | `anthropic.claude-opus-5-5` | `global.anthropic.claude-sonnet-5-5`, or `us.` to stay in the US |
+| Model id | `anthropic.claude-opus-5-5` | `global.anthropic.claude-sonnet-5-6`, or `us.` to stay in the US |
 | Price | List price + 10% | `global.` list price; `us.` + 10% |
 | Token counting | Bedrock counts | The gateway estimates |
 | IAM actions | `bedrock-mantle:CreateInference`, `CountTokens`, `GetModel`, `ListModels` | `bedrock:InvokeModel`, `InvokeModelWithResponseStream`, on the inference profile and on the model in every region it runs in; `bedrock:ListInferenceProfiles` for `models discover` |

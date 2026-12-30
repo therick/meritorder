@@ -214,8 +214,8 @@ client = Anthropic(base_url="https://llm.example.com", api_key="<your key>")
 reply = client.messages.create(model="auto", max_tokens=1024, messages=[{"role": "user", "content": "Summarize this thread"}])
 ```
 
-**Model names.** `auto` lets Merit Order choose. A model's name or alias gets that model: `claude-sonnet-5-5`,
-`anthropic/claude-sonnet-5.5` and `sonnet` all mean Claude Sonnet. Anything else is an error saying the model isn't
+**Model names.** `auto` lets Merit Order choose. A model's name or alias gets that model: `claude-sonnet-5-6`,
+`anthropic/claude-sonnet-5.6` and `sonnet` all mean Claude Sonnet. Anything else is an error saying the model isn't
 configured. `GET /v1/models` lists `auto` and every model you may use, with its context window.
 
 Other endpoints (embeddings, batches, speech, images, rerank, OCR) are in
