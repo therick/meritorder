@@ -29,7 +29,7 @@ SOFT_WINDOW = 300.0
 SOFT_IN_A_ROW = 10
 SOFT_IN_A_ROW_WAIT = 60.0
 _CREDENTIALS = re.compile(r"api[ _-]?key|credential|permission|authori[sz]|authenticat|access[ _]?denied|billing|subscription", re.IGNORECASE)
-_MODEL_MISSING = re.compile(r"not available for this (account|model)|\b(model|deployment|engine)\b.{0,80}(not found|not exist|no such|unknown|not deployed)|"
+_MODEL_MISSING = re.compile(r"not available for this (account|model)|enable access to this model|\b(model|deployment|engine)\b.{0,80}(not found|not exist|no such|unknown|not deployed)|"
                             r"(not found|not exist|no such|unknown).{0,40}\b(model|deployment|engine)\b|model_not_found|deploymentnotfound",
                             re.IGNORECASE)
 

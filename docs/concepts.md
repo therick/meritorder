@@ -84,11 +84,11 @@ scores 5 × its chance ÷ the anchor, between 1 and 5. One that solves 60% as ma
 | Model | Chance on a FrontierSWE-hard task (coding) | Coding score | General score |
 |---|---|---|---|
 | Claude Fable 5.2 | 69.9% | 5.0 | 5.0 |
+| Claude Sonnet 5.6 | 65.0% ‡ | 4.6 | 4.2 |
 | Gemini 4 Carbon | 61.2% | 4.4 | 4.3 |
 | GPT-6.1 Terra | 58.2% | 4.2 * | 3.8 |
 | GPT-6 Astra | 57.7% | 4.1 | 4.1 |
 | Claude Opus 5.5 | 57.2% | 4.1 | 4.0 |
-| Claude Sonnet 5.5 | 54.8% | 3.9 | 3.5 |
 | Gemini 4 Argon | 47.3% | 3.4 | 3.5 |
 | GPT-6.1 Sol | 44.3% | 3.2 | 4.0 |
 | Claude Haiku 5.5 | 40.7% | 3.0 † | 2.1 |
@@ -99,6 +99,7 @@ scores 5 × its chance ÷ the anchor, between 1 and 5. One that solves 60% as ma
 \* Estimated from general ability: no coding results published yet.
 † Set by hand (`quality_override`). Epoch's refit put it at 2.9, which would send ordinary coding to GPT-6.1 Terra at
 about ten times the price; our own coding evals had it pass 14 of 15 hard tasks.
+‡ Read on 30 December 2026. Sonnet 5.5, which it replaced in the shipped routes, had 54.8%, 3.9 and 3.5.
 
 **Why a fixed bar.** If the best model were always 5, each stronger release would lower every other score though none
 got worse, and the same work would move to dearer models. With a fixed bar, a new model scores 5 if it beats the

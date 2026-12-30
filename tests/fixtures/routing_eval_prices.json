@@ -43,7 +43,7 @@
       "cache_write": 5.0,
       "source": "litellm"
     },
-    "anthropic:claude-sonnet-5-5": {
+    "anthropic:claude-sonnet-5-6": {
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,
@@ -101,7 +101,7 @@
       "cache_write": 5.0,
       "source": "litellm"
     },
-    "bedrock:anthropic.claude-sonnet-5-5": {
+    "bedrock:anthropic.claude-sonnet-5-6": {
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,
@@ -138,7 +138,7 @@
       "cache_write": 5.0,
       "source": "litellm"
     },
-    "foundry-claude:claude-sonnet-5-5": {
+    "foundry-claude:claude-sonnet-5-6": {
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,
@@ -307,7 +307,7 @@
       "cache_write": 5.0,
       "source": "openrouter"
     },
-    "openrouter:anthropic/claude-sonnet-5.5": {
+    "openrouter:anthropic/claude-sonnet-5.6": {
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,
@@ -654,7 +654,7 @@
       "cache_write": 5.0,
       "source": "litellm"
     },
-    "vertex:claude-sonnet-5-5": {
+    "vertex:claude-sonnet-5-6": {
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,

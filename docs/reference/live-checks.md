@@ -50,7 +50,7 @@ tool call with its arguments, and a `message_stop` event.
 | Backend | Turn it on | Note |
 |---|---|---|
 | `bedrock` | `AWS_PROFILE`/`AWS_REGION` or `AWS_BEARER_TOKEN_BEDROCK`, and `MERITORDER_BEDROCK=true` | Passed 29 December with Opus 5.5, a cache read on the second turn included |
-| `bedrock-runtime` | The same, with `bedrock:InvokeModel` and `InvokeModelWithResponseStream` allowed | Passed 29 December with Sonnet 5.5 and Haiku 5.5: plain, streaming, tools, and a cache read on the second turn. Left: Fable 5.2 (AWS refuses it until the account turns on data retention), the 5.6 models, and an error in the middle of a stream |
+| `bedrock-runtime` | The same, with `bedrock:InvokeModel` and `InvokeModelWithResponseStream` allowed | Passed 29 December with Sonnet 5.5 and Haiku 5.5: plain, streaming, tools, and a cache read on the second turn. Left: Fable 5.2 (AWS refuses it until the account turns on data retention), Opus 5.6 (the same), Sonnet 5.6 past a first reply (its agreement has to be accepted), and an error in the middle of a stream |
 | `vertex` (Claude) | `GOOGLE_CLOUD_PROJECT`, ADC or `GOOGLE_APPLICATION_CREDENTIALS`, `MERITORDER_VERTEX=true` | A 429 means no Model Garden quota for Claude yet |
 | `gemini` | `GEMINI_API_KEY` | Has embedding routes too |
 | `xai` | `XAI_API_KEY` | One route: `grok` |

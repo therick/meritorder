@@ -2,14 +2,21 @@
 
 ## Unreleased
 
+- The shipped Claude Sonnet routes now serve Sonnet 5.6, on every provider, at Sonnet 5.5's prices. Epoch's data puts it
+  at 4.6 for coding and 4.2 for general work (5.5: 3.9 and 3.5), above Opus 5.5 at half the price, so `auto` may pick it
+  more. What changes for you:
+  - A request for `claude-sonnet-5-5` gets 5.6, and the response says so. To keep 5.5, name it in the model's routes.
+  - It always thinks, and its default effort is `medium` where 5.5's was `high`. Turning thinking off gives low effort.
+  - **Microsoft Foundry needs a `claude-sonnet-5-6` deployment, and Bedrock the model's agreement accepted** in the AWS
+    account. Until then those routes are skipped.
 - Claude through Amazon Bedrock's `bedrock-runtime` endpoint (`flavor: bedrock-runtime`, the shipped `bedrock-runtime`
   backend): Sonnet, Haiku and Fable, which `bedrock-mantle` doesn't serve, and Opus 5.6 and Sonnet 5.6 once you route to
   them ([deployment guide](docs/guides/deployment.md#claude-on-bedrock)). Checked live with
-  Sonnet 5.5 and Haiku 5.5. A model AWS hasn't opened to the account, or that needs its data retention turned on (Fable
+  Sonnet 5.5 and Haiku 5.5. A model AWS hasn't opened to the account, whose agreement isn't accepted, or that needs its data retention turned on (Fable
   5.2, Opus 5.6), is skipped alone, on both Bedrock backends. `MERITORDER_BEDROCK=false` turns off both Bedrock backends.
 - Ready for Claude Opus 5.6 and Sonnet 5.6: thinking turned off becomes low effort on both, and their
-  `schema_enforcement_failed` stop reaches OpenAI clients as `length`, never as a finished tool call. The shipped routes
-  still name 5.5.
+  `schema_enforcement_failed` stop reaches OpenAI clients as `length`, never as a finished tool call. Opus's
+  shipped routes still name 5.5.
 - Fixed: Claude Opus on `bedrock-mantle` was priced 10% too low. AWS charges a tenth more for in-region Claude than for
   its global profiles.
 - Load tests (admin only), on the console's new Load test page. The worker sends traffic through the deployment's

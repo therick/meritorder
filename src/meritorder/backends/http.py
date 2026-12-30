@@ -359,11 +359,11 @@ class AnthropicBackend(HTTPBackend):
         return self.cfg.flavor == "bedrock-runtime"
 
     def _status(self, resp: httpx.Response, raw: bytes) -> int:
-        # Bedrock's answers (both seen 29 December 2026) for a model AWS hasn't opened to the account, a 403, and for one
-        # that needs the account's data retention turned on, a 400: about that model, not the credentials or this request,
-        # so only it is skipped here.
+        # Bedrock's answers (seen 29 and 30 December 2026) for a model AWS hasn't opened to the account or whose agreement
+        # isn't accepted, both 403s, and for one that needs the account's data retention turned on, a 400: about that model,
+        # not the credentials or this request, so only it is skipped here.
         if "bedrock" in self.cfg.base_url and (
-                resp.status_code == 403 and b"not available for this account" in raw
+                resp.status_code == 403 and (b"not available for this account" in raw or b"enable access to this model" in raw)
                 or resp.status_code == 400 and b"data retention mode" in raw and b"not available for this model" in raw):
             return 404
         if self._runtime:

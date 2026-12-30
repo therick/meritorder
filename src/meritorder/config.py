@@ -882,7 +882,7 @@ def other_version(m: ModelConfig, requested: str) -> bool:
 
 
 def current_version(m: ModelConfig) -> str:
-    """The version a model's first route serves, for messages (claude-sonnet-5-5)."""
+    """The version a model's first route serves, for messages (claude-sonnet-5-6)."""
     return m.routes[0].model if m.routes and m.routes[0].model else m.name
 
 
