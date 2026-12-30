@@ -43,17 +43,17 @@ priced for three turns:
 
 | Route | Score | Estimate for 3 turns |
 |---|---|---|
-| Claude Sonnet 5.6 on Anthropic (the shipped savings baseline, `baseline_model: claude-sonnet`) | 4.6 | $0.115 |
+| Claude Sonnet 5.6 on Anthropic (the shipped savings baseline, `baseline_model: claude-sonnet`) | 4.6 | $0.122 |
 | Gemini 4 Argon (Vertex, OpenRouter) | 3.4 | $0.102 |
 | GPT-6.1 Terra (Azure, OpenAI) | 4.2 | $0.051 |
-| **Claude Haiku 5.5 on Anthropic, Bedrock, Vertex or Foundry (chosen)** | 3.0 | **$0.0060** |
-| Claude Haiku 5.5 on OpenRouter | 3.0 | $0.0064 |
+| **Claude Haiku 5.5 on Anthropic, Bedrock, Vertex or Foundry (chosen)** | 3.0 | **$0.0064** |
+| Claude Haiku 5.5 on OpenRouter | 3.0 | $0.0067 |
 
 Each row is the router's own estimate (`Router.estimate`). Sonnet's prices: input $2, cache read $0.10, 5-minute write
 $2.50, 1-hour write $4, output $10 per million tokens. The estimates count a pause of 5 to 60 minutes on one later turn
-in ten (decision 60), which is why Haiku's 1-hour cache on the direct backends wins. Haiku is about 19 times cheaper than
+in ten (decision 60), and OpenRouter's 5.5% fee for buying credits (decision 118), which is why Haiku goes direct. Haiku is about 19 times cheaper than
 Sonnet here. A level-4 agent task ("fix the race condition") with 80,000 tokens goes to GPT-6.1 Terra at $0.116 for
-three turns, against $0.499 on Claude Opus 5.5 through Anthropic, Vertex or Foundry. A request that names a
+three turns, against $0.562 on Claude Opus 5.5 through Anthropic, Bedrock, Vertex or Foundry. A request that names a
 model always gets that model; Merit Order only picks the cheapest of its routes.
 
 ### Sticky sessions and prompt caching
@@ -80,9 +80,9 @@ corrections lower the model's chance and the task escalates when continuing woul
 (opt-in) counts tokens only.
 
 **Worked example** ([Routing](guides/routing.md)). A 30,000-token coding:3 task puts $0.11 at stake: Claude Haiku
-($0.0060 a try, 70%) comes to ~$0.055 to finish, against GPT-6.1 Terra's ~$0.07 ($0.051 a try, 82%), so Haiku goes. A
+($0.0064 a try, 70%) comes to ~$0.055 to finish, against GPT-6.1 Terra's ~$0.07 ($0.051 a try, 82%), so Haiku goes. A
 level-5 agent task goes to Gemini 4 Carbon ($0.26 a try) rather than Claude Fable ($1.07). With cost per success,
-DeepSeek V4.1 Flash (a 62% chance) costs $0.0018 a try and $0.0051 per success, against Haiku's $0.0086, and for
+DeepSeek V4.1 Flash (a 62% chance) costs $0.0018 a try and $0.0053 per success, against Haiku's $0.0091, and for
 level-5 coding Gemini 4 Carbon comes to $0.85 per success against Claude Fable 5.2's $1.53. On the routing simulator
 (2,000 tasks, $15 per failed attempt), expected total cost spends $0.40 in model spend per finished task against the
 threshold's $1.01, and no more on any kind of work; it finishes 97.7% of tasks against 97.5%, at $3.08 against $3.63

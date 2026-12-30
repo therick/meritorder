@@ -453,11 +453,11 @@ class Router:
 
     def lifetime(
         self, price: Price, backend: Backend, prompt_tokens: int, session: Session | None, warm: float, turns: int, route_model: str = "",
-        new_tokens: int | None = None, pause: float = 0.0,
+        new_tokens: int | None = None, pause: float = 0.0, hour_held: bool = False,
     ) -> tuple[float, bool]:
         """``estimate``'s cost, and whether it's with an hour's cache. A backend set to an hour is priced both ways, and
-        the cheaper one is what the gateway asks for (decision 119): the hour's dearer writes pay on a long conversation
-        with pauses, not on a short one."""
+        the cheaper one is what the gateway asks for (decision 120). A marker for an hour can't read a 5-minute cache, so
+        unless the warm cache is an hour's already (``hour_held``), taking the hour writes the whole prefix again."""
         r = self.cfg.routing
         new = r.est_new_tokens_per_turn
         if new_tokens is not None:
@@ -470,26 +470,23 @@ class Router:
         # else caches automatically and bills new tokens at the input price, whatever a price list says about writes.
         explicit = backend.format == "anthropic" or needs_cache_marker(backend.cfg, route_model)
 
-        def total(first_write: float, later_write: float, lasts_an_hour: bool) -> float:
+        def total(write: float, lasts_an_hour: bool, warm: float) -> float:
             def per_turn(write_price: float) -> float:
                 return (cached * price.read() + new * write_price + r.est_output_tokens * price.output) / 1e6
 
-            rebuild = (1.0 - min(max(float(warm), 0.0), 1.0)) * cached * max(first_write - price.read(), 0.0) / 1e6
+            rebuild = (1.0 - min(max(float(warm), 0.0), 1.0)) * cached * max(write - price.read(), 0.0) / 1e6
             # A later turn after a pause longer than the cache lasts writes the prefix again: counted where that's under an
             # hour, at the expected share of such pauses. (Pauses over an hour rebuild everywhere, so they don't compare.)
-            lost = 0.0 if lasts_an_hour else pause * cached * max(later_write - price.read(), 0.0) / 1e6
-            return rebuild + min(turns, 1) * per_turn(first_write) + max(turns - 1, 0) * (per_turn(later_write) + lost)
+            lost = 0.0 if lasts_an_hour else pause * cached * max(write - price.read(), 0.0) / 1e6
+            return rebuild + turns * per_turn(write) + max(turns - 1, 0) * lost
 
         can_last = backend.cfg.cache_ttl_seconds >= HOUR
         if not explicit:
-            return total(price.input, price.input, can_last), False
-        short = total(price.write(), price.write(), False)
-        if not can_last:
+            return total(price.input, can_last, warm), False
+        short = total(price.write(), False, warm)
+        if not can_last or session is None or session.turns == 0:  # a first turn may be the only one: 5 minutes
             return short, False
-        # 1-hour markers only once a session has come back (build_upstream's later_turn, decision 53): a session's first
-        # turn, rebuild included, writes at the 5-minute price.
-        hour = price.write_1h()
-        long = total(hour if session is not None and session.turns > 0 else price.write(), hour, True)
+        long = total(price.write_1h(), True, warm if hour_held else 0.0)
         return (long, True) if long < short else (short, False)
 
     def place(self, backend: Backend, price: Price, prompt_tokens: int, session: Session | None, turns: int,
@@ -671,7 +668,7 @@ class Router:
         return {"difficulty": d, "human": human, "full": full, "stakes": at_stake, "values": values, "escalations": escalations}
 
     def _expected_note(self, d: Decision, cands: list[Candidate], plan_info: dict) -> str:
-        """'expected total cost: claude-haiku ~$0.039 to finish: try $0.0060, chance 70% (...), difficulty 3.0 (level 3), a
+        """'expected total cost: claude-haiku ~$0.039 to finish: try $0.0064, chance 70% (...), difficulty 3.0 (level 3), a
         failure costs $0.11 of a person's time (of $1.00: 1/9 at level 3), then claude-sonnet; claude-sonnet ~$0.043,
         chance 79% (...)', and the same as a record (Decision.predicted)."""
         lead = cands[0]
@@ -1152,7 +1149,8 @@ class Router:
                     continue
                 # The cache is one model's: another model on the session's backend starts cold, as one elsewhere does.
                 warm = bool(session and session.warm(backend.name, now, route.model))
-                cost, hour = self.lifetime(price, backend, n(m), session, warm, turns, route.model, new, pause)
+                held = bool(session and session.warm_hour(backend.name, now, route.model))
+                cost, hour = self.lifetime(price, backend, n(m), session, warm, turns, route.model, new, pause, held)
                 (cooling if busy else cands).append(
                     Candidate(
                         model=m,

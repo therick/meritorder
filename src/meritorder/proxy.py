@@ -77,8 +77,7 @@ from .telemetry import record_span
 from .pricing import Costs, Usage, attribute, chargeback, prompt_ceiling, removed_cost
 from .capabilities import structured_asked
 from .router import FIT_SHARE, Candidate, Decision, Router, RoutingError
-from .sessions import (SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, prefix_hash, session_id, session_key, thread_suffix,
-                       warm_key)
+from .sessions import (SESSION_HEADERS, SESSION_TTL, Session, is_task_boundary, prefix_hash, session_id, session_key, thread_suffix)
 from .store import SAVINGS_FIELDS, month_start
 from .tokens import SETTING as TOKENS_SETTING
 from .pauses import SETTING as PAUSES_SETTING
@@ -2206,8 +2205,8 @@ class Gateway:
             # defaults to the rest of the context window.
             up.pop("max_completion_tokens", None)
             up["max_tokens"] = limit
-        # A 1-hour cache only once a session has come back, and where the router found it the cheaper lifetime (decision 119).
-        later_turn = session is not None and session.turns > 0 and cand.cache_hour is not False
+        # A 1-hour cache only once a session has come back, and where the router found it the cheaper lifetime (decision 120).
+        later_turn = session is not None and session.turns > 0 and bool(cand.cache_hour)
         if batch:
             proxy_cache = False
         elif backend.format == "anthropic":
@@ -2926,7 +2925,7 @@ class Gateway:
             # Claude keeps what the last marker covers (most of the conversation) as long as that marker asked: a client's
             # own 5-minute markers stay 5 minutes on a backend set to an hour. Elsewhere, the backend's lifetime.
             ttl = ctx.cache_ttls[-1] if ctx.cache_ttls and backend.kind != "self_hosted" else backend.cfg.cache_ttl_seconds
-            s.warm_until[warm_key(backend.name, ctx.cand.route.model)] = now + ttl  # the cache is that model's there
+            s.cached(backend.name, ctx.cand.route.model, now, ttl, bool(ctx.cache_ttls) and ctx.cache_ttls[-1] >= HOUR)  # that model's
         s.warm_until = {k: v for k, v in s.warm_until.items() if v > now}
         if backend.kind == "self_hosted" and not ctx.load_test:  # a load test's turns ran on no GPU: no placement
             # Where this turn ran, so the next can go back there and tell how much of its cache is left.

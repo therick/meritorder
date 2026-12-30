@@ -36,16 +36,18 @@ Claude caches for 5 minutes, or an hour when a marker says `"ttl": "1h"`; each r
 2× input to write instead of 1.25×, and matters when a person steps away or a tool runs long.
 
 - **Gateway markers.** On a backend with `cache_ttl_seconds` 3600 or more (the shipped Claude backends), a session's
-  first turn gets 5 minutes, and later turns an hour where the router expects that to be cheaper: long conversations in
-  teams whose sessions pause ([decision 119](../decisions/119-the-cheaper-cache-lifetime.md)). At one pause in ten that
-  starts at roughly 15,000 tokens. Set 300 to stay at 5 minutes.
+  first turn gets 5 minutes, and later turns an hour where the router expects that to be cheaper: long sessions in teams
+  that pause ([decision 120](../decisions/120-an-hours-marker-rewrites-the-cache.md)). Set 300 to stay at 5 minutes.
+- **Switching costs a rewrite.** A marker for an hour can't read a cache written for 5 minutes: the whole prompt is
+  written again at 2× input. The other way round reads as usual. If your client sets its own markers, keep to one
+  lifetime for the conversation.
 - **Client markers** go as they are (Claude Code: an hour on its system prompt, 5 minutes on the conversation).
 - **Pricing.** 1-hour writes cost `cache_write_1h` (LiteLLM's `cache_creation_input_token_cost_above_1hr`, else 2×
   input). A session is warm on a backend for as long as its last marker asked.
 
 **Does the hour pay?** For a 100,000-token conversation adding 2,000 tokens a turn, the hour costs about 1,500 tokens'
-worth more per turn and saves about 115,000 per 5–60 minute pause: worth it if more than one turn in 75 follows such a
-pause. The router makes this comparison for each session, with the pauses it has seen in your team.
+worth more per turn and saves about 115,000 per 5–60 minute pause: worth it, once the cache is an hour's, if more than
+one turn in 75 follows such a pause. Getting there from a warm 5-minute cache costs about 195,000. The router makes this comparison for each session, with the pauses it has seen in your team.
 
 ## Keeping the prefix byte-stable
 

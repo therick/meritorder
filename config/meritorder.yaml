@@ -90,7 +90,7 @@ backends:
   anthropic:
     format: anthropic
     base_url: https://api.anthropic.com
-    cache_ttl_seconds: 3600       # Claude's 1-hour cache from a session's second turn, where it's cheaper (decision 119); 300: 5 minutes only
+    cache_ttl_seconds: 3600       # Claude's 1-hour cache from a session's second turn, where it's cheaper (decision 120); 300: 5 minutes only
     auth: {type: api_key, header: x-api-key, value_env: ANTHROPIC_API_KEY}
 
   bedrock:                      # Claude in Amazon Bedrock (Messages API, SigV4 or bearer token)

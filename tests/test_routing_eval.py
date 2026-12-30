@@ -120,32 +120,34 @@ def _session_task(**kw) -> ev.Task:
     return t
 
 
-def test_claude_caches_for_an_hour_from_the_second_turn_and_survives_pauses(sim):
+def test_an_hours_marker_rewrites_a_five_minute_cache_then_survives_pauses(sim):
     sim.world = sim.world_for(ev.Strategy("base"))
     b, route = sim.world.backends["anthropic"], next(r for r in sim.world.cfg.model("claude-sonnet").routes if r.backend == "anthropic")
     cache: dict = {}
-    u1, hit1 = sim._usage(cache, b, route, 30_000, 500, 0.0, later=False)
+    u1, hit1 = sim._usage(cache, b, route, 30_000, 500, 0.0, hour=False)
     assert hit1 == 0 and u1.cache_write_tokens == 30_000 and u1.cache_write_1h_tokens == 0  # first turn: 5-minute write
-    u2, hit2 = sim._usage(cache, b, route, 32_000, 500, 60.0, later=True)
-    assert hit2 == 30_000 and u2.cache_write_tokens == 2_000 and u2.cache_write_1h_tokens == 2_000  # then the hour's
-    u3, hit3 = sim._usage(cache, b, route, 33_000, 500, 60.0 + 1_800, later=True)  # half an hour later: still there
+    u2, hit2 = sim._usage(cache, b, route, 32_000, 500, 60.0, hour=True)
+    assert hit2 == 0 and u2.cache_write_1h_tokens == 32_000  # an hour's marker can't read a 5-minute cache (decision 120)
+    u3, hit3 = sim._usage(cache, b, route, 33_000, 500, 60.0 + 1_800, hour=True)  # half an hour later: still there
     assert hit3 == 32_000
-    u4, hit4 = sim._usage(cache, b, route, 34_000, 500, 60.0 + 1_800 + 4_000, later=True)  # over an hour: rebuilt
+    u4, hit4 = sim._usage(cache, b, route, 34_000, 500, 60.0 + 1_800 + 4_000, hour=True)  # over an hour: rebuilt
     assert hit4 == 0 and u4.cache_write_tokens == 34_000
+    u5, hit5 = sim._usage(cache, b, route, 35_000, 500, 5_920.0, hour=False)  # a 5-minute marker reads an hour's
+    assert hit5 == 34_000 and u5.cache_write_tokens == 1_000 and u5.cache_write_1h_tokens == 0
 
 
 def test_automatic_caching_bills_new_tokens_as_input_and_lasts_five_minutes(sim):
     sim.world = sim.world_for(ev.Strategy("base"))
     b, route = sim.world.backends["openai"], next(r for r in sim.world.cfg.model("gpt-terra").routes if r.backend == "openai")
     cache: dict = {}
-    u1, _ = sim._usage(cache, b, route, 30_000, 500, 0.0, later=False)
+    u1, _ = sim._usage(cache, b, route, 30_000, 500, 0.0, hour=False)
     assert u1.input_tokens == 30_000 and u1.cache_write_tokens == 0
-    u2, hit = sim._usage(cache, b, route, 31_000, 500, 100.0, later=True)
+    u2, hit = sim._usage(cache, b, route, 31_000, 500, 100.0, hour=True)
     assert hit == 30_000 and u2.input_tokens == 1_000
-    _, hit = sim._usage(cache, b, route, 32_000, 500, 100.0 + 600, later=True)  # a 10-minute pause: gone
+    _, hit = sim._usage(cache, b, route, 32_000, 500, 100.0 + 600, hour=True)  # a 10-minute pause: gone
     assert hit == 0
     other = next(r for r in sim.world.cfg.model("gpt-sol").routes if r.backend == "openai")
-    _, hit = sim._usage(cache, b, other, 32_000, 500, 701.0, later=True)  # another model has its own cache
+    _, hit = sim._usage(cache, b, other, 32_000, 500, 701.0, hour=True)  # another model has its own cache
     assert hit == 0
 
 

@@ -99,9 +99,9 @@
   <text class="t-muted" x="632" y="96">3 turns of the session</text>
   <rect class="card-accent" x="624" y="112" width="216" height="30" rx="6"/>
   <text class="t-accent" x="632" y="132">Haiku, direct</text>
-  <text class="t-accent" x="832" y="132" text-anchor="end">$0.0060</text>
+  <text class="t-accent" x="832" y="132" text-anchor="end">$0.0064</text>
   <text class="t" x="632" y="164">Haiku, OpenRouter</text>
-  <text class="t" x="832" y="164" text-anchor="end">$0.0064</text>
+  <text class="t" x="832" y="164" text-anchor="end">$0.0067</text>
   <text class="t" x="632" y="196">GPT-6.1 Terra</text>
   <text class="t" x="832" y="196" text-anchor="end">$0.051</text>
   <text class="t" x="632" y="228">Gemini 4 Argon</text>

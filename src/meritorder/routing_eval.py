@@ -382,6 +382,7 @@ class Pick:
     reason: str = ""
     explore: dict | None = None
     floor_reason: str = ""
+    cache_hour: bool = False  # the router took an hour's cache for it (Router.lifetime)
 
 
 @dataclass
@@ -426,7 +427,7 @@ class Strategy:
                               explore=self.explore)
         c = d.candidates[0]
         return Pick(c.model.name, c.backend.name, c.route, c.cost, str(d.floor) if d.floor else None, d.reason, d.explore,
-                    d.floor.reason if d.floor else "")
+                    d.floor.reason if d.floor else "", bool(c.cache_hour))
 
     def escalate(self, sim: "Simulator", t: Turn) -> Pick | None:
         """A pick for the rest of the attempt when the evidence says it's failing, or None (the default: never)."""
@@ -487,7 +488,7 @@ class RouterCascade(Strategy):
         if (s.task is None and d.auto) or (d.escalation is not None and s.task is not None):
             s.task, s.outcome = track(s.task, s.outcome, c.model.name, c.chance, d.predicted, d.escalation is not None)
         return Pick(c.model.name, c.backend.name, c.route, c.cost, str(d.floor) if d.floor else None, d.reason, d.explore,
-                    d.floor.reason if d.floor else "")
+                    d.floor.reason if d.floor else "", bool(c.cache_hour))
 
 
 def cheapest_model(world: World, task: str = "coding") -> str:
@@ -640,23 +641,23 @@ class Simulator:
         noise = task.rng("noise", model).gauss(0.0, TASK_NOISE)
         return u < chance(ability, task.difficulty, noise)
 
-    def _usage(self, cache: dict, backend: Backend, route: Route, prompt: int, output: int, now: float, later: bool) -> tuple[Usage, int]:
+    def _usage(self, cache: dict, backend: Backend, route: Route, prompt: int, output: int, now: float, hour: bool) -> tuple[Usage, int]:
         """The turn's usage as the provider bills it, and the tokens it read from cache. Explicit caching (Claude) writes
-        what's new at the 5-minute price, or the hour's on a backend set to an hour once the session has come back (decision
-        53); automatic caching (everyone else) bills what's new at the input price. A cache lasts its lifetime from its
-        last use; another model, or another backend, has its own."""
+        what's new at the 5-minute price, or the hour's where the router took one (``hour``), which can't read a 5-minute
+        cache (decision 120); automatic caching (everyone else) bills what's new at the input price. A cache lasts its
+        lifetime from its last use; another model, or another backend, has its own."""
         explicit = backend.format == "anthropic" or needs_cache_marker(backend.cfg, route.model)
-        ttl = (HOUR if later and backend.cfg.cache_ttl_seconds >= HOUR else FIVE_MINUTES) if explicit else backend.cfg.cache_ttl_seconds
+        ttl = (HOUR if hour and backend.cfg.cache_ttl_seconds >= HOUR else FIVE_MINUTES) if explicit else backend.cfg.cache_ttl_seconds
         key = (backend.name, route.model)
-        held, until = cache.get(key, (0, 0.0))
-        hit = held if until > now and held <= prompt else 0
+        held, until, lasts = cache.get(key, (0, 0.0, 0))
+        hit = held if until > now and held <= prompt and not (explicit and ttl > lasts) else 0
         new = prompt - hit
         if explicit:
             u = Usage(input_tokens=0, cache_read_tokens=hit, cache_write_tokens=new, output_tokens=output,
                       cache_write_1h_tokens=new if ttl >= HOUR else 0)
         else:
             u = Usage(input_tokens=new, cache_read_tokens=hit, output_tokens=output)
-        cache[key] = (prompt, now + ttl)
+        cache[key] = (prompt, now + ttl, ttl)
         return u, hit
 
     def _messages(self, task: Task, attempt: int, i: int, fate: bool, n: int, last_file: list[str], rng: random.Random) -> list[dict]:
@@ -769,7 +770,7 @@ class Simulator:
                     segments.append({"ts": now, "turn": i, "floor": pick.floor, "explore": pick.explore, "model": pick.model, "cost": 0.0})
                 out = rng.randint(*task.output)
                 backend = world.backends[pick.backend]
-                u, hit = self._usage(cache, backend, pick.route, prompt, out, now, session.turns > 0)
+                u, hit = self._usage(cache, backend, pick.route, prompt, out, now, pick.cache_hour)
                 c = priced(pick.route.cost_price(), u)
                 if i and prompt > 4_000 and hit < prompt / 2:
                     rebuilds += 1
@@ -811,8 +812,8 @@ class Simulator:
         s.msg_count = msgs
         s.prefix_tokens = prompt
         explicit = backend.format == "anthropic" or needs_cache_marker(backend.cfg, pick.route.model)
-        ttl = (HOUR if s.turns > 1 and backend.cfg.cache_ttl_seconds >= HOUR else FIVE_MINUTES) if explicit else backend.cfg.cache_ttl_seconds
-        s.warm_until[f"{backend.name}:{pick.route.model}"] = now + ttl
+        ttl = (HOUR if pick.cache_hour and backend.cfg.cache_ttl_seconds >= HOUR else FIVE_MINUTES) if explicit else backend.cfg.cache_ttl_seconds
+        s.cached(backend.name, pick.route.model, now, ttl, explicit and ttl >= HOUR)
         s.warm_until = {k: v for k, v in s.warm_until.items() if v > now}
 
     # ---- a whole run

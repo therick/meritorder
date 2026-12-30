@@ -130,8 +130,8 @@ tool call with its arguments, and a `message_stop` event.
 - In config, a bill source: `billing.sources: {anthropic: {type: anthropic, workspace_ids: [<test workspace>]}}`.
 
 **Steps:**
-1. Run a few multi-turn sessions through the test workspace's key. The `anthropic` backend caches for an hour from a
-   session's second turn, once it's long enough to pay (about 15,000 tokens).
+1. Run a few multi-turn sessions through the test workspace's key. The `anthropic` backend caches for 5 minutes, and
+   for an hour in long sessions where that pays.
 2. Wait a day; Anthropic's day settles after one. Then fetch the bill:
    `curl -X POST $GW/v1/reports/bills/refresh -H "Authorization: Bearer $KEY"`.
 3. In Reports → Bills, compare recorded and billed cache reads and writes for that day (`billed_by_kind`).

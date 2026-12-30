@@ -158,19 +158,19 @@ cost per turn  = the cached part at the cache-read price
                  + new tokens at the write price (what the conversation grew by, or ~2,000 for a new session)
                  + ~600 output tokens at the output price
 write price    = the input price where the provider caches on its own (OpenAI, Gemini, most others);
-                 Claude's cache-write price, 5-minute or 1-hour (cache_ttl_seconds: 3600, from turn 2)
+                 Claude's cache-write price, 5-minute or 1-hour (whichever is cheaper, on a backend that allows an hour)
 expected turns = the turns so far, kept between 3 and 30
 ```
 
-The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) can keep their cache an hour from a
-session's second turn, and do where that's cheaper. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
+The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) can keep their cache for
+an hour in place of 5 minutes, and do in long sessions where that's cheaper. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
 shown (one turn in ten with little data), and adds that share of a rebuild to routes whose cache lasts under an hour
 (decision 60). A new coding session at level 3, 30,000 tokens in:
 
 | Model (route) | Score | Rebuild | Per turn | 3 turns |
 |---|---|---|---|---|
-| **Claude Haiku 5.5 (Anthropic, Bedrock, Vertex, Foundry)** | 3.0 | $0.0032 | $0.0008, then $0.0010 | **$0.0060** |
-| Claude Haiku 5.5 (OpenRouter) | 3.0 | $0.0032 | $0.0008, then $0.0011 | $0.0064 |
+| **Claude Haiku 5.5 (Anthropic, Bedrock, Vertex, Foundry)** | 3.0 | $0.0032 | $0.0008, then $0.0012 | **$0.0064** |
+| Claude Haiku 5.5 (OpenRouter) | 3.0 | $0.0034 | $0.0009, then $0.0012 | $0.0067 |
 | GPT-6.1 Terra (Azure, OpenAI) | 4.2 | $0.027 | $0.006, then $0.009 | $0.051 |
 | Gemini 4 Argon (Vertex, OpenRouter) | 3.4 | $0.053 | $0.013, then $0.018 | $0.102 |
 
@@ -180,11 +180,11 @@ A level-4 agent task ("fix the race condition"), 80,000 tokens in:
 |---|---|---|---|---|
 | **GPT-6.1 Terra (Azure, OpenAI)** | 4.2 | $0.074 | $0.009, then $0.016 | **$0.116** |
 | Gemini 4 Carbon (Vertex, OpenRouter) | 4.4 | $0.148 | $0.018, then $0.033 | $0.231 |
-| Claude Opus 5.5 (Anthropic, Vertex, Foundry) | 4.1 | $0.374 | $0.038, then $0.044 | $0.499 |
-| Claude Opus 5.5 (OpenRouter) | 4.1 | $0.374 | $0.038, then $0.075 | $0.562 |
+| Claude Opus 5.5 (Anthropic, Bedrock, Vertex, Foundry) | 4.1 | $0.374 | $0.038, then $0.075 | $0.562 |
+| Claude Opus 5.5 (OpenRouter) | 4.1 | $0.395 | $0.040, then $0.079 | $0.593 |
 
-"Then" is the later turns: on the direct Claude backends at the 1-hour write price, elsewhere with a tenth of a
-rebuild for pauses.
+"Then" is the later turns, with a tenth of a rebuild for pauses. OpenRouter's Claude rows include its 5.5% fee for buying
+credits (decision 118).
 
 **Sessions stay put.** Within a task (tool results coming back, no new prompt) a session keeps its model outright. At a
 new task, moving must save at least 10% plus $0.01 over the rest of the session. So a session moves only when something
@@ -210,11 +210,11 @@ agent task. Each level below puts a third as much at stake (level 3: a ninth), a
 and a correction the whole amount (decision 67). So easy work goes to the cheapest model that meets its level, as
 with the threshold.
 
-- **Expected total cost, level 3:** the 30,000-token task puts $0.11 at stake. Claude Haiku tries for $0.0060 with a
+- **Expected total cost, level 3:** the 30,000-token task puts $0.11 at stake. Claude Haiku tries for $0.0064 with a
   70% chance (~$0.055 with a redo); GPT-6.1 Terra for $0.051 with 82% (~$0.07). Haiku goes first. A level-5 task at
   90,000 tokens goes to Gemini 4 Carbon ($0.26 a try, 62%) rather than Claude Fable ($1.07, 70%).
 - **Cost per success, level 3:** DeepSeek V4.1 Flash (coding 2.4, a 62% chance) costs $0.0018 a try and
-  $0.0018 + 38% × $0.0086 = $0.0051 per success, against Claude Haiku's $0.0060 ÷ 70% = $0.0086. DeepSeek wins.
+  $0.0018 + 38% × $0.0091 = $0.0053 per success, against Claude Haiku's $0.0064 ÷ 70% = $0.0091. DeepSeek wins.
 - **The cascade** (opt-in, `routing.cascade.max_escalations: 1`): inside a task, failing tests or "that's wrong" lower
   the model's chance, and the task moves to a stronger model when continuing would cost more. On Haiku, a failed run
   and "that's wrong" take it from 70% to 24%: continuing (~$1.00) loses to escalating to Terra (~$0.28).

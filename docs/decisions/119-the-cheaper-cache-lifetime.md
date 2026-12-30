@@ -1,6 +1,6 @@
 # 119. Claude's cache lasts an hour only where that's expected to be cheaper
 
-**Status:** Accepted\
+**Status:** Amended by [120](120-an-hours-marker-rewrites-the-cache.md): changing to an hour rewrites the cache, so it pays much later\
 **Related:** [053](053-claude-one-hour-cache.md), [060](060-one-hour-cache-credited-for-pauses.md), [118](118-count-the-fee-for-buying-credits.md)
 
 ## Context

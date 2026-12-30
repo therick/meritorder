@@ -142,6 +142,8 @@ class Session:
     prefix_hash: str | None = None
     prefix_tokens: int = 0
     warm_until: dict[str, float] = field(default_factory=dict)
+    # The warm_until keys whose last marker asked for an hour: a marker for an hour can't read a 5-minute cache (decision 120).
+    hour_caches: list[str] = field(default_factory=list)
     # Per GPU deployment: the replica that served the last turn there, when, and its KV-cache counters then
     # (affinity.mark), so a later turn can go back to it and estimate how much of the cache is left.
     placement: dict[str, dict] = field(default_factory=dict)
@@ -191,6 +193,17 @@ class Session:
         if len(_messages(body)) < self.msg_count:
             return True
         return prefix_hash(body, self.msg_count, key) != self.prefix_hash
+
+    def cached(self, backend: str, model: str, now: float, ttl: float, hour: bool) -> None:
+        """This turn left the model's cache on this backend, alive for ``ttl`` seconds; caches that ran out are forgotten."""
+        key = warm_key(backend, model)
+        self.warm_until[key] = now + ttl
+        self.hour_caches = [k for k in self.hour_caches if k != key and self.warm_until.get(k, 0.0) > now] + ([key] if hour else [])
+
+    def warm_hour(self, backend: str, now: float, model: str) -> bool:
+        """Whether the cache alive here was written for an hour."""
+        key = warm_key(backend, model)
+        return key in self.hour_caches and self.warm_until.get(key, 0.0) > now
 
     def warm(self, backend: str, now: float, model: str | None = None) -> bool:
         """Whether the session's prompt cache is still alive on this backend: for ``model`` (the route's upstream
