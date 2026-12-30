@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 324" width="880" height="324" role="img" aria-labelledby="concepts-route-funnel-title concepts-route-funnel-desc">
   <title id="concepts-route-funnel-title">How a route is chosen for a request sent with model auto</title>
-  <desc id="concepts-route-funnel-desc">Four steps, left to right, with the shipped example: a request from a coding agent asking to add a dry-run flag, 30,000 tokens in, gets level coding 3 from its tools and wording, never its length. Models scoring at least 3 that fit and are allowed qualify: Claude Haiku 5.5 at 3.0, Gemini 4 Argon at 3.4, GPT-6.1 Terra at 4.2; Gemini 3.8 Flash at 1.7 is ruled out. Every route of those models is priced for three turns: Claude Haiku direct at 0.0060 dollars wins, ahead of Haiku on OpenRouter at 0.0064, Terra at 0.051 and Argon at 0.102.</desc>
+  <desc id="concepts-route-funnel-desc">Four steps, left to right, with the shipped example: a request from a coding agent asking to add a dry-run flag, 30,000 tokens in, gets level coding 3 from its tools and wording, never its length. Models scoring at least 3 that fit and are allowed qualify: Claude Haiku 5.5 at 3.0, Gemini 4 Argon at 3.4, GPT-6.1 Terra at 4.2; Gemini 3.8 Flash at 1.7 is ruled out. Every route of those models is priced for three turns: Claude Haiku direct at 0.0064 dollars wins, ahead of Haiku on OpenRouter at 0.0067, Terra at 0.051 and Argon at 0.102.</desc>
   <style>
     .bg{fill:#FFFFFF}
     .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
