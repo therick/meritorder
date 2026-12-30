@@ -137,6 +137,9 @@ of solving work at that level is at least 60% (`min_success_chance`).
 Each qualifying model has one or more **routes**: the providers that serve it (Anthropic, Bedrock, Vertex AI,
 OpenRouter, your GPUs, ...). Merit Order prices every route and picks the cheapest.
 
+**Prices are what you pay.** OpenRouter charges 5.5% for buying credits, which no price list shows; Merit Order counts it
+(`purchase_fee_pct`), so a direct provider at the same list price is cheaper.
+
 **Prices are live.** The worker refreshes them every 15 minutes: OpenRouter routes from OpenRouter's catalog, direct
 provider APIs from LiteLLM's price list, cross-checked. Long-prompt prices apply (Claude Haiku 5.5 costs five times as
 much above 100,000 prompt tokens). A price change, a list that can't be fetched, or two lists that disagree raise an
@@ -159,8 +162,8 @@ write price    = the input price where the provider caches on its own (OpenAI, G
 expected turns = the turns so far, kept between 3 and 30
 ```
 
-The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) keep their cache an hour from a
-session's second turn. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
+The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) can keep their cache an hour from a
+session's second turn, and do where that's cheaper. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
 shown (one turn in ten with little data), and adds that share of a rebuild to routes whose cache lasts under an hour
 (decision 60). A new coding session at level 3, 30,000 tokens in:
 

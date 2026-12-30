@@ -518,7 +518,7 @@ Claude's own web searches aren't bounded unless the tool sets `max_uses` ($10 pe
 
 | Backend | Charged to the budget |
 |---|---|
-| API | Cached, uncached and output tokens at the route's live list price (OpenRouter's catalog or LiteLLM's list, refreshed every 15 minutes) or its `price:` override. For OpenRouter, what it billed (`usage.cost`). `billed_cost: reported` or `catalog` on a backend chooses |
+| API | Cached, uncached and output tokens at the route's live list price (OpenRouter's catalog or LiteLLM's list, refreshed every 15 minutes) or its `price:` override. For OpenRouter, what it billed (`usage.cost`), plus its fee for buying credits (`purchase_fee_pct`, 5.5% as shipped; `MERITORDER_OPENROUTER_FEE_PCT`). `billed_cost: reported` or `catalog` on a backend chooses |
 | Embeddings | The reply's tokens at the input price; on a GPU, its time. A reply without usage is counted by the gateway, never free |
 | Self-hosted | Chargeback: the GPU time the request's tokens take at `capacity_tokens_per_second`, at the replica's hourly price (SkyPilot's catalog, a Kubernetes node type's price, else `gpu_cost_per_hour`). Idle time isn't charged to anyone |
 | Anthropic server tools | Web search at $10 per 1,000 (`price.web_search_per_1k`) on top of tokens. Web fetch adds only tokens; code-execution container time isn't modeled |

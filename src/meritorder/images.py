@@ -374,6 +374,8 @@ def job_for(gw, body: dict, team, edit: bool) -> Job:
             # A cost in the reply is taken only from a backend whose bills are its reported costs (uses_reported_cost).
             usage = reply.get("usage") if uses_reported_cost(backend.cfg) else {**(reply.get("usage") or {}), "cost": None}
             cost, tin, tout = cost_of(price, usage, len(reply["data"]))
+            if isinstance((usage or {}).get("cost"), (int, float)):
+                cost *= backend.cfg.fee_factor
         units = len(reply["data"])
         return Outcome(reply=JSONResponse(reply), cost=cost, units=units, input_tokens=tin, output_tokens=tout, cacheable=reply,
                        keep=not short, headers={"x-meritorder-images": str(units), **short})

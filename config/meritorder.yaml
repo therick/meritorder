@@ -90,7 +90,7 @@ backends:
   anthropic:
     format: anthropic
     base_url: https://api.anthropic.com
-    cache_ttl_seconds: 3600       # Claude's 1-hour cache from a session's second turn (decision 53); 300 for 5 minutes only
+    cache_ttl_seconds: 3600       # Claude's 1-hour cache from a session's second turn, where it's cheaper (decision 119); 300: 5 minutes only
     auth: {type: api_key, header: x-api-key, value_env: ANTHROPIC_API_KEY}
 
   bedrock:                      # Claude in Amazon Bedrock (Messages API, SigV4 or bearer token)
@@ -185,6 +185,9 @@ backends:
     format: openai
     base_url: https://openrouter.ai/api/v1
     auth: {type: api_key, value_env: OPENROUTER_API_KEY}
+    # What buying credits costs on top of its prices: 5.5% on the Standard plan, 8% on Business (30 Dec 2026). Counted in
+    # routing, budgets and the ledger. 0 if your contract has none, or with your own provider keys there.
+    purchase_fee_pct: ${MERITORDER_OPENROUTER_FEE_PCT:-5.5}
 
   local-vllm:                   # a vLLM/SGLang server you already run (always used while it's up)
     enabled: ${MERITORDER_LOCAL_VLLM:-false}
@@ -310,7 +313,8 @@ models:
     quality: {coding: 5, general: 5}
     routes:
       - {backend: anthropic, model: claude-opus-5-5}
-      - {backend: bedrock, model: anthropic.claude-opus-5-5}
+      - {backend: bedrock-runtime, model: global.anthropic.claude-opus-5-5}   # list price
+      - {backend: bedrock, model: anthropic.claude-opus-5-5}                  # stays in the region, 10% more
       - {backend: foundry-claude, model: claude-opus-5-5}
       - {backend: vertex, model: claude-opus-5-5}
       - {backend: openrouter, model: anthropic/claude-opus-5.5}

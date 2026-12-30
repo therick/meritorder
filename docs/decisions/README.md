@@ -87,6 +87,8 @@ What operators notice, and what would make us revisit it.
 | 16 | [Deterministic, rule-based compression first](016-rule-based-compression-first.md) | Accepted |
 | 46 | [Model-based compression: our own LLMLingua-2 service, each result decided once, cuts stored by content hash](046-model-based-compression-llmlingua.md) | Accepted |
 | 117 | [Rules for the output of known commands, read from the tool call](117-rules-for-known-commands.md) | Accepted |
+| 118 | [Count the fee for buying credits as part of the price](118-count-the-fee-for-buying-credits.md) | Accepted |
+| 119 | [Claude's cache lasts an hour only where that's expected to be cheaper](119-the-cheaper-cache-lifetime.md) | Accepted |
 | 51 | [The Responses API's stored mode: opt-in per team, the gateway holds the conversation, sealed, for a retention the operator sets](051-responses-api-stored-mode.md) | Amended by [54](054-responses-api-over-websocket.md), [111](111-hipaa-routing-and-team-policy.md) |
 | 53 | [Claude's 1-hour cache from a session's second turn, priced at its own write price](053-claude-one-hour-cache.md) | Amended by [60](060-one-hour-cache-credited-for-pauses.md) |
 | 60 | [The 1-hour cache credited with the pauses it bridges, from each team's observed pauses](060-one-hour-cache-credited-for-pauses.md) | Accepted |

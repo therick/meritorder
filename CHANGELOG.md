@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **OpenRouter's fee for buying credits now counts as part of its prices** (`purchase_fee_pct` on a backend; 5.5% as
+  shipped, its Standard plan). At the same list price, a direct provider is now the cheaper route, where before the
+  faster one won. Recorded OpenRouter costs and budget use go up by the fee. On its Business plan set
+  `MERITORDER_OPENROUTER_FEE_PCT=8`; with your own provider keys there, 0
+  ([decision 118](docs/decisions/118-count-the-fee-for-buying-credits.md)).
+- **Claude's 1-hour cache is used only where it's expected to be cheaper** than the 5-minute one: long conversations in
+  teams whose sessions pause. Every session used to get it from its second turn, which made short ones dearer and sent
+  them to OpenRouter ([decision 119](docs/decisions/119-the-cheaper-cache-lifetime.md)).
+- Claude Opus 5.5 on Bedrock goes through the global endpoint, at list price; the in-region one costs 10% more and is the
+  second choice. **To keep Claude in one region, remove the `global.` routes.**
+- Fixed: after an upgrade that moved a model to a new version, its routes had no price, and so weren't used, until the
+  worker next refreshed prices.
 - The shipped Claude Sonnet routes now serve Sonnet 5.6, on every provider, at Sonnet 5.5's prices. Epoch's data puts it
   at 4.6 for coding and 4.2 for general work (5.5: 3.9 and 3.5), above Opus 5.5 at half the price, so `auto` may pick it
   more. What changes for you:

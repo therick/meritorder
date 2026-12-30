@@ -86,12 +86,24 @@ def test_a_first_turn_gets_five_minutes_even_on_a_backend_set_to_an_hour():
     assert five["cache_control"] == {"type": "ephemeral"}
 
 
-def test_router_prices_writes_at_the_hour_where_the_backend_caches_for_one():
+def two_backends():
+    return [MockBackend(BackendConfig(name="an", kind="api", format="anthropic", base_url="https://api.anthropic.com", cache_ttl_seconds=ttl))
+            for ttl in (300, 3600)]
+
+
+@pytest.mark.parametrize("tokens, pause, hour", [
+    (50, 0.10, False), (12_000, 0.10, False), (30_000, 0.10, True), (30_000, 0.0, False), (200_000, 0.02, True), (200_000, 0.0, False),
+])
+def test_a_backend_set_to_an_hour_uses_the_cheaper_lifetime(tokens, pause, hour):
+    """Decision 119: the hour's dearer writes (2x input, not 1.25x) pay on a long conversation with pauses. Where they
+    don't, the backend is priced, and used, as a 5-minute one: never dearer than one."""
     router = Router(build_config(copy.deepcopy(TEST_CONFIG), quiet=True), {})
-    price = Price(**PRICE)
-    five = MockBackend(BackendConfig(name="an", kind="api", format="anthropic", base_url="https://api.anthropic.com"))
-    hour = MockBackend(BackendConfig(name="an", kind="api", format="anthropic", base_url="https://api.anthropic.com", cache_ttl_seconds=3600))
-    assert router.estimate(price, hour, 20_000, None, warm=False, turns=3) > router.estimate(price, five, 20_000, None, warm=False, turns=3)
+    five, both = two_backends()
+    for session in (None, Session(id="s", turns=4, prefix_tokens=max(tokens - 2_000, 1))):
+        args = dict(warm=session is not None, turns=4, pause=pause)
+        short, long = router.lifetime(Price(**PRICE), five, tokens, session, **args), router.lifetime(Price(**PRICE), both, tokens, session, **args)
+        assert long[1] is hour and short[1] is False
+        assert long[0] < short[0] if hour else long[0] == short[0]
 
 
 HAIKU = Price(input=0.1, output=0.5, cache_read=0.01, cache_write=0.125)  # Claude Haiku 5.5's list price; 1-hour write 2x input
@@ -99,18 +111,16 @@ HAIKU = Price(input=0.1, output=0.5, cache_read=0.01, cache_write=0.125)  # Clau
 
 def test_a_new_session_is_priced_as_the_gateway_sends_it():
     """A session's first turn on a backend set to an hour writes at the 5-minute price (rebuild included), the turns after
-    it at the hour's; once the session has come back, every write is an hour's."""
+    it at the hour's where that pays; once the session has come back, every write is an hour's."""
     router = Router(build_config(copy.deepcopy(TEST_CONFIG), quiet=True), {})
-    five = MockBackend(BackendConfig(name="an", kind="api", format="anthropic", base_url="https://api.anthropic.com"))
-    hour = MockBackend(BackendConfig(name="an", kind="api", format="anthropic", base_url="https://api.anthropic.com", cache_ttl_seconds=3600))
+    five, hour = two_backends()
     new = router.cfg.routing.est_new_tokens_per_turn
     for session in (None, Session(id="s", turns=0)):
-        one = [router.estimate(HAIKU, b, 30_000, session, warm=False, turns=1) for b in (hour, five)]
+        one, three = ([router.estimate(HAIKU, b, 30_000, session, warm=False, turns=n, pause=0.5) for b in (hour, five)] for n in (1, 3))
         assert one[0] == one[1]
-        gap = router.estimate(HAIKU, hour, 30_000, session, warm=False, turns=3) - router.estimate(HAIKU, five, 30_000, session, warm=False, turns=3)
-        assert gap == pytest.approx(2 * new * (HAIKU.write_1h() - HAIKU.write()) / 1e6)
+        assert three[0] - three[1] == pytest.approx(2 * (new * (HAIKU.write_1h() - HAIKU.write()) - 0.5 * 28_000 * (HAIKU.write() - HAIKU.read())) / 1e6)
     back = Session(id="s", turns=4, prefix_tokens=28_000)
-    rebuild = router.estimate(HAIKU, hour, 30_000, back, warm=False, turns=1) - router.estimate(HAIKU, hour, 30_000, back, warm=True, turns=1)
+    rebuild = router.estimate(HAIKU, hour, 30_000, back, warm=False, turns=9, pause=0.5) - router.estimate(HAIKU, hour, 30_000, back, warm=True, turns=9, pause=0.5)
     assert rebuild == pytest.approx(28_000 * (0.2 - 0.01) / 1e6)  # a session that came back rebuilds at the hour's price
     assert router.estimate(HAIKU, hour, 30_000, None, warm=False, turns=0) == pytest.approx(28_000 * (0.125 - 0.01) / 1e6)
 
@@ -126,10 +136,8 @@ def haiku_router():
 
 
 def test_a_new_haiku_session_is_not_priced_off_the_direct_backends():
-    """Before, the direct backends priced a new session's rebuild at the hour's write price: 44% dearer than OpenRouter
-    over three turns, beyond even the balanced priority's 20%. Now the rebuild and first turn cost the same on both, and
-    only the hour's premium on the later turns remains (about 5% when sessions never pause), so a faster direct route
-    wins under `balanced`."""
+    """Once the direct backends priced a new session's rebuild at the hour's write price: 44% dearer than OpenRouter over
+    three turns. When sessions never pause the hour doesn't pay, so a direct backend uses 5 minutes and costs the same."""
     router, cfg = haiku_router()
     router.pauses.share = lambda team: 0.0  # sessions that never pause between 5 and 60 minutes
     now = time.time()
@@ -140,7 +148,7 @@ def test_a_new_haiku_session_is_not_priced_off_the_direct_backends():
     d = router.decide("claude-haiku", cfg.team("default"), body, {"x-meritorder-priority": "balanced"}, None, 30_000, True, {}, now)
     cost = {c.backend.name: c.cost for c in d.candidates}
     assert d.candidates[0].backend.name == "anthropic"
-    assert 1 < cost["anthropic"] / cost["openrouter"] < 1.06
+    assert cost["anthropic"] == cost["openrouter"]
 
 
 def test_pauses_credit_the_hour_cache_so_a_new_haiku_session_goes_direct_at_the_cost_priority():
@@ -162,12 +170,12 @@ def test_pauses_credit_the_hour_cache_so_a_new_haiku_session_goes_direct_at_the_
     premium = 2 * 2_000 * (HAIKU.write_1h() - HAIKU.write()) / 1e6
     saved = 2 * 0.10 * 28_000 * (HAIKU.write() - HAIKU.read()) / 1e6
     assert cost["openrouter"] - cost["anthropic"] == pytest.approx(saved - premium)
-    # A team whose sessions never pause: the hour costs more for nothing, and OpenRouter is cheaper again.
+    # A team whose sessions never pause: the hour would cost more for nothing, so it isn't used, and the two cost the same.
     for _ in range(2_000):
         router.pauses.observe("default", 20.0)
     assert router.pauses.share("default") < 0.01
-    first, cost = costs()
-    assert first == "openrouter" and 1 < cost["anthropic"] / cost["openrouter"] < 1.06
+    _, cost = costs()
+    assert cost["anthropic"] == pytest.approx(cost["openrouter"], rel=0.02)
 
 
 def gateway(monkeypatch, upstream: Upstream, ttl: int = 3600):
@@ -194,11 +202,25 @@ def warm_for(gw) -> float:
 BODY = {"model": "c", "max_tokens": 20, "system": "rules", "messages": [{"role": "user", "content": "hi"}]}
 
 
-async def test_a_session_caches_for_an_hour_from_its_second_turn(monkeypatch):
+LONG = {**BODY, "system": "rules " * 30_000}
+
+
+async def test_a_short_session_keeps_the_five_minute_cache(monkeypatch):
+    up = Upstream(httpx.Response(200, json=ANTHROPIC_OK))
+    gw = gateway(monkeypatch, up)
+    for _ in range(3):
+        assert (await post(gw, BODY, path="/v1/messages", **{"x-session-id": "s0"})).status_code == 200
+    await gw.drain()
+    assert [json.loads(r.content)["cache_control"] for r in up.requests] == [{"type": "ephemeral"}] * 3
+    assert 200 < warm_for(gw) <= 300
+
+
+async def test_a_long_session_caches_for_an_hour_from_its_second_turn(monkeypatch):
     up = Upstream(httpx.Response(200, json=ANTHROPIC_OK), httpx.Response(200, json={**ANTHROPIC_OK, "usage": HOUR_WRITES}))
     gw = gateway(monkeypatch, up)
+    gw.router.pauses.share = lambda team: 1.0
     for _ in range(2):
-        assert (await post(gw, BODY, path="/v1/messages", **{"x-session-id": "s1"})).status_code == 200
+        assert (await post(gw, LONG, path="/v1/messages", **{"x-session-id": "s1"})).status_code == 200
     await gw.drain()
     assert [json.loads(r.content)["cache_control"] for r in up.requests] == [{"type": "ephemeral"}, {"type": "ephemeral", "ttl": "1h"}]
     assert 3500 < warm_for(gw) <= 3600
@@ -227,8 +249,9 @@ async def test_writes_a_backend_doesnt_split_are_priced_from_the_markers(monkeyp
     unsplit = {"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 500, "output_tokens": 2}
     up = Upstream(httpx.Response(200, json={**ANTHROPIC_OK, "usage": unsplit}))
     gw = gateway(monkeypatch, up)
+    gw.router.pauses.share = lambda team: 1.0
     for _ in range(2):
-        assert (await post(gw, BODY, path="/v1/messages", **{"x-session-id": "s3"})).status_code == 200
+        assert (await post(gw, LONG, path="/v1/messages", **{"x-session-id": "s3"})).status_code == 200
     await gw.drain()
     second, first = await gw.store.recent(2)
     assert abs(first["actual_cost"] - (10 * 4 + 1000 * 0.2 + 500 * 5 + 2 * 20) / 1e6) < 1e-12  # 5-minute marker

@@ -2,6 +2,7 @@
 it picks among providers. The ledger records that amount, and savings stay consistent with it."""
 
 import copy
+import time
 
 import httpx
 import pytest
@@ -9,7 +10,7 @@ from conftest import TEST_CONFIG
 from test_http_backend import Upstream, post, stream_response
 
 from meritorder.app import build_gateway
-from meritorder.config import BackendConfig, Price, build_config, uses_reported_cost
+from meritorder.config import BackendConfig, Price, build_config, fill_from_file, load_config, uses_reported_cost
 from meritorder.formats.translate import usage_from_openai
 from meritorder.pricing import Usage, attribute
 from meritorder.state import MemoryState
@@ -145,3 +146,61 @@ async def test_streamed_anthropic_client_on_openrouter_records_the_billed_amount
     await gw.drain()
     row = (await gw.store.recent(1))[0]
     assert row["actual_cost"] == pytest.approx(0.0031) and row["stream"] is True
+
+
+def test_a_purchase_fee_raises_every_price_and_nothing_else():
+    p = Price(input=2, output=10, cache_read=0.1, per_page=0.004, per_image=0.04, hosted_tool_per_1k={"web_search": 10},
+              tiers=[{"above": 1000, "input": 4, "output": 20}], batch={"input": 1, "output": 5, "per_page": 0.002}, source="config")
+    f = p.with_fee(1.5)
+    assert (f.input, f.output, f.cache_read, f.per_image, f.web_search_per_1k) == pytest.approx((3, 15, 0.15, 0.06, 15))
+    assert f.write_1h() == 6 and f.at(2000).input == 6 and f.per_page == pytest.approx(0.006)
+    assert (f.batch.input, f.batch.per_page, f.hosted_tool_per_1k) == (1.5, pytest.approx(0.003), {"web_search": 15})
+    assert p.input == 2 and p.with_fee(1) is p
+
+
+def with_fee(raw: dict) -> dict:
+    raw = copy.deepcopy(raw)
+    raw["backends"] = {
+        "or": {"kind": "api", "format": "openai", "base_url": "https://openrouter.ai/api/v1", "purchase_fee_pct": 5.5},
+        "plain": {"kind": "api", "format": "openai", "base_url": "https://plain.example/v1"}}
+    price = {"input": 2, "output": 10}
+    raw["baseline_model"] = "m"
+    raw["models"] = {"m": {"quality": {"coding": 4, "general": 4}, "routes": [
+        {"backend": "or", "model": "m-or", "price": price}, {"backend": "plain", "model": "m-1", "price": price}]}}
+    return raw
+
+
+async def test_the_fee_counts_in_routing_and_the_ledger():
+    gw = build_gateway(build_config(with_fee(TEST_CONFIG), quiet=True), store=MemoryStore(), state=MemoryState())
+    for b in gw.backends.values():
+        b.client = httpx.AsyncClient(transport=httpx.MockTransport(Upstream(reply(0.007))))
+    # OpenRouter is measured as far faster: speed still only decides between routes that cost the same.
+    for _ in range(20):
+        gw.router.speeds.record("or", "m-or", 1.0, 0.1, 500, time.time())
+        gw.router.speeds.record("plain", "m-1", 20.0, 3.0, 500, time.time())
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    r = await post(gw, body)
+    assert r.headers["x-meritorder-backend"] == "plain"
+    gw.backends["plain"].record_failure(time.time(), None, 401, message="invalid api key")
+    r = await post(gw, body)
+    assert r.headers["x-meritorder-backend"] == "or" and float(r.headers["x-meritorder-cost-usd"]) == pytest.approx(0.007 * 1.055)
+
+
+def test_the_shipped_openrouter_fee(monkeypatch):
+    monkeypatch.delenv("MERITORDER_OPENROUTER_FEE_PCT", raising=False)
+    cfg = load_config("config/meritorder.yaml")
+    assert next(b for b in cfg.backends if b.name == "openrouter").purchase_fee_pct == 5.5
+    routes = {r.backend: r.price.input for r in cfg.model("claude-opus").routes}
+    assert routes["bedrock-runtime"] == routes["anthropic"] < routes["openrouter"] < routes["bedrock"]
+    monkeypatch.setenv("MERITORDER_OPENROUTER_FEE_PCT", "8")
+    cfg = load_config("config/meritorder.yaml")
+    assert next(b for b in cfg.backends if b.name == "openrouter").fee_factor == pytest.approx(1.08)
+
+
+def test_a_route_the_stored_prices_lack_gets_the_shipped_one(tmp_path):
+    (tmp_path / "prices.json").write_text('{"prices": {"a:new": {"input": 2}, "a:old": {"input": 1}}, "context": {"m": 1000}}')
+    stored = {"prices": {"a:old": {"input": 3}}, "updated": "now"}
+    out = fill_from_file(stored, tmp_path / "prices.json")
+    assert out["prices"] == {"a:new": {"input": 2}, "a:old": {"input": 3}} and out["context"] == {"m": 1000} and out["updated"] == "now"
+    assert fill_from_file(None, tmp_path / "prices.json") is None and stored == {"prices": {"a:old": {"input": 3}}, "updated": "now"}
+    assert fill_from_file(stored, tmp_path / "none.json") == stored

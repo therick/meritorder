@@ -36,16 +36,16 @@ Claude caches for 5 minutes, or an hour when a marker says `"ttl": "1h"`; each r
 2× input to write instead of 1.25×, and matters when a person steps away or a tool runs long.
 
 - **Gateway markers.** On a backend with `cache_ttl_seconds` 3600 or more (the shipped Claude backends), a session's
-  first turn gets 5 minutes and later turns an hour. A one-off request never reads its cache, so an hour would double
-  its write premium for nothing. Set 300 to stay at 5 minutes.
+  first turn gets 5 minutes, and later turns an hour where the router expects that to be cheaper: long conversations in
+  teams whose sessions pause ([decision 119](../decisions/119-the-cheaper-cache-lifetime.md)). At one pause in ten that
+  starts at roughly 15,000 tokens. Set 300 to stay at 5 minutes.
 - **Client markers** go as they are (Claude Code: an hour on its system prompt, 5 minutes on the conversation).
 - **Pricing.** 1-hour writes cost `cache_write_1h` (LiteLLM's `cache_creation_input_token_cost_above_1hr`, else 2×
   input). A session is warm on a backend for as long as its last marker asked.
 
 **Does the hour pay?** For a 100,000-token conversation adding 2,000 tokens a turn, the hour costs about 1,500 tokens'
 worth more per turn and saves about 115,000 per 5–60 minute pause: worth it if more than one turn in 75 follows such a
-pause. An agent that never pauses pays about 12% more per turn for nothing (30% on Fable); its harness can set its own
-5-minute markers, as the eval runner does.
+pause. The router makes this comparison for each session, with the pauses it has seen in your team.
 
 ## Keeping the prefix byte-stable
 
