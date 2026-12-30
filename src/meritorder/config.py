@@ -177,6 +177,20 @@ class Price(BaseModel):
             f: x(getattr(self.batch, f)) for f in ("input", "output", "cache_read", "cache_write") if hasattr(self.batch, f)})
         return self.model_copy(update={**{f: x(getattr(self, f)) for f in fields}, "tiers": tiers, "batch": batch})
 
+    def with_fee(self, factor: float) -> "Price":
+        """Every price multiplied by ``factor``, what's charged per call, page, image or second included: what a provider
+        that charges for buying credits really costs (BackendConfig.purchase_fee_pct)."""
+        if factor == 1:
+            return self
+        p = self.times(factor)
+        batch = p.batch if p.batch is None else p.batch.model_copy(update={
+            f: v * factor for f in ("per_page", "per_annotated_page") if (v := getattr(p.batch, f, None)) is not None})
+        return p.model_copy(update={
+            **{f: v * factor for f in ("per_page", "per_annotated_page", *MEDIA_PRICE_FIELDS) if (v := getattr(p, f)) is not None},
+            "web_search_per_1k": p.web_search_per_1k * factor, "batch": batch,
+            "hosted_tool_per_1k": {k: v * factor for k, v in p.hosted_tool_per_1k.items()},
+            "per_page_addons": {k: v * factor for k, v in p.per_page_addons.items()}})
+
     def at(self, prompt_tokens: int) -> "Price":
         """The price for a request with this many prompt tokens (cached ones included), long-context tiers applied."""
         tier = max((t for t in self.tiers if prompt_tokens > t.above), key=lambda t: t.above, default=None)
@@ -675,12 +689,21 @@ class BackendConfig(BaseModel):
     # (OpenRouter's usage.cost, which reflects whichever provider it picked); "catalog" prices the tokens
     # from the catalog. "auto" picks reported for OpenRouter and catalog otherwise.
     billed_cost: Literal["auto", "reported", "catalog"] = "auto"
+    # What the provider charges for buying credits, as a percentage on top of its prices (OpenRouter: 5.5 on its Standard
+    # plan). It's in no price list and no usage.cost, so it's added to every price here, a route's own ``price:`` too, and
+    # to the reported cost: a route that lists the same price but adds a fee isn't as cheap (decision 118).
+    purchase_fee_pct: float = Field(default=0.0, ge=0, lt=100)
     cache_ttl_seconds: int = 300
     timeout_seconds: float = 600.0
     # Streams only: give up on this backend (and try the next one) if it hasn't started answering by then: response
     # headers plus the first event (not the first token, so slow reasoning models are fine). None: wait timeout_seconds.
     # Default 120 s for APIs; off for self-hosted GPUs, where a request may wait in vLLM's queue on purpose.
     first_byte_timeout_seconds: float | None = Field(default=120.0, gt=0)
+
+    @property
+    def fee_factor(self) -> float:
+        """What a dollar of this backend's prices really costs."""
+        return 1 + self.purchase_fee_pct / 100
 
     def first_byte_timeout(self) -> float | None:
         if self.kind == "self_hosted" and "first_byte_timeout_seconds" not in self.model_fields_set:
@@ -2573,6 +2596,16 @@ def load_catalog(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def fill_from_file(stored: dict | None, path: Path) -> dict | None:
+    """The stored catalog, with what it has nothing on yet from the file the release ships: a route or model the release
+    added has its price at once, not only after the worker's next refresh. What's stored wins."""
+    if stored is None:
+        return None
+    shipped = load_catalog(path)
+    return {**stored, **{k: {**shipped[k], **(stored.get(k) or {})} for k in ("prices", "context", "max_output", "inputs", "tools", "structured_output")
+                         if isinstance(shipped.get(k), dict)}}
+
+
 def load_prices(path: Path) -> tuple[dict[str, Price], dict[str, int], set[str], dict[str, int]]:
     return parse_prices(load_catalog(path))
 
@@ -2738,6 +2771,7 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
     pins = catalog.get("tier_pins")
     cfg.tier_pins = {str(k): str(v) for k, v in pins.items()} if isinstance(pins, dict) else {}
     unpriced = []
+    fees = {b.name: b.fee_factor for b in cfg.backends if b.purchase_fee_pct}
     for m in cfg.models:
         if m.context_window is None:
             m.context_window = contexts.get(m.name)
@@ -2764,6 +2798,8 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
                     unpriced.append(f"{m.name}@{r.backend}")
             elif r.price.source is None:
                 r.price.source = "config"
+            if r.price is not None and r.backend in fees:
+                r.price = r.price.with_fee(fees[r.backend])
     unknown = sorted({r.backend for m in cfg.models for r in m.routes} - {b.name for b in cfg.backends})
     if unknown:
         raise ValueError(f"routes refer to backends that aren't defined: {', '.join(unknown)}")

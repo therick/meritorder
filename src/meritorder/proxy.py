@@ -2749,7 +2749,7 @@ class Gateway:
         if usage.cache_write_tokens and usage.cache_write_1h_tokens is None and ctx.cache_ttls and all(t >= HOUR for t in ctx.cache_ttls):
             # The backend didn't split its cache writes by lifetime, but every marker asked for an hour: all of them were.
             usage = replace(usage, cache_write_1h_tokens=usage.cache_write_tokens)
-        billed = usage.billed_usd if uses_reported_cost(backend.cfg) else None
+        billed = usage.billed_usd * backend.cfg.fee_factor if usage.billed_usd is not None and uses_reported_cost(backend.cfg) else None
         costs = attribute(usage, served_price, baseline_price, ctx.proxy_cache and not own, self_cost, billed)
         c = ctx.compression
         if c.removed_tokens:

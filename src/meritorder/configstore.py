@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from .config import Config, _interpolate, build_config, confine_secret_file, effort_format
+from .config import Config, _interpolate, build_config, confine_secret_file, effort_format, fill_from_file
 
 log = logging.getLogger("meritorder.configstore")
 
@@ -103,7 +103,7 @@ _PROVIDER_PLACES = re.compile(r"^backends(\[\d+\]|\.[^.]+)\.auth\.value(_env|_fi
 PLAIN_ENVS = frozenset({
     "AWS_PROFILE", "AWS_REGION", "AZURE_FOUNDRY_ENDPOINT", "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_EMBEDDING_DEPLOYMENT",
     "AZURE_OPENAI_GPT_DEPLOYMENT", "GOOGLE_CLOUD_PROJECT", "LOCAL_VLLM_URL", "MERITORDER_ALLOW_FREE_MODELS",
-    "MERITORDER_BEDROCK", "MERITORDER_CLICKHOUSE_CLUSTER", "MERITORDER_CLICKHOUSE_DATABASE", "MERITORDER_CLICKHOUSE_URL", "MERITORDER_CLICKHOUSE_USER",
+    "MERITORDER_BEDROCK", "MERITORDER_OPENROUTER_FEE_PCT", "MERITORDER_CLICKHOUSE_CLUSTER", "MERITORDER_CLICKHOUSE_DATABASE", "MERITORDER_CLICKHOUSE_URL", "MERITORDER_CLICKHOUSE_USER",
     "MERITORDER_COMPRESSOR_MODEL", "MERITORDER_COMPRESSOR_URL", "MERITORDER_EMBEDDER", "MERITORDER_EMBEDDER_URL", "MERITORDER_FOUNDRY_CLAUDE", "MERITORDER_FOUNDRY_MISTRAL", "MERITORDER_AZURE_DOCINTEL", "MERITORDER_GOOGLE_GROUPS",
     "MERITORDER_GPU_BUDGET_USD", "MERITORDER_KUBERNETES", "MERITORDER_LOCAL_VLLM", "MERITORDER_MAX_GPU_REPLICAS",
     "MERITORDER_MAX_GPU_USD_PER_HOUR", "MERITORDER_MAX_REQUEST_USD", "MERITORDER_OIDC_BROWSER_CLIENT_ID", "MERITORDER_OIDC_CLIENT_ID",
@@ -238,6 +238,10 @@ def parse_document(text: str | None = None, document: dict | None = None) -> dic
     return prune(raw)
 
 
+def _with_shipped(prices: dict | None, config_dir: str) -> dict | None:
+    return fill_from_file(prices, Path(config_dir) / Config.model_fields["prices_file"].default)
+
+
 def parse_and_validate(text: str | None, config_dir: str, prices: dict | None, document: dict | None = None) -> tuple[dict, Config]:
     raw = parse_document(text, document)
     if not isinstance(raw, dict):
@@ -248,7 +252,7 @@ def parse_and_validate(text: str | None, config_dir: str, prices: dict | None, d
     if problems:
         raise ConfigError("; ".join(problems))
     try:
-        cfg = build_config(raw, config_dir, prices_data=prices, quiet=True)
+        cfg = build_config(raw, config_dir, prices_data=_with_shipped(prices, config_dir), quiet=True)
     except Exception as e:  # pydantic validation errors and friends
         raise ConfigError(str(e))
     return raw, cfg
@@ -311,7 +315,7 @@ async def load_active(gw, publish: bool = False) -> bool:
         return False
     if row:
         _confine_stored(raw, row["id"])
-    cfg = build_config(raw, gw.file_cfg.config_dir, prices_data=prices)
+    cfg = build_config(raw, gw.file_cfg.config_dir, prices_data=_with_shipped(prices, gw.file_cfg.config_dir))
     await gw.apply_config(cfg, row["id"] if row else None)
     await gw.load_learned(router)
     await gw.load_success(success)
@@ -358,7 +362,7 @@ class ConfigFollower:
             try:
                 if row is not None:
                     _confine_stored(raw, row["id"])
-                self.cfg = build_config(raw, self.file_cfg.config_dir, prices_data=prices, quiet=True)
+                self.cfg = build_config(raw, self.file_cfg.config_dir, prices_data=_with_shipped(prices, self.file_cfg.config_dir), quiet=True)
                 log.info("using configuration version %s", row["id"] if row else "file (stored prices)")
             except Exception:
                 log.exception("stored configuration doesn't load; keeping the previous one")

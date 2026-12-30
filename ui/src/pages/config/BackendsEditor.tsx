@@ -101,6 +101,8 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
         {b.kind !== "self_hosted" && <Select {...lbl("Recorded cost", H.billed_cost)} allowDeselect={false} value={b.billed_cost ?? "auto"}
           onChange={(v) => set(["billed_cost"], v === "auto" ? undefined : v)} data={["auto", "reported", "catalog"]}
           description="reported: what the backend says it billed (OpenRouter's usage.cost). auto: reported for OpenRouter." />}
+        {b.kind !== "self_hosted" && <Num label="Fee for buying credits (%)" value={b.purchase_fee_pct} onChange={(v) => set(["purchase_fee_pct"], v)} min={0} placeholder="0"
+          description="Added to every price from this backend." help={H.purchase_fee_pct} />}
         {b.format === "anthropic" && <Txt label="anthropic-version header" value={b.anthropic_version} onChange={(v) => set(["anthropic_version"], v)} placeholder="client's value" help={H.anthropic_version} />}
       </SimpleGrid>
       {b.format === "anthropic" && <Switch {...lbl("Forward the client's anthropic-beta header", H.forward_anthropic_beta)} checked={b.forward_anthropic_beta !== false}

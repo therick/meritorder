@@ -173,6 +173,8 @@ async def build(gw, request, headers: dict, team) -> Job:
             raise MediaError(502, "the reply wasn't JSON")
         out = normalize(answer.body, dialect(backend), texts, want_documents, served.get("name") or route.model)
         cost = cost_of(route.cost_price(), out["usage"], len(texts))
+        if isinstance(out["usage"].get("cost"), (int, float)):
+            cost *= backend.cfg.fee_factor
         return Outcome(reply=JSONResponse(out), cost=cost, units=len(texts), input_tokens=int(out["usage"].get("total_tokens") or 0),
                        cacheable=out)
 
