@@ -185,7 +185,7 @@ cost(b) = rebuild(b) + expected_remaining_turns × per_turn(b)
   `min_expected_turns` and `max_expected_turns`.
 - **Write price** is the cache-write price only where caching is explicit: Anthropic-format backends and Claude through
   OpenRouter. Elsewhere new tokens cost the input price. A backend with `cache_ttl_seconds` 3600 or more is priced at
-  `cache_write_1h` (default twice input) from a session's second turn, where that comes out cheaper than 5 minutes ([caching](caching-and-sessions.md#how-long-claude-keeps-a-cache)).
+  `cache_write_1h` (default twice input) where an hour comes out cheaper than 5 minutes, a full rewrite included if the warm cache is a 5-minute one ([caching](caching-and-sessions.md#how-long-claude-keeps-a-cache)).
 - **Cache-read price** comes from the live list. A model listed without one doesn't discount cached input. Only a
   price with no known source (a GPU's, or one in the config without `cache_read`) defaults to a tenth of input.
 
@@ -200,8 +200,8 @@ team         = (team's paused + 100 × organization) ÷ (team's turns + 100)
 ```
 
 Gateways count later turns and paused ones by team, halving every 7 days (`session_pauses`). GPUs and batch requests
-get none. Example: at one pause in ten, a new 30,000-token Claude Haiku session costs $0.0060 over three turns direct
-and $0.0064 on OpenRouter, so it starts direct.
+get none. A new session gets 5 minutes everywhere, so it carries the same share on a direct backend as on OpenRouter,
+where the credit fee ([decision 118](../decisions/118-count-the-fee-for-buying-credits.md)) then makes it dearer.
 
 To see it: Reports → Learned router → *Pauses between turns*, or `meritorder router report`, give the share routing uses,
 the measured one and the counts behind it. Admins see the organization and every team; a team lead sees their own.
@@ -270,8 +270,8 @@ redo        = cost(t) ÷ chance(t)
 ```
 
 `chance` is the model's chance at the request's level; `t` is the threshold's pick, where failed work is redone.
-Example, coding:3, 30,000 tokens: Claude Haiku 5.5 meets the floor at $0.0060 a try and 70%, so $0.0086 per success.
-DeepSeek V4.1 Flash scores 2.4, below the floor, but costs $0.0018 at 62%: $0.0018 + 0.38 × $0.0086 = $0.0051. It wins.
+Example, coding:3, 30,000 tokens: Claude Haiku 5.5 meets the floor at $0.0064 a try and 70%, so $0.0091 per success.
+DeepSeek V4.1 Flash scores 2.4, below the floor, but costs $0.0018 at 62%: $0.0018 + 0.38 × $0.0091 = $0.0053. It wins.
 
 - **Chances** come from each model's score: a model exactly at a level solves it as often as a 5 solves the reference
   ([the formula and a table](../reference/how-it-decides.md#threshold-or-cost-per-success)). Without one, the
@@ -303,7 +303,7 @@ Example, coding:3, 30,000 tokens, H = $1: a ninth of H ($0.11) is at stake. Clau
 finish, DeepSeek V4.1 Flash about $0.063 at 62%, so Haiku wins:
 
 ```text
-classified coding:3 (coding: 1 tool); expected total cost: claude-haiku ~$0.055 to finish: try $0.0060, chance 70% (benchmark), difficulty 3.0 (level 3), a failure costs $0.11 of a person's time (of $1.00: 1/9 at level 3), then claude-haiku again; deepseek-v4.1-flash ~$0.063, chance 62% (benchmark)
+classified coding:3 (coding: 1 tool); expected total cost: claude-haiku ~$0.055 to finish: try $0.0064, chance 70% (benchmark), difficulty 3.0 (level 3), a failure costs $0.11 of a person's time (of $1.00: 1/9 at level 3), then claude-haiku again; deepseek-v4.1-flash ~$0.063, chance 62% (benchmark)
 ```
 
 A one-line question puts 1/400 of 1/81 of H at stake, so it goes where the threshold would send it. The priority's

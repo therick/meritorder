@@ -140,7 +140,7 @@ substitution), no chances for the task type, or nothing in reach that can run al
 
 | Request (12 November 2026 prices) | Threshold | Cost per success |
 |---|---|---|
-| coding:3, 30,000 tokens | Claude Haiku 5.5: $0.0060 a try, 70%, $0.0086 per success | DeepSeek V4.1 Flash: $0.0018, 62%, $0.0051 |
+| coding:3, 30,000 tokens | Claude Haiku 5.5: $0.0064 a try, 70%, $0.0091 per success | DeepSeek V4.1 Flash: $0.0018, 62%, $0.0053 |
 | coding:4, 40,000 tokens | GPT-6.1 Terra: $0.064, 72%, $0.089 | the same |
 | coding:5, 90,000 tokens | Claude Fable 5.2: $1.07, 70%, $1.53 | Gemini 4 Carbon: $0.26, 62%, $0.85 |
 | general:2, 2,000 tokens | Claude Haiku 5.5: $0.0016, 78%, $0.0021 | DeepSeek V4.1 Flash: $0.0009, 67%, $0.0015 |

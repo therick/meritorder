@@ -1,6 +1,6 @@
 # 053. Claude's 1-hour cache from a session's second turn, priced at its own write price
 
-**Status:** Amended by [060](060-one-hour-cache-credited-for-pauses.md)
+**Status:** Amended by [060](060-one-hour-cache-credited-for-pauses.md) and [120](120-an-hours-marker-rewrites-the-cache.md)
 
 ## Context
 Claude's prompt cache lasts 5 minutes; a 10-minute pause pays to rewrite the conversation (1.25x input). The 1-hour
