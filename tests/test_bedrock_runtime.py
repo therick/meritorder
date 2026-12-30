@@ -131,6 +131,8 @@ async def test_http_errors(sent, kind, status, retryable):
 @pytest.mark.parametrize("sent, said", [
     (403, "anthropic.claude-haiku-5-5 is not available for this account. You can explore other available models on Amazon Bedrock."),
     (400, "data retention mode 'default' is not available for this model"),
+    (403, "Model access is denied due to IAM user or service role is not authorized to perform the required AWS Marketplace "
+          "actions (aws-marketplace:ViewSubscriptions, aws-marketplace:Subscribe) to enable access to this model."),
 ])
 async def test_a_model_closed_to_the_account_is_skipped_alone(c, sent, said):
     b = wire(c, Upstream(httpx.Response(sent, json={"message": said})))

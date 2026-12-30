@@ -567,6 +567,9 @@ Bedrock has two endpoints, and each serves models the other doesn't. The shipped
   Service Quotas, and calls refused with "not available for this account". Ask AWS Sales for access and Support for the
   default quota. Until then requests go to the next route, and the gateway tries that model on Bedrock less and less
   often; `MERITORDER_BEDROCK=false` stops it trying.
+- **Agreements.** Each Claude model has an agreement to accept once per AWS account. AWS accepts it on the first call
+  only if the caller may use `aws-marketplace:Subscribe`, which the gateway doesn't need otherwise: accept it as an
+  administrator, from the model's page in the Bedrock console. The first calls can work without it, then stop.
 - **Fable 5.2 and Opus 5.6 keep your data for 30 days**, on every provider, unless Anthropic or AWS has confirmed you
   for zero retention. On Bedrock you turn retention on first, from the model's card in the AWS console, and it applies to
   the whole account in that region. Until then AWS refuses the model ("data retention mode 'default' is not available")
