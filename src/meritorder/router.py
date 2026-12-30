@@ -127,6 +127,9 @@ class Candidate:
     expected: float | None = None
     cold: float | None = None  # what the route costs from a cold cache (expected_cost: where an escalation would go)
     why: Chance | None = None  # expected_cost: what the chance is made of
+    # Whether the hour is the cheaper lifetime for Claude's cache here (Router.lifetime), which the gateway's marker then
+    # asks for (Gateway.build_upstream). None: not priced by lifetime.
+    cache_hour: bool | None = None
     tokens: float | None = None  # expected_cost: the part of ``expected`` that's tokens (the try, and any redo's)
 
     @property
@@ -446,6 +449,15 @@ class Router:
         the conversation grew by since its last turn, in this model's tokens (default: from the session's last prompt size).
         ``pause``: the share of later turns that come after a 5-60 minute pause (pauses.py): each costs a rebuild where the
         cache lasts under an hour, and nothing where it lasts an hour (decision 60)."""
+        return self.lifetime(price, backend, prompt_tokens, session, warm, turns, route_model, new_tokens, pause)[0]
+
+    def lifetime(
+        self, price: Price, backend: Backend, prompt_tokens: int, session: Session | None, warm: float, turns: int, route_model: str = "",
+        new_tokens: int | None = None, pause: float = 0.0,
+    ) -> tuple[float, bool]:
+        """``estimate``'s cost, and whether it's with an hour's cache. A backend set to an hour is priced both ways, and
+        the cheaper one is what the gateway asks for (decision 119): the hour's dearer writes pay on a long conversation
+        with pauses, not on a short one."""
         r = self.cfg.routing
         new = r.est_new_tokens_per_turn
         if new_tokens is not None:
@@ -456,26 +468,29 @@ class Router:
         # Steady state: the prefix is read from cache, new tokens are written to it. Only explicit caching (Claude:
         # Anthropic's API, Bedrock, Vertex, Foundry, or OpenRouter with a cache marker) charges for writes; everyone
         # else caches automatically and bills new tokens at the input price, whatever a price list says about writes.
-        # A backend set to an hour gets 1-hour markers only once a session has come back (build_upstream's later_turn,
-        # decision 53): a session's first turn, rebuild included, writes at the 5-minute price and the turns after it
-        # at the 1-hour price, as the gateway sends them.
         explicit = backend.format == "anthropic" or needs_cache_marker(backend.cfg, route_model)
+
+        def total(first_write: float, later_write: float, lasts_an_hour: bool) -> float:
+            def per_turn(write_price: float) -> float:
+                return (cached * price.read() + new * write_price + r.est_output_tokens * price.output) / 1e6
+
+            rebuild = (1.0 - min(max(float(warm), 0.0), 1.0)) * cached * max(first_write - price.read(), 0.0) / 1e6
+            # A later turn after a pause longer than the cache lasts writes the prefix again: counted where that's under an
+            # hour, at the expected share of such pauses. (Pauses over an hour rebuild everywhere, so they don't compare.)
+            lost = 0.0 if lasts_an_hour else pause * cached * max(later_write - price.read(), 0.0) / 1e6
+            return rebuild + min(turns, 1) * per_turn(first_write) + max(turns - 1, 0) * (per_turn(later_write) + lost)
+
+        can_last = backend.cfg.cache_ttl_seconds >= HOUR
         if not explicit:
-            first_write = later_write = price.input
-        elif backend.cfg.cache_ttl_seconds >= HOUR:
-            later_write = price.write_1h()
-            first_write = later_write if session is not None and session.turns > 0 else price.write()
-        else:
-            first_write = later_write = price.write()
-
-        def per_turn(write_price: float) -> float:
-            return (cached * price.read() + new * write_price + r.est_output_tokens * price.output) / 1e6
-
-        rebuild = (1.0 - min(max(float(warm), 0.0), 1.0)) * cached * max(first_write - price.read(), 0.0) / 1e6
-        # A later turn after a pause longer than the cache lasts writes the prefix again: counted where that's under an
-        # hour, at the expected share of such pauses. (Pauses over an hour rebuild everywhere, so they don't compare.)
-        lost = pause * cached * max(later_write - price.read(), 0.0) / 1e6 if backend.cfg.cache_ttl_seconds < HOUR else 0.0
-        return rebuild + min(turns, 1) * per_turn(first_write) + max(turns - 1, 0) * (per_turn(later_write) + lost)
+            return total(price.input, price.input, can_last), False
+        short = total(price.write(), price.write(), False)
+        if not can_last:
+            return short, False
+        # 1-hour markers only once a session has come back (build_upstream's later_turn, decision 53): a session's first
+        # turn, rebuild included, writes at the 5-minute price.
+        hour = price.write_1h()
+        long = total(hour if session is not None and session.turns > 0 else price.write(), hour, True)
+        return (long, True) if long < short else (short, False)
 
     def place(self, backend: Backend, price: Price, prompt_tokens: int, session: Session | None, turns: int,
               utilization: dict[str, float], now: float, note: dict | None, route_model: str,
@@ -1137,7 +1152,7 @@ class Router:
                     continue
                 # The cache is one model's: another model on the session's backend starts cold, as one elsewhere does.
                 warm = bool(session and session.warm(backend.name, now, route.model))
-                cost = self.estimate(price, backend, n(m), session, warm, turns, route.model, new, pause)
+                cost, hour = self.lifetime(price, backend, n(m), session, warm, turns, route.model, new, pause)
                 (cooling if busy else cands).append(
                     Candidate(
                         model=m,
@@ -1148,6 +1163,7 @@ class Router:
                         quality=quality,
                         prompt_tokens=n(m),
                         # From a cold cache, for expected_cost's escalations (a GPU's rebuild is at its shadow price: its cost).
+                        cache_hour=hour,
                         cold=(self.estimate(price, backend, n(m), session, False, turns, route.model, new, pause) if warm else cost)
                         if choice == "expected_cost" else None,
                     )

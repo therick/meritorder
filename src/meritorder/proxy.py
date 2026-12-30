@@ -2206,7 +2206,8 @@ class Gateway:
             # defaults to the rest of the context window.
             up.pop("max_completion_tokens", None)
             up["max_tokens"] = limit
-        later_turn = session is not None and session.turns > 0  # a 1-hour cache only once a session has come back
+        # A 1-hour cache only once a session has come back, and where the router found it the cheaper lifetime (decision 119).
+        later_turn = session is not None and session.turns > 0 and cand.cache_hour is not False
         if batch:
             proxy_cache = False
         elif backend.format == "anthropic":

@@ -185,7 +185,7 @@ cost(b) = rebuild(b) + expected_remaining_turns × per_turn(b)
   `min_expected_turns` and `max_expected_turns`.
 - **Write price** is the cache-write price only where caching is explicit: Anthropic-format backends and Claude through
   OpenRouter. Elsewhere new tokens cost the input price. A backend with `cache_ttl_seconds` 3600 or more is priced at
-  `cache_write_1h` (default twice input) from a session's second turn ([caching](caching-and-sessions.md#how-long-claude-keeps-a-cache)).
+  `cache_write_1h` (default twice input) from a session's second turn, where that comes out cheaper than 5 minutes ([caching](caching-and-sessions.md#how-long-claude-keeps-a-cache)).
 - **Cache-read price** comes from the live list. A model listed without one doesn't discount cached input. Only a
   price with no known source (a GPU's, or one in the config without `cache_read`) defaults to a tenth of input.
 

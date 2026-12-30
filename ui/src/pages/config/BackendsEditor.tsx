@@ -92,7 +92,7 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
         <Select {...lbl("Reasoning effort parameter", H.effort_format)} allowDeselect={false} value={b.effort_format ?? "auto"} onChange={(v) => set(["effort_format"], v === "auto" ? undefined : v)}
           data={["auto", "anthropic", "openai", "openrouter", "none"]} description="auto: detected from the format and URL." />
         <Num label="Prompt cache lifetime (seconds)" value={b.cache_ttl_seconds} onChange={(v) => set(["cache_ttl_seconds"], v)} min={0} placeholder="300"
-          description="Default 300; 3600 asks Claude for 1-hour caching from a session's second turn." help={H.cache_ttl_seconds} />
+          description="Default 300; 3600 lets Claude cache for an hour from a session's second turn, where that's cheaper." help={H.cache_ttl_seconds} />
         <Num label="Timeout (seconds)" value={b.timeout_seconds} onChange={(v) => set(["timeout_seconds"], v)} min={1} placeholder="600" help={H.timeout_seconds} />
         <Num label="Give up if a stream hasn't started (seconds)" value={b.first_byte_timeout_seconds} onChange={(v) => set(["first_byte_timeout_seconds"], v)} min={1}
           placeholder={kind === "self_hosted" ? "off" : "120"} help={H.first_byte_timeout_seconds} />

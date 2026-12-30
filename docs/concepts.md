@@ -162,8 +162,8 @@ write price    = the input price where the provider caches on its own (OpenAI, G
 expected turns = the turns so far, kept between 3 and 30
 ```
 
-The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) keep their cache an hour from a
-session's second turn. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
+The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) can keep their cache an hour from a
+session's second turn, and do where that's cheaper. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
 shown (one turn in ten with little data), and adds that share of a rebuild to routes whose cache lasts under an hour
 (decision 60). A new coding session at level 3, 30,000 tokens in:
 

@@ -7,6 +7,9 @@
   faster one won. Recorded OpenRouter costs and budget use go up by the fee. On its Business plan set
   `MERITORDER_OPENROUTER_FEE_PCT=8`; with your own provider keys there, 0
   ([decision 118](docs/decisions/118-count-the-fee-for-buying-credits.md)).
+- **Claude's 1-hour cache is used only where it's expected to be cheaper** than the 5-minute one: long conversations in
+  teams whose sessions pause. Every session used to get it from its second turn, which made short ones dearer and sent
+  them to OpenRouter ([decision 119](docs/decisions/119-the-cheaper-cache-lifetime.md)).
 - Claude Opus 5.5 on Bedrock goes through the global endpoint, at list price; the in-region one costs 10% more and is the
   second choice. **To keep Claude in one region, remove the `global.` routes.**
 - Fixed: after an upgrade that moved a model to a new version, its routes had no price, and so weren't used, until the
