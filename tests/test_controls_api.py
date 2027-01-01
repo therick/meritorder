@@ -156,7 +156,7 @@ async def test_controls_page_spend_and_projection(client, gpus):
     # The organization's spend: $25 of requests on APIs, and $3 of GPU time no request paid for (decision 64).
     assert c["spend"]["org"]["spent"] == 28.0 and c["spend"]["org"]["budget"] == 500.0
     assert c["spend"]["org"]["api"] == 25.0 and c["spend"]["org"]["gpu"] == 3.0 and c["spend"]["org"]["gpu_idle"] == 3.0
-    assert abs(c["spend"]["org"]["projected"] - 28.0 / frac) < 1
+    assert c["spend"]["org"]["projected"] == pytest.approx(28.0 / month_fraction(), rel=0.02)  # not frac: rounded, far off on the 1st
     assert c["spend"]["gpu"]["by_backend"] == {"gpu-a": 3.0} and c["fleet"]["deployments"] == ["gpu-a", "gpu-b"]
     teams = {t["name"]: t for t in c["teams"]}
     assert teams["default"]["spent"] == 20.0 and teams["retired"]["unconfigured"] is True and teams["retired"]["spent"] == 5.0
