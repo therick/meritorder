@@ -615,7 +615,7 @@ export type ConfigSummary = { backends_enabled: string[]; backends_disabled: Rec
   unpriced_routes: string[]; teams: string[]; effort: Record<string, string> };
 export type TeamStatus = { name: string; configured: boolean; budget_usd_month: number | null; user_budget_usd_month: number | null;
   max_session_usd: number | null; rate_limits: Record<string, number | null>; baseline_model: string | null; allowed_models: string[];
-  allowed_backends: string[]; compression: boolean; compression_model: boolean; response_cache: boolean; stored_responses: StoredSize;
+  allowed_backends: string[]; compression: boolean; compression_model: boolean; compression_lines?: boolean; response_cache: boolean; stored_responses: StoredSize;
   judged_labels?: { enabled: boolean; sample_rate: number; max_usd_month: number | null }; spend: number; saved: number; requests: number };
 /** A team's stored mode for the Responses API and what it holds: counts and sealed sizes, never content. */
 export type StoredSize = { enabled: boolean; retention_days: number | null; readers: string[]; responses: number; conversations: number;

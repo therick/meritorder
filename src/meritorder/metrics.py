@@ -15,6 +15,8 @@ HISTOGRAMS = {
     "meritorder_time_to_first_token_seconds": ("Time to the first streamed token.", TTFT_BUCKETS),
     "meritorder_compressor_duration_seconds": ("How long the compressor service took to answer (model-based compression).",
                                                (0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10)),
+    "meritorder_line_pick_seconds": ("How long a request waited for a model to pick the lines of its new command output to keep "
+                                     "(compression.lines), at most the team's deadline.", (0.25, 0.5, 1, 2, 3, 5, 10, 30)),
     "meritorder_outcome_seconds": ("Time spent reading a request's tool results for coding outcomes (outcomes.py).",
                                    (0.00005, 0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01)),
     "meritorder_mcp_call_seconds": ("MCP tool calls through the gateway, from the request to the server's answer, by server.",
@@ -63,11 +65,15 @@ class Metrics:
                                          "controller accrues (already in meritorder_gpu_usd_per_hour, so leave it out of totals); "
                                          "gpu, a request on a self-hosted backend no controller runs (its share is its cost).",
             "meritorder_baseline_usd_total": "What the same requests would have cost without Merit Order.",
-            "meritorder_savings_usd_total": "Savings in USD by cause (compression: the rules; compression_model: model-based).",
+            "meritorder_savings_usd_total": "Savings in USD by cause (compression: the rules; compression_model: a model, less what line picking cost).",
             "meritorder_compression_model_results_total": "Tool results model-based compression looked at, by what happened: "
                                                           "compressed, kept (nothing to cut), reused (a stored decision), old "
                                                           "(already sent as it is), late (past the deadline), failed, no_prose, "
                                                           "store_error.",
+            "meritorder_line_picks_total": "Long command output line picking looked at, by what happened: cut, kept (nothing or too "
+                                           "little to leave out), reused (a stored choice), old (already sent whole), came_back (the "
+                                           "same output again after a cut, left whole), not_worth_it (the served model is too cheap), "
+                                           "late, failed, unusable (the model's reply), capped, store_error.",
             "meritorder_rejected_requests_total": "Requests answered with an error before reaching a backend (auth, budget, "
                                                   "rate limit, routing), by status and reason.",
             "meritorder_failovers_total": "Attempts that failed on a backend and moved on to the next source, by backend and status.",

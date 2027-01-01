@@ -230,6 +230,28 @@ test.describe("as an admin", () => {
     await expect(page.getByText(/^Unsaved:/)).toHaveCount(0);
   });
 
+  test("line picking is turned on per team and needs a model", async ({ page }) => {
+    await open(page, "config");
+    await expectLoaded(page);
+    await page.getByRole("tab", { name: "Teams" }).click();
+    await page.getByRole("row").filter({ hasText: /^eng/ }).click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("switch", { name: "Line picking (a cheap model)", exact: true }).click();
+    await expect(drawer.getByText("Required to turn line picking on")).toBeVisible();
+    await drawer.getByRole("combobox", { name: "Model that picks" }).click();
+    await page.getByRole("option").first().click();
+    await expect(drawer.getByText("Required to turn line picking on")).toHaveCount(0);
+    await drawer.getByRole("textbox", { name: "Wait for the picks at most (ms)", exact: true }).fill("3000");
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByRole("row").filter({ hasText: /^eng/ }).getByText("line picking")).toBeVisible();
+    await page.getByRole("tab", { name: "YAML" }).click();
+    await expect(page.getByLabel("Configuration YAML")).toHaveValue(/lines:\s+enabled: true\s+model: \S+\s+deadline_ms: 3000/);
+    await page.getByRole("button", { name: "Validate", exact: true }).click();
+    await expect(page.getByText(/^Valid: \d+ chat models/)).toBeVisible();
+    await page.getByRole("button", { name: "Discard" }).click();
+    await expect(page.getByText(/^Unsaved:/)).toHaveCount(0);
+  });
+
   test("model-based compression is turned on per team and needs the compressor service", async ({ page }) => {
     await open(page, "config");
     await expectLoaded(page);

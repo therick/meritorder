@@ -374,7 +374,25 @@ function TeamForm({ name, team, models, backends, onChange, service, status, sto
           </SimpleGrid>
         </Stack>
       )}
-      {(team.compression?.enabled || team.compression?.model?.enabled || !!team.compression?.holdout) && (
+      <Switch {...lbl("Line picking (a cheap model)", H.compression_lines)}
+        description="A cheap model picks which lines of a command's long output to keep. The task and the output go to that model."
+        checked={!!team.compression?.lines?.enabled} onChange={(e) => set(["compression", "lines", "enabled"], e.currentTarget.checked || undefined)} />
+      {team.compression?.lines?.enabled && (
+        <Stack gap="sm">
+          {team.compression?.model?.enabled && <Alert color="red" icon={<Icon name="bad" size={16} />}>Turn on line picking or model-based compression, not both: this won't validate.</Alert>}
+          <SimpleGrid cols={2}>
+            <Select {...lbl("Model that picks", H.lines_model)} data={models} value={team.compression?.lines?.model ?? null} placeholder="required" searchable
+              onChange={(v) => set(["compression", "lines", "model"], v || undefined)} error={team.compression?.lines?.model ? undefined : "Required to turn line picking on"} />
+            <Num label="Monthly cap on picking (USD)" value={team.compression?.lines?.max_usd_month} onChange={(v) => set(["compression", "lines", "max_usd_month"], v)}
+              min={0.01} step={1} placeholder="none" help={H.lines_cap} />
+            <Num label="Leave command output shorter than (chars)" value={team.compression?.lines?.min_chars} onChange={(v) => set(["compression", "lines", "min_chars"], v)}
+              min={0} placeholder="4,000" help={H.lines_min_chars} />
+            <Num label="Wait for the picks at most (ms)" value={team.compression?.lines?.deadline_ms} onChange={(v) => set(["compression", "lines", "deadline_ms"], v)}
+              min={1} step={500} placeholder="5,000" help={H.lines_deadline} />
+          </SimpleGrid>
+        </Stack>
+      )}
+      {(team.compression?.enabled || team.compression?.model?.enabled || team.compression?.lines?.enabled || !!team.compression?.holdout) && (
         <Num label="Sessions sent uncompressed, to compare (0–0.5)" value={team.compression?.holdout} onChange={(v) => set(["compression", "holdout"], v)}
           min={0} max={0.5} step={0.05} placeholder="0" help={H.holdout} />
       )}
@@ -517,7 +535,7 @@ export function TeamsEditor({ draft, setDraft, modelNames, backendNames, compres
                   <Table.Td className="num">{t.user_budget_usd_month != null ? usd(Number(t.user_budget_usd_month)) : "–"}</Table.Td>
                   <Table.Td className="num">{t.max_session_usd != null ? usd(Number(t.max_session_usd)) : "–"}</Table.Td>
                   <Table.Td><Text size="xs" c="dimmed" lineClamp={1}>{(t.allowed_models ?? ["*"]).join(", ")}</Text></Table.Td>
-                  <Table.Td>{t.compression?.enabled && <Badge size="xs">compression</Badge>} {t.compression?.model?.enabled && <Badge size="xs">model compression</Badge>}{" "}
+                  <Table.Td>{t.compression?.enabled && <Badge size="xs">compression</Badge>} {t.compression?.model?.enabled && <Badge size="xs">model compression</Badge>} {t.compression?.lines?.enabled && <Badge size="xs">line picking</Badge>}{" "}
                     {t.response_cache?.enabled && <Badge size="xs">response cache</Badge>}{" "}
                     {t.agent_tools?.mode && t.agent_tools.mode !== "off" && <Badge size="xs" color={t.agent_tools.mode === "enforce" ? "mo" : "gray"}
                       title="Agent tools policy">tools: {t.agent_tools.mode}</Badge>}</Table.Td>

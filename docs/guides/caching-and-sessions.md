@@ -132,18 +132,19 @@ scheduler reads the same KV events, `replica_affinity` is off unless you set it.
 ## Compressing tool results
 
 The harness resends the original tool output every turn, so compression must turn it into the same bytes every time,
-on every gateway, or the cache misses. Both methods touch **tool results only** and are off by default: an agent that
+on every gateway, or the cache misses. All three methods touch **tool results only** and are off by default: an agent that
 goes back for what was cut can cost more than the cut saved. Turn them on per team, and [check that they help](#does-it-help).
 
-| | Rules | Model-based (LLMLingua-2) |
-|---|---|---|
-| What it does | Strips terminal codes and trailing spaces, collapses blank and repeated lines, keeps head and tail of huge outputs | Drops the least useful words from prose (web pages, docs) |
-| Same bytes every turn because | It's deterministic | Each result is decided once and the decision stored |
-| Stores | Nothing | Character ranges cut, never text |
-| Needs | Nothing | The `meritorder compressor` service ([deployment](deployment.md)) |
-| Turn on | `compression: {enabled: true}` | `compression: {model: {enabled: true}}`, and `compressor.url` |
+| | Rules | Line picking | Model-based (LLMLingua-2) |
+|---|---|---|---|
+| What it does | Strips terminal codes and trailing spaces, collapses blank and repeated lines, keeps head and tail of huge outputs | A cheap model picks which lines of a command's long output to keep | Drops the least useful words from prose (web pages, docs) |
+| Same bytes every turn because | It's deterministic | Each result is decided once and the decision stored | Each result is decided once and the decision stored |
+| Stores | Nothing | Line numbers left out, never text | Character ranges cut, never text |
+| Needs | Nothing | A cheap chat model, such as Claude Haiku | The `meritorder compressor` service ([deployment](deployment.md)) |
+| Turn on | `compression: {enabled: true}` | `compression: {lines: {enabled: true, model: claude-haiku}}` | `compression: {model: {enabled: true}}`, and `compressor.url` |
 
-When both are on, the rules run first.
+Turn on the rules with either of the others, not all three. The rules run before LLMLingua-2. Output that line picking cut
+skips the rules; what it left whole goes through them.
 
 ### The rules
 
@@ -197,6 +198,44 @@ the like. Every part of the command must be one of these or print next to nothin
 **Getting the full output.** An agent puts `MERITORDER_RAW=1` before the command and runs it again; the first note in each
 result says so. No rule touches that result, whatever its length. The gateway keeps no copy to fetch.
 
+### Line picking
+
+The rules can't know which lines of a log matter to the task. A cheap model can: it gets the task, what the agent just
+said, the command and the numbered output, and answers with the lines to keep. It never writes a line itself, so nothing
+the agent reads is reworded ([decision 122](../decisions/122-a-cheap-model-picks-the-lines.md)).
+
+```yaml
+teams:
+  platform:
+    compression:
+      lines:
+        enabled: true
+        model: claude-haiku     # required: a configured chat model the team may use
+        min_chars: 4000         # shorter output, or under 20 lines, isn't sent to it
+        deadline_ms: 5000       # not back by then: the output goes whole, for good
+        max_usd_month: 20       # optional: past it, output goes whole
+```
+
+- **What is cut.** Only what a shell command printed. Source files, documents and diffs (`cat app.py`, `git diff`) stay
+  whole, and so do web pages, MCP results and file readers' results. Log and other output files (`.log`, `.txt`, `.out`,
+  `.csv`, `.jsonl`) can be cut.
+- **Getting lines back.** A note says which lines are missing. The agent prints them, or runs the command again with
+  `MERITORDER_RAW=1` before it. If the same output comes back after a cut, it stays whole.
+- **Only where it can pay.** The model doing the work must cost at least 5 times the picker per input token, and the cut
+  must take out a quarter of the output. On GPUs, where tokens cost nothing extra, it's skipped.
+- **The same every turn.** The choice is stored in Redis by tool call for `compressor.ttl_seconds` (6 hours), renewed on
+  use. Output that already went out whole stays whole. After a failure the picker isn't asked for 30 seconds.
+- **Where the output goes.** To the picker's model, as a request of the team: its allowed models and backends, its budgets
+  and the caller's data policy apply. Secrets that [screening](security.md) redacts are redacted first. Not used under HIPAA,
+  in evals or in load tests.
+- **What it costs** is in the ledger as the user `line-picker:<team>`, under the session's id, and comes off
+  `savings_compression_model`. A cut request is tagged `compression: lines`. Metrics:
+  `meritorder_line_picks_total{result}`, `meritorder_line_pick_seconds`.
+
+In a test with Claude Sonnet 5.6 doing the work and Claude Haiku 5.5 picking, sessions cost 11% less when the agent shortened its
+own output and 40% less when it printed everything, with every task done right on both sides (16 pairs of short, made-up
+sessions). Yours may save less: [check](#does-it-help).
+
 ### Model-based (LLMLingua-2)
 
 [LLMLingua-2](https://arxiv.org/abs/2403.12968) is a token classifier that labels each word keep or drop. It isn't
@@ -238,7 +277,7 @@ It batches up to `--batch-size` (50) 512-token chunks and uses the container's C
 `MERITORDER_COMPRESSOR_THREADS`). A request for another model gets 409.
 
 **Savings**: removed tokens new this turn at the input price, older ones at the cache-read price, in the ledger's
-`savings_compression` (rules) and `savings_compression_model`, with the tag `compression: rules|model`. Metrics:
+`savings_compression` (rules) and `savings_compression_model`, with the tag `compression: rules|lines|model`. Metrics:
 `meritorder_compression_model_results_total{result}`, `meritorder_compressor_duration_seconds`.
 
 ### Does it help?
@@ -283,7 +322,7 @@ What to know when reading it:
   uncapped.
 - Held-out sessions save nothing meanwhile. Set it back to 0 once you have the answer; a session it moves misses its
   prompt cache once.
-- The compressor service's own hardware isn't in the cost.
+- What line picking costs is in the cost. The compressor service's own hardware isn't.
 
 ### Measured on the published models
 

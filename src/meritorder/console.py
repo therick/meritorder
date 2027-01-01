@@ -197,6 +197,7 @@ def build_router(gateway) -> APIRouter:
                         "baseline_model": t.baseline_model or gateway.cfg.baseline_model,
                         "allowed_models": t.allowed_models, "allowed_backends": t.allowed_backends,
                         "compression": t.compression.enabled, "compression_model": t.compression.model.enabled,
+                        "compression_lines": t.compression.lines.enabled,
                         "response_cache": t.response_cache.enabled,
                         "stored_responses": stored_view(t, stored.get(name)),
                         "judged_labels": {"enabled": t.judged_labels.enabled, "sample_rate": t.judged_labels.sample_rate,

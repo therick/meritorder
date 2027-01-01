@@ -10,6 +10,7 @@ Rules:
   shared store by content hash; this module applies it the same way on every turn.
 * With ``commands``, the output of test runners, compilers and linters gets rules of its own (commands.py), known by the
   command in the tool call. The same command and text always give the same output.
+* Line picking (line_picker.py) has a cheap model choose which lines of a command's long output to keep, also decided once.
 * Changing the settings mid-session changes the history once (one cache miss).
 """
 
@@ -23,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import commands
 from .tokens import text_tokens
@@ -80,6 +81,31 @@ class ModelCompressionConfig(BaseModel):
         return bool(name) and any(fnmatch.fnmatchcase(name, p.lower()) for p in self.skip_tools)
 
 
+class LinePickingConfig(BaseModel):
+    """A cheap model picks which lines of a shell command's long output to keep (line_picker.py, decision 122). The task and the
+    output go to that model, as a request of the team; only the line numbers it left out are kept. Off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    model: str = ""  # a configured chat model; required to turn it on, as it reads what the agent's commands print
+    min_chars: int = Field(default=4000, ge=0)  # shorter output isn't sent to it
+    # A request waits this long for the picks of its new results. One not back by then goes whole, on every later turn too.
+    deadline_ms: int = Field(default=5000, gt=0)
+    max_usd_month: float | None = Field(default=None, gt=0)  # None: bounded by the team's and organization's budgets only
+
+    @field_validator("max_usd_month", mode="before")
+    @classmethod
+    def _unset_when_blank(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @model_validator(mode="after")
+    def _needs_a_model(self) -> LinePickingConfig:
+        if self.enabled and not self.model:
+            raise ValueError("line picking needs the model that picks (compression.lines.model), a cheap one such as claude-haiku")
+        return self
+
+
 class CompressionConfig(BaseModel):
     enabled: bool = False  # the deterministic rules below
     min_chars: int = 4000  # leave anything shorter alone
@@ -88,6 +114,7 @@ class CompressionConfig(BaseModel):
     # With ``enabled``: also shorten what test runners, compilers and linters print (commands.py), from 1,000 characters.
     commands: bool = False
     model: ModelCompressionConfig = ModelCompressionConfig()
+    lines: LinePickingConfig = LinePickingConfig()
     # The share of sessions sent uncompressed, by every method, to compare with the rest (decision 116, compression_trial.py).
     # 0: no comparison. Drawn at random by session, so it stays the same on every turn and every gateway.
     holdout: float = Field(default=0.0, ge=0, le=0.5)
@@ -95,7 +122,13 @@ class CompressionConfig(BaseModel):
     @property
     def on(self) -> bool:
         """Whether any method is on: there's something to hold sessions out of."""
-        return self.enabled or self.model.enabled
+        return self.enabled or self.model.enabled or self.lines.enabled
+
+    @model_validator(mode="after")
+    def _one_model(self) -> CompressionConfig:
+        if self.model.enabled and self.lines.enabled:
+            raise ValueError("compression.model and compression.lines both shorten tool results with a model: turn on one of them")
+        return self
 
 
 # The arm of a session in the comparison, and the share held out when the request came: ledger tags only the gateway sets.
@@ -123,6 +156,7 @@ class Result:
     model_chars_history: int = 0
     model_tokens_new: int = 0
     model_tokens_history: int = 0
+    lines: bool = False  # what a model took out, it took out by picking lines (line_picker.py)
 
     @property
     def removed_tokens(self) -> int:
@@ -131,9 +165,9 @@ class Result:
 
     @property
     def method(self) -> str | None:
-        """How the request was compressed, for the ledger's ``compression`` tag: model when the model removed anything."""
+        """How the request was compressed, for the ledger's ``compression`` tag: model (or lines) when one removed anything."""
         if self.model_chars_new or self.model_chars_history:
-            return "model"
+            return "lines" if self.lines else "model"
         if self.removed_chars_new or self.removed_chars_history:
             return "rules"
         return None
@@ -248,10 +282,11 @@ def _failure_lines(lines: list[str], budget: int) -> set[int]:
 # ------------------------------------------------------------------ walking a request's tool results
 
 class Call(NamedTuple):
-    """The tool call a result answers: the tool's name, and the command a shell tool ran."""
+    """The tool call a result answers: the tool's name, the command a shell tool ran, and the call's id."""
 
     tool: str
     command: str | None = None
+    id: str = ""
 
 
 TextFn = Callable[[str, bool, Call | None], str]  # (text, in the newest messages, its call) -> new text
@@ -276,11 +311,11 @@ def tool_calls(messages: list, fmt: str) -> dict[str, Call]:
             for call in m.get("tool_calls") or []:
                 if isinstance(call, dict) and call.get("id"):
                     fn = call.get("function") or {}
-                    out[str(call["id"])] = _call(fn.get("name"), fn.get("arguments"))
+                    out[str(call["id"])] = _call(fn.get("name"), fn.get("arguments"))._replace(id=str(call["id"]))
         elif isinstance(m.get("content"), list):
             for b in m["content"]:
                 if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id"):
-                    out[str(b["id"])] = _call(b.get("name"), b.get("input"))
+                    out[str(b["id"])] = _call(b.get("name"), b.get("input"))._replace(id=str(b["id"]))
     return out
 
 
@@ -392,15 +427,20 @@ def model_candidates(body: dict, fmt: str, cfg: CompressionConfig) -> tuple[list
 
 
 def compress_tool_results(body: dict, fmt: str, cfg: CompressionConfig, compressed: dict[str, str] | None = None,
-                          rules: _Rules | None = None) -> tuple[dict, Result]:
+                          rules: _Rules | None = None, picked: dict[tuple[str, str], str] | None = None) -> tuple[dict, Result]:
     """Returns a (shallow-copied where changed) body with large tool results compressed: by the rules when they're on,
-    then, for texts in ``compressed`` (post-rules text -> what model-based compression made of it), by the model."""
-    result = Result()
-    if not cfg.enabled and not compressed:
+    then, for texts in ``compressed`` (post-rules text -> what model-based compression made of it), by the model.
+    ``picked``: (tool call id, text) -> what line picking left of it. Those go as they are, without the rules: the line
+    numbers in them are the original's."""
+    result = Result(lines=bool(picked))
+    if not cfg.enabled and not compressed and not picked:
         return body, result
     rules = rules or _Rules(cfg)
 
     def shrink(text: str, newest: bool, call: Call | None) -> str:
+        if picked and call and (left := picked.get((call.id, text))) is not None:
+            result.add(newest, len(text) - len(left), text_tokens(text) - text_tokens(left), model=True)
+            return left
         out = rules(text, call)
         if out != text:
             result.add(newest, len(text) - len(out), text_tokens(text) - text_tokens(out))

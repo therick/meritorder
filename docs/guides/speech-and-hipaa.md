@@ -63,7 +63,7 @@ Under HIPAA:
   and each failover follow the same rule. With none, the answer is `403` with a message starting `data_policy:`; when
   a covered backend is only down, a `503`.
 - **No content kept by the gateway.** No response cache, no stored responses or conversations, no judged-label or
-  work-label samples, no model compression. A team with `hipaa: required` that turns on the cache, stored responses or
+  work-label samples, no model compression or line picking. A team with `hipaa: required` that turns on the cache, stored responses or
   judged labels fails to load.
 - **Tools the provider runs** (web search, code execution, hosted MCP) are refused.
 - **Provider error text**, which can quote the request, is withheld from the ledger, logs and alerts.
