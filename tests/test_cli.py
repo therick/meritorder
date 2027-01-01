@@ -190,7 +190,8 @@ def test_prices_refresh_writes_openrouter_prices(tmp_path, monkeypatch, capsys):
     raw["models"]["ghost"] = {"quality": {"general": 3}, "routes": [{"backend": "openrouter", "model": "nobody/ghost"}]}
     models = {"data": [{"id": "z-ai/glm-4.6", "context_length": 200000, "supported_parameters": ["tools", "reasoning"],
                         "pricing": {"prompt": "0.0000006", "completion": "0.0000022", "input_cache_read": "0.00000011",
-                                    "input_cache_write": "-1"}}]}
+                                    "input_cache_write": "-1",
+                                    "overrides": [{"min_prompt_tokens": 128000, "prompt": "0.0000012", "completion": "0.0000044"}]}}]}
     fetched = []
 
     def fake_get(url, timeout):
@@ -205,8 +206,24 @@ def test_prices_refresh_writes_openrouter_prices(tmp_path, monkeypatch, capsys):
     assert "Wrote 1 route prices" in out and "ghost@openrouter (nobody/ghost)" in out
     assert fetched == [catalog.OPENROUTER_MODELS, catalog.OPENROUTER_EMBEDDINGS, catalog.OPENROUTER_RERANK]
     data = json.loads((tmp_path / "prices.json").read_text())
-    assert data["prices"] == {"openrouter:z-ai/glm-4.6": {"input": 0.6, "output": 2.2, "cache_read": 0.11, "source": "openrouter"}}
+    assert data["prices"] == {"openrouter:z-ai/glm-4.6": {"input": 0.6, "output": 2.2, "cache_read": 0.11, "source": "openrouter",
+                                                         "tiers": [{"above": 128000, "input": 1.2, "output": 4.4}]}}
     assert data["context"] == {"glm": 200000} and data["reasoning"] == ["glm"]
+
+
+def test_openrouters_long_prompt_prices_are_read():
+    """Without them a long prompt looked five times cheaper there than it is, and sessions left a warm cache for it."""
+    haiku = {"prompt": "0.0000001", "completion": "0.0000005", "overrides": [
+        {"min_prompt_tokens": 100000, "prompt": "0.0000005", "completion": "0.0000025", "input_cache_read": "0.00000005",
+         "input_cache_write": "0.000000625", "input_cache_write_1h": "0.000001"}]}
+    assert catalog.openrouter_tiers(haiku) == [
+        {"above": 100000, "input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625, "cache_write_1h": 1.0}]
+    two = {"overrides": [{"min_prompt_tokens": n, "prompt": p, "completion": p} for n, p in ((256000, "0.0000002"), (32000, "0.0000001"))]}
+    assert [t["above"] for t in catalog.openrouter_tiers(two)] == [32000, 256000]
+    by_hour = {"overrides": [{"utc_start": 100, "utc_end": 400, "prompt": "0.0000003", "completion": "0.0000012"}]}
+    assert catalog.openrouter_tiers(by_hour) == []
+    for odd in ({}, {"overrides": None}, {"overrides": ["x", {"min_prompt_tokens": 9, "prompt": "-1", "completion": "1"}]}):
+        assert catalog.openrouter_tiers(odd) == []
 
 
 def test_models_discover_filters_and_limits(tmp_path, monkeypatch, capsys):
