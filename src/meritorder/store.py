@@ -27,6 +27,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Sequence
 
 from .compression import ARM_TAG, SHARE_TAG
+from .line_picker import PICK_USER
+from .line_picker import internal_user as line_picker
 from .batches.store import BATCH_SCHEMA, BATCH_SCHEMA_13, BATCH_SCHEMA_31, MemoryBatches, PostgresBatches
 from .stored.store import STORED_SCHEMA, MemoryStored, PostgresStored
 
@@ -767,11 +769,16 @@ class MemoryStore(MemoryBatches, MemoryStored):
     async def trial_sessions(self, since: datetime, until: datetime, team: str | None = None) -> list[dict]:
         """Sessions with a request in the compression comparison (decision 116) between those times, one row each: when it
         started, every arm its requests had ("" for one without), the share held out at the start, its answered requests, cost
-        and tokens. Its requests of the day before ``since`` count too, so a session already running then shows it."""
+        and tokens. Its requests of the day before ``since`` count too, so a session already running then shows it. Its cost
+        includes what choosing its lines cost (line_picker.py): requests of the gateway's own client, under the session's id."""
         note_answer("memory")
         out: dict[tuple, dict] = {}
+        picks: dict[tuple, float] = defaultdict(float)
         for r in sorted(self.ledger, key=lambda r: r["ts"]):
             if not since - timedelta(days=1) <= r["ts"] < until or not r.get("session_id") or (team is not None and r.get("team") != team):
+                continue
+            if r["user_id"] == line_picker(r["team"]):
+                picks[(r["team"], r["session_id"])] += r.get("actual_cost") or 0.0
                 continue
             tags = r.get("tags") or {}
             s = out.setdefault((r["team"], r["user_id"], r["session_id"]), {
@@ -784,7 +791,8 @@ class MemoryStore(MemoryBatches, MemoryStored):
             s["cost"] += r.get("actual_cost") or 0.0
             for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"):
                 s[k] += r.get(k) or 0
-        return [{**{k: v for k, v in s.items() if k != "in"}, "arms": sorted(s["arms"])} for s in out.values() if s["in"]]
+        return [{**{k: v for k, v in s.items() if k != "in"}, "arms": sorted(s["arms"]), "cost": s["cost"] + picks[(s["team"], s["session_id"])]}
+                for s in out.values() if s["in"]]
 
     # Work types (work.py, decision 78): tasks by work type, the labeling model's labels, and its labels' embeddings.
 
@@ -2321,13 +2329,15 @@ class PostgresStore(PostgresBatches, PostgresStored):
             where += " AND team = $3"
         sql = f"""
             WITH s AS (SELECT DISTINCT team, user_id, session_id FROM requests WHERE ts >= $1 AND {where} AND tags ? '{ARM_TAG}'),
-                 r AS (SELECT * FROM requests WHERE ts >= $1::timestamptz - interval '1 day' AND {where})
+                 r AS (SELECT * FROM requests WHERE ts >= $1::timestamptz - interval '1 day' AND {where}),
+                 p AS (SELECT team, session_id, sum(actual_cost) AS cost FROM r WHERE user_id = '{PICK_USER}:' || team GROUP BY 1, 2)
             SELECT r.team, r.user_id, r.session_id, min(r.ts) AS start, array_agg(DISTINCT coalesce(r.tags->>'{ARM_TAG}', '')) AS arms,
                    (array_agg(r.tags->>'{SHARE_TAG}' ORDER BY r.ts) FILTER (WHERE r.tags ? '{SHARE_TAG}'))[1] AS share,
-                   count(*) FILTER (WHERE r.status < 400 OR r.status = 499) AS turns, coalesce(sum(r.actual_cost), 0) AS cost,
+                   count(*) FILTER (WHERE r.status < 400 OR r.status = 499) AS turns,
+                   coalesce(sum(r.actual_cost), 0) + coalesce(max(p.cost), 0) AS cost,
                    coalesce(sum(r.input_tokens), 0) AS input_tokens, coalesce(sum(r.cache_read_tokens), 0) AS cache_read_tokens,
                    coalesce(sum(r.cache_write_tokens), 0) AS cache_write_tokens, coalesce(sum(r.output_tokens), 0) AS output_tokens
-            FROM r JOIN s USING (team, user_id, session_id) GROUP BY 1, 2, 3"""
+            FROM r JOIN s USING (team, user_id, session_id) LEFT JOIN p ON p.team = r.team AND p.session_id = r.session_id GROUP BY 1, 2, 3"""
         async with self.pool.acquire() as c:
             rows = await c.fetch(sql, *args)
         whole = ("turns", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")

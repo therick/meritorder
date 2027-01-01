@@ -55,7 +55,7 @@ def kind_of(command: str) -> Kind | None:
     known = False
     for part in re.split(r"&&|\|\||;|\n", _REDIRECT.sub("", command.replace("\\\n", " "))):
         first, *pipes = part.split("|")
-        words = _bare(first)
+        words = bare(first)
         if not words and not pipes:
             continue
         if _KNOWN.match(words):
@@ -67,7 +67,7 @@ def kind_of(command: str) -> Kind | None:
     return "known" if known else None
 
 
-def _bare(part: str) -> str:
+def bare(part: str) -> str:
     """One part of a command without the variables and wrappers before it: `CI=1 uv run pytest -q` is `pytest -q`."""
     part = " ".join(part.split()) + " "
     while m := _ASSIGN.match(part) or _WRAPPER.match(part):

@@ -45,7 +45,7 @@ up exactly to baseline − actual with no double counting:
 | 3 | **Self-hosting** | Served model's API cost − what the GPUs cost: per request its share of GPU time; for the organization the GPU time accrued, idle included ([below](#gpu-time-in-spend)). Can be negative. For batch work on a GPU, its batch price − the share |
 | 4 | **Batch discount** | Served model's API cost − the same tokens at its batch price, for requests through a provider's batch API. Kept apart because a client could get it directly |
 | 5 | **Compression (rules)** | What the tokens the rules removed from tool results would have cost on the served model: new tokens at input price, older history at cache-read price, including any long-prompt tier avoided |
-| 6 | **Compression (model)** | The same for what model-based compression removed from what the rules left. Requests are tagged `compression: rules` or `model`. Whether whole sessions end up cheaper is [measured apart](caching-and-sessions.md#does-it-help) |
+| 6 | **Compression (model)** | The same for what model-based compression removed from what the rules left. Or for the lines line picking left out, less what picking them cost (a pick's own row is negative). Requests are tagged `compression: rules`, `lines` or `model`. Whether whole sessions end up cheaper is [measured apart](caching-and-sessions.md#does-it-help) |
 | 7 | **Response cache** | What the request cost the first time, for each one answered from the response cache (not for evals or judged labels) |
 
 A GPU request's batch price is what a provider's batch API would have charged: its fallback route's, else the model's
@@ -347,11 +347,11 @@ Read it on **Reports → Bills** (finance and admins), `GET /v1/reports/bills?st
 | `meritorder_baseline_usd_total`, `meritorder_savings_usd_total` | counter | model, backend; cause |
 | `meritorder_request_duration_seconds`, `meritorder_time_to_first_token_seconds` | histogram | model, backend |
 | `meritorder_inflight_requests`, `meritorder_backend_available` | gauge | backend |
-| `meritorder_compressor_duration_seconds` | histogram | none |
+| `meritorder_compressor_duration_seconds`, `meritorder_line_pick_seconds` | histogram | none |
 | `meritorder_gpu_replicas`, `meritorder_gpu_usd_per_hour`, `meritorder_gpu_utilization`, `meritorder_gpu_waiting_requests` | gauge | backend |
 | `meritorder_token_ratio`, `meritorder_token_calibration_samples_total` | gauge, counter | model |
 | `meritorder_session_pause_share` ([pauses](routing.md#the-cost-function)) | gauge | team |
-| `meritorder_learned_router_total`, `meritorder_judged_labels_total`, `meritorder_compression_model_results_total`, `meritorder_stored_responses_total` | counter | outcome, result or event |
+| `meritorder_learned_router_total`, `meritorder_judged_labels_total`, `meritorder_compression_model_results_total`, `meritorder_line_picks_total`, `meritorder_stored_responses_total` | counter | outcome, result or event |
 | `meritorder_gpu_cache_turns_total`, `meritorder_gpu_replica_unreachable_total` | counter | backend (expected, result) |
 
 Counters are per process: sum across pods. GPU gauges come from the controller's shared state: use `max`. Security
@@ -396,8 +396,8 @@ values up to 200 characters, no commas); more are dropped.
 
 The last two need `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, which `meritorder setup claude-code` sets.
 
-**The gateway's own tags**, which clients and keys can't set: `usage` (`estimated`), `compression` (`rules`, `model`),
-`compression_arm` and `compression_holdout` ([the comparison](caching-and-sessions.md#does-it-help)), `compaction` (`responses`), `judged_label` (`replay`, `judge`; never counted as savings), `explore` and `explore_from`
+**The gateway's own tags**, which clients and keys can't set: `usage` (`estimated`), `compression` (`rules`, `lines`, `model`),
+`compression_arm` and `compression_holdout` ([the comparison](caching-and-sessions.md#does-it-help)), `compaction` (`responses`), `judged_label` (`replay`, `judge`, `line_picking`; never counted as savings), `explore` and `explore_from`
 (exploration), `escalation` and `escalated_from` (escalation), plus the [work types](#work-types) and
 [Security](security.md) tags.
 

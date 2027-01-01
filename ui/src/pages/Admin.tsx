@@ -45,7 +45,7 @@ export function Teams({ api, me, onNavigate }: { api: Api; me: Me; onNavigate: (
                   <Table.Tr><Table.Td c="dimmed">Baseline model</Table.Td><Table.Td ta="right">{t.baseline_model ?? "–"}</Table.Td></Table.Tr>
                   <Table.Tr><Table.Td c="dimmed">Models</Table.Td><Table.Td ta="right">{t.allowed_models.join(", ")}</Table.Td></Table.Tr>
                   <Table.Tr><Table.Td c="dimmed">Backends</Table.Td><Table.Td ta="right">{t.allowed_backends.join(", ")}</Table.Td></Table.Tr>
-                  <Table.Tr><Table.Td c="dimmed">Compression: rules · model</Table.Td><Table.Td ta="right">{t.compression ? "on" : "off"} · {t.compression_model ? "on" : "off"}</Table.Td></Table.Tr>
+                  <Table.Tr><Table.Td c="dimmed">Compression: rules · model · lines</Table.Td><Table.Td ta="right">{t.compression ? "on" : "off"} · {t.compression_model ? "on" : "off"} · {t.compression_lines ? "on" : "off"}</Table.Td></Table.Tr>
                   <Table.Tr><Table.Td c="dimmed">Response cache</Table.Td><Table.Td ta="right">{t.response_cache ? "on" : "off"}</Table.Td></Table.Tr>
                   <Table.Tr><Table.Td c="dimmed">Stored responses</Table.Td><Table.Td ta="right">
                     {t.stored_responses?.enabled ? `on, kept ${t.stored_responses.retention_days} days after the last turn` : "off"}</Table.Td></Table.Tr>

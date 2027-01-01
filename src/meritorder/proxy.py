@@ -37,6 +37,7 @@ from .compression import Result as CompressionResult
 from .compression import ARM_TAG, HELD_OUT, SHARE_TAG, compress_tool_results, draw_arm, model_candidates
 from .compression import OFF as NO_COMPRESSION
 from .compressor import ModelCompressor
+from .line_picker import PICK_KIND, LinePicker
 from .config import (BATCH_DISCOUNT, EFFORT_ORDER, Config, ModelConfig, Price, TeamConfig, batch_api, effort_format, needs_price,
                      other_version, unpriced_message, uses_reported_cost)
 from .config import _allowed as allowed_by
@@ -366,7 +367,8 @@ def request_tags(headers: dict, principal: Principal) -> dict[str, str]:
     """A request's ledger tags: Claude Code's labels, then the client's X-MeritOrder-Tags, then its key's, without the ones
     the gateway sets; and on the gateway's own requests (judged labels' replays and judging), which they are, so reports
     can split them out."""
-    labels = {tag: str(headers[h]).strip()[:200] for h, tag in CLAUDE_CODE_TAGS.items() if str(headers.get(h) or "").strip()}
+    labels = {} if principal.internal else {tag: str(headers[h]).strip()[:200] for h, tag in CLAUDE_CODE_TAGS.items()
+                                            if str(headers.get(h) or "").strip()}
     tags = {**labels, **parse_tags(headers.get("x-meritorder-tags", "")), **principal.tags}
     for k in RESERVED_TAGS:
         tags.pop(k, None)
@@ -554,6 +556,7 @@ class Gateway:
         self.audit = Audit(self)  # a sample of untrusted content checked for injections afterwards (audit.py, decision 83)
         self.work = worktypes.WorkClassifier(self)  # what each task asks for, for reports (work.py, decision 78)
         self.compressor = self.build_compressor(cfg)
+        self.line_picker = LinePicker(self)  # a cheap model picks the lines of long output to keep (decision 122)
         self.follow_reporting(cfg)
 
     def build_compressor(self, cfg: Config) -> ModelCompressor | None:
@@ -561,17 +564,18 @@ class Gateway:
         return ModelCompressor(cfg.compressor, self.state, self.metrics) if cfg.compressor.url else None
 
     async def compress(self, body: dict, fmt: str, team: TeamConfig, model: bool = True,
-                       held_out: bool = False) -> tuple[dict, CompressionResult]:
+                       held_out: bool = False, picked: dict[tuple[str, str], str] | None = None) -> tuple[dict, CompressionResult]:
         """Tool-result compression for one request: the team's rules, then model-based compression of what's left
         (compressor.py), which looks up or makes each result's stored decision first. ``model``: False keeps the text
         away from the compressor service (HIPAA): the rules alone, which run here. ``held_out``: the session was drawn to
-        go uncompressed (decision 116): no method touches it."""
+        go uncompressed (decision 116): no method touches it. ``picked``: what line picking made of some results
+        (line_picker.py), which the rules then leave alone."""
         cfg = NO_COMPRESSION if held_out else team.compression
         compressed, outcomes = None, None
         items, rules = model_candidates(body, fmt, cfg)
         if items and model and self.compressor is not None:
             compressed, outcomes = await self.compressor.compress(team.name, cfg.model, items)
-        send_body, result = compress_tool_results(body, fmt, cfg, compressed, rules)
+        send_body, result = compress_tool_results(body, fmt, cfg, compressed, rules, picked)
         for outcome, n in (outcomes or {}).items():
             self.metrics.inc("meritorder_compression_model_results_total", {"result": outcome}, n)
         return send_body, result
@@ -633,10 +637,11 @@ class Gateway:
             fake = self._load_fakes[fmt] = LoadTestBackend(fmt)
         return fake
 
-    def spawn(self, coro) -> None:
+    def spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def apply_config(self, cfg: Config, version: int | None) -> None:
         """Swap in a new configuration. In-flight requests finish on the objects they started with."""
@@ -1592,7 +1597,14 @@ class Gateway:
                   if decision.learned and not no_content and not load_test else None)
 
         # The same history every turn (cache-safe): the rules are deterministic, and the model's decisions are stored.
-        send_body, compression = await self.compress(body, client_fmt, team, model=not no_content, held_out=tags.get(ARM_TAG) == HELD_OUT)
+        held_out = tags.get(ARM_TAG) == HELD_OUT
+        picked = None
+        if (team.compression.lines.enabled and not held_out and not no_content
+                and not (principal.internal or principal.tags.get("eval_run") or load_test)):
+            first = decision.candidates[0]
+            picked = await self.line_picker.pick(body, client_fmt, team, headers, sid,
+                                                 None if first.backend.kind == "self_hosted" else first.route.cost_price().input)
+        send_body, compression = await self.compress(body, client_fmt, team, model=not no_content, held_out=held_out, picked=picked)
 
         last_error: BackendError | None = None
         failed: set[str] = set()
@@ -2760,6 +2772,10 @@ class Gateway:
             costs.savings_compression = removed_cost(served_price, usage, c.model_tokens_new + c.removed_tokens_new,
                                                      c.model_tokens_history + c.removed_tokens_history) - costs.savings_compression_model
             costs.baseline += costs.savings_compression + costs.savings_compression_model
+        if ctx.principal.internal == PICK_KIND:
+            # Without Merit Order nobody would have asked which lines to keep: what it costs comes off what that saves.
+            costs.savings_compression_model -= costs.baseline
+            costs.baseline = 0.0
         return costs
 
     def record_speed(self, ctx: Ctx, usage: Usage, ttft_ms: int | None) -> None:

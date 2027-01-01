@@ -78,7 +78,7 @@ The gateway adds **single-digit milliseconds** before the first byte goes upstre
 | Classifier | Rules, only on new sessions and task boundaries |
 | Learned router (opt-in) | In memory, about 0.4 ms at the p99 on a long agent prompt |
 | Judged labels (opt-in) | At the team's sample rate (1%), replayed and judged after the response, in the background |
-| Compression | Rules in memory; model-based waits at most the team's `deadline_ms` (1,000) for a new result |
+| Compression | Rules in memory; model-based waits at most the team's `deadline_ms` (1,000) for a new result, line picking at most its own (5,000) |
 
 Writes to Postgres (ledger, usage) are **async** and never block the response.
 

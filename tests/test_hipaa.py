@@ -276,7 +276,7 @@ async def test_no_model_compression_or_label_sample(gateway, monkeypatch):
 
     gateway.compressor = Compressor()
     monkeypatch.setattr("meritorder.proxy.model_candidates", lambda body, fmt, cfg: ([("tool output", True)], None))
-    monkeypatch.setattr("meritorder.proxy.compress_tool_results", lambda body, fmt, cfg, compressed, rules: (body, None))
+    monkeypatch.setattr("meritorder.proxy.compress_tool_results", lambda body, fmt, cfg, compressed, rules, picked: (body, None))
     team = gateway.cfg.team("clinic")
     await gateway.compress({}, "anthropic", team, model=False)
     assert sent == []

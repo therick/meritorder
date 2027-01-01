@@ -2827,6 +2827,12 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
                          "isn't set: run `meritorder compressor` and point compressor.url at it")
     for t in cfg.teams:
         _check_judged_labels(cfg, t)
+        if t.compression.lines.enabled:
+            m = cfg.model(t.compression.lines.model)
+            if m is None or m.kind != "chat":
+                raise ValueError(f"teams.{t.name}.compression.lines.model is '{t.compression.lines.model}', which isn't a configured chat model")
+            if not t.allows_model(m.name):
+                raise ValueError(f"teams.{t.name}.compression.lines.model is '{m.name}', which team '{t.name}' isn't allowed to use")
     if unpriced and not quiet:
         log.info("routes without a known price (not used until they have one, GPU routes excepted): %s", ", ".join(unpriced))
     if not quiet:
