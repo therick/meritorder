@@ -1,8 +1,10 @@
 """The console demo's sample data (ui/src/demo/data.json, from scripts/build_demo_data.py): its numbers add up as the
 reports' do, and nothing in it is real."""
 
+import importlib.util
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -42,3 +44,13 @@ def test_every_person_and_address_is_invented(answers):
     emails = set(re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text))
     assert emails and all(e.endswith("@example.com") for e in emails), sorted(e for e in emails if not e.endswith("@example.com"))
     assert not re.search(r"sk-ant-|sk-proj-|AKIA[0-9A-Z]{16}", text)
+
+
+def test_early_in_a_month_the_demo_shows_the_month_before():
+    """"This month" is nearly empty then: a few hours of traffic with a GPU running reads as a loss."""
+    spec = importlib.util.spec_from_file_location("build_demo_data", DATA.parents[3] / "scripts" / "build_demo_data.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    new_year, fourth = datetime(2027, 1, 1, 6, 27, tzinfo=UTC), datetime(2027, 1, 4, 6, 17, tzinfo=UTC)
+    assert script.demo_clock(new_year) == datetime(2026, 12, 31, 15, tzinfo=UTC)
+    assert script.demo_clock(fourth) == fourth
