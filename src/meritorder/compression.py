@@ -43,6 +43,9 @@ _FAILURE = re.compile(
     r"|\d:\d{1,6}\s{1,8}error\b"  # eslint: 12:5  error  message
     r"|^E {2,8}\S|^\s{0,16}(?:not ok \d|[\u2717\u2718\u2715\u2716\u274c\u00d7] )"
     r"|\[(?:full output|see remaining|\+\d{1,9} hidden): ", re.M)  # where rtk put what it left out
+# A cut must take out at least this share of a result. An agent that sees a gap often spends another turn reading what was
+# in it, which costs more than a small cut saves (decision 121).
+MIN_CUT_SHARE = 0.25
 FAILURE_SHARE = 0.25  # of max_chars, at most, for the failures in what a cut leaves out
 FAILURE_BEFORE, FAILURE_AFTER = 2, 6  # lines kept around one: the source line above, the message and location below
 FAILURE_LINE = 500  # characters kept of one such line
@@ -80,7 +83,7 @@ class ModelCompressionConfig(BaseModel):
 class CompressionConfig(BaseModel):
     enabled: bool = False  # the deterministic rules below
     min_chars: int = 4000  # leave anything shorter alone
-    max_chars: int = 24000  # beyond this, keep the head and tail
+    max_chars: int = 24000  # keep this much, head and tail, of a result it makes at least MIN_CUT_SHARE shorter (from 32,000)
     head_fraction: float = 0.6
     # With ``enabled``: also shorten what test runners, compilers and linters print (commands.py), from 1,000 characters.
     commands: bool = False
@@ -192,7 +195,7 @@ def _apply_rules(text: str, cfg: CompressionConfig, known: bool = False) -> str:
         collapsed.append(lines[i] if run < 3 else f"{lines[i]}\n[previous line repeated {run - 1} more times]")
         i = j + 1
     out = "\n".join(collapsed)
-    return out if len(out) <= cfg.max_chars else _cut(out, cfg)
+    return _cut(out, cfg) if len(out) * (1 - MIN_CUT_SHARE) >= cfg.max_chars else out
 
 
 def _marker(omitted: str) -> str:

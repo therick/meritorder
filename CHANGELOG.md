@@ -11,6 +11,10 @@
   that pause. Every session on a direct backend used to move to it on its second turn, which made Claude write the whole
   prompt again at twice the input price instead of reading it. Clients that set their own cache markers, such as Claude
   Code, weren't affected ([decision 120](docs/decisions/120-an-hours-marker-rewrites-the-cache.md)).
+- **Compression no longer makes small cuts.** A long tool result is shortened to `max_chars` only when that takes out at
+  least a quarter of it: from 32,000 characters at the default, where it was 24,000. In a test, agents spent an extra turn
+  reading what a smaller cut had removed, and sessions cost 21% more
+  ([decision 121](docs/decisions/121-only-cut-what-saves-a-quarter.md)).
 - Claude Opus 5.5 on Bedrock goes through the global endpoint, at list price; the in-region one costs 10% more and is the
   second choice. **To keep Claude in one region, remove the `global.` routes.**
 - Fixed: after an upgrade that moved a model to a new version, its routes had no price, and so weren't used, until the

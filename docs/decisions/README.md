@@ -165,6 +165,7 @@ What operators notice, and what would make us revisit it.
 | 115 | [A replicated ClickHouse cluster: majority writes, and reads that see them](115-clickhouse-replicated-cluster.md) | Accepted |
 | 100 | [Late ledger rows say which hour to recompute; the rollup remembers where it stopped](100-late-ledger-rows-mark-hours.md) | Accepted |
 | 116 | [Whether compression helps is measured by holding sessions out at random](116-compression-measured-by-a-holdout.md) | Accepted |
+| 121 | [A long result is cut only when that takes out at least a quarter of it](121-only-cut-what-saves-a-quarter.md) | Accepted |
 
 ## Evals
 

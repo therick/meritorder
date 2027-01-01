@@ -53,6 +53,18 @@ def test_a_cut_without_failures_is_the_head_and_tail_as_before():
     assert out.startswith(text[:1200] + "\n[...") and out.endswith("...]\n" + text[-800:]) and out.count("omitted") == 1
 
 
+def test_a_small_cut_isnt_made():
+    """It saves less than the turn an agent spends reading what was in the gap (decision 121)."""
+    cfg = CompressionConfig(enabled=True)
+    line = "2027-01-01 09:16:12 INFO  inventory request 12:5 served\n"
+    just_over, well_over = line.replace("12:5", "{}") * 480, line.replace("12:5", "{}") * 640
+    just_over, well_over = just_over.format(*range(480)), well_over.format(*range(640))
+    assert 24000 < len(just_over) < 32000 < len(well_over)
+    assert compress_text(just_over, cfg) == just_over
+    assert len(compress_text(well_over, cfg)) < 24100
+    assert compress_text("\x1b[32m" + just_over, cfg) == just_over  # the rules that lose nothing still apply
+
+
 def test_many_failures_stay_within_max_chars_and_the_first_are_kept():
     text = "\n".join(f"case_{i} FAILED\n" + "\n".join(f"step {i}.{j}" for j in range(20)) for i in range(2000))
     out = compress_text(text, CompressionConfig(enabled=True, min_chars=200, max_chars=24000))
