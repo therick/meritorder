@@ -132,7 +132,8 @@ scheduler reads the same KV events, `replica_affinity` is off unless you set it.
 ## Compressing tool results
 
 The harness resends the original tool output every turn, so compression must turn it into the same bytes every time,
-on every gateway, or the cache misses. Both methods are off by default, per team, and touch **tool results only**.
+on every gateway, or the cache misses. Both methods touch **tool results only** and are off by default: an agent that
+goes back for what was cut can cost more than the cut saved. Turn them on per team, and [check that they help](#does-it-help).
 
 | | Rules | Model-based (LLMLingua-2) |
 |---|---|---|
