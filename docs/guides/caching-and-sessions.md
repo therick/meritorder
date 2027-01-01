@@ -152,7 +152,8 @@ A tool result of `min_chars` (4,000) characters or more is rewritten:
 2. Trailing spaces and tabs are removed.
 3. Three or more line breaks become two.
 4. Three or more identical lines become one and `[previous line repeated N more times]`.
-5. Past `max_chars` (24,000), the first 60% (`head_fraction`) and last 40% are kept, with
+5. A result that `max_chars` (24,000) makes at least a quarter shorter, so one of 32,000 characters or more, is cut to it:
+   the first 60% (`head_fraction`) and last 40% are kept, with
    `[... N lines, M characters omitted by Merit Order ...]` between. If the middle reports failures (failed tests,
    compiler and linter errors, exceptions, `ERROR` log lines), the first of them are kept too, with the 2 lines before
    and 6 after each. They get up to a quarter of `max_chars`, taken from the head and tail.
@@ -266,6 +267,10 @@ anything that sends `X-Session-Id`. Evals, load tests and the gateway's own requ
 - **A verdict**, with 99% intervals: *helps* (cheaper, and success at most 2 points lower), *hurts* (dearer, or tasks
   succeed less often), *cheaper, success unknown*, *no clear answer yet*, or *not enough data yet* (under 100 sessions on
   either side).
+
+In a test with a scripted agent, compressed sessions did as well as uncompressed ones, but small cuts cost more than they
+saved, and an agent that shortened its own output left almost nothing to remove
+([decision 121](../decisions/121-only-cut-what-saves-a-quarter.md)). Expect the most from agents that print long test runs in full.
 
 What to know when reading it:
 

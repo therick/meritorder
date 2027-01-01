@@ -65,7 +65,7 @@ how to run each one.
 | Kubernetes | The sweep on a real cluster; llm-d's Gateway and endpoint picker; device plugin and autoscaler; NetworkPolicies; EKS, GKE and AKS sign-in; Helm with External Secrets, Reloader and workload identity |
 | Media | Azure Document Intelligence, Cohere, Voyage and Jina |
 | Routing on real traffic | Token calibration; cost-per-success chances; what a failure puts at stake; outcome signals and coding signals; exploration; judged labels against people; measured eval scores |
-| Compression | Whether agents still succeed on compressed results (the holdout comparison is tested on made-up sessions only); latency on an NVIDIA GPU and an x86 CPU |
+| Compression | Whether agents still succeed on compressed results in real work (they did in a [scripted test](../decisions/121-only-cut-what-saves-a-quarter.md)); latency on an NVIDIA GPU and an x86 CPU |
 | Scale | Load against Redis and Postgres over a real network; ClickHouse at hundreds of millions of rows, Cloud, and a replicated cluster across machines |
 
 ## Known limits in the design
