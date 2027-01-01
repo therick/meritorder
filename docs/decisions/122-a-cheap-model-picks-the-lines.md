@@ -42,5 +42,12 @@ just said, the command and the numbered output, and answers with line ranges. Th
 
 ## Consequences
 A request with new long output waits for the pick, 1.4 seconds on average in the test and 5 at most by default. The tasks
-were small and made up, and only Sonnet was tested as the main model; real sessions may save less. Revisit when a holdout on real
+were small and made up, and only Sonnet was tested as the main model; real sessions may save less.
+
+The built version was then run live on the same tasks, every one done right. Printing in full, sessions cost 31% to 43% less
+(three sessions against two). With the agent shortening its own output, two pairs came out 17% dearer and 2% cheaper, too few
+to confirm the 11%. Claude Haiku 5.5 sometimes gave its reasons before the line numbers (4 answers in 48), which the first
+version refused; it's now told not to, and ranges at the end of an answer are accepted: 110 of 110 real outputs got a usable one.
+
+Revisit when a holdout on real
 traffic has a verdict.

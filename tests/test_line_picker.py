@@ -25,7 +25,10 @@ def test_the_reply_is_line_ranges_or_nothing():
     assert parse("`5`", 5) == [[1, 4]] and parse("all", 9) == [] and parse("All.", 9) == [] and parse("1-9", 9) == []
     assert parse("7-9\n1-2", 10) == [[3, 6], [10, 10]] and parse("1-5, 3-8", 10) == [[9, 10]]
     assert parse("8-99999999999999", 10) == [[1, 7]]  # past the end
-    for bad in ("", "I would keep 1-3", "none", "1-3, and the errors", "99", "-", "3-1", "1;2"):
+    # Reasons first, as Claude Haiku sometimes writes: the ranges at the end are the answer, all lines of them.
+    assert parse("Keep the config reload (5) and the first error (7).\n\n1-1, 5, 7-8", 10) == [[2, 4], [6, 6], [9, 10]]
+    assert parse("Lines 3-4 look key.\n\n`1-2,`\n\n`9`", 10) == [[3, 8], [10, 10]]
+    for bad in ("", "I would keep 1-3", "none", "1-3, and the errors", "99", "-", "3-1", "1;2", "1-3\nThose are the errors.", "So:\nall but 4"):
         assert parse(bad, 10) is None, bad
     assert valid([[1, 2], [4, 4]], 4) and valid([], 4)
     for bad in ([[0, 1]], [[1, 5]], [[2, 1]], [[1, 2], [2, 3]], [[1, True]], "x", [[1]], None):

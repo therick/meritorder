@@ -3,9 +3,9 @@
 ## Unreleased
 
 - **Line picking** (`compression.lines`, per team, off by default): a cheap model such as Claude Haiku picks which lines of a
-  command's long output to keep. It never rewrites a line, and leaves source files, documents and diffs alone. In a test
-  with Claude Sonnet doing the work, sessions cost 11% less, or 40% less when the agent printed everything in full, with its own cost
-  counted ([decision 122](docs/decisions/122-a-cheap-model-picks-the-lines.md)).
+  command's long output to keep. It never rewrites a line, and leaves source files, documents and diffs alone. In live
+  tests with Claude Sonnet doing the work, sessions cost 31% to 43% less when the agent printed everything in full, its own cost
+  counted, and showed no clear difference when the agent shortened its own output ([decision 122](docs/decisions/122-a-cheap-model-picks-the-lines.md)).
 - **OpenRouter's fee for buying credits now counts as part of its prices** (`purchase_fee_pct` on a backend; 5.5% as
   shipped, its Standard plan). At the same list price, a direct provider is now the cheaper route, where before the
   faster one won. Recorded OpenRouter costs and budget use go up by the fee. On its Business plan set
