@@ -15,8 +15,8 @@ and provider APIs are the peakers that are always there.
   every model a score from published benchmarks, and the cheapest qualifying route wins. A model you name is always
   that model; Merit Order only picks where it runs.
 - **Prompt caches stay warm.** Routes are priced for the rest of the session, counting what a move would cost to
-  rebuild the cache. Merit Order adds cache markers, keeps sessions sticky, and compresses tool output without
-  breaking the cache.
+  rebuild the cache. Merit Order adds cache markers, keeps sessions sticky, and can shorten long tool output without
+  breaking the cache: by rules, or with a cheap model picking which lines to keep.
 - **Your GPUs only when they pay.** Open-weight models on vLLM through SkyPilot, Kubernetes or your own servers start
   when traffic would cost more at API prices, and stop when it wouldn't.
 - **Every dollar accounted for.** Each request is recorded with its cost, what it would have cost without Merit Order,

@@ -112,8 +112,9 @@ compares what whole sessions cost and how often their tasks succeed.
 Illustration: a 100,000-character test log becomes about 24,000 characters, roughly 25,000 fewer tokens: on Claude
 Sonnet 5.6, $0.10 less on the turn it arrives and $0.0025 less on every later turn. Measured on the published
 LLMLingua-2 models, the model removes 5 to 13% of a web page, docs or search result, and nearly nothing from code, logs
-and JSON. With Claude Haiku 5.5 picking lines for Claude Sonnet 5.6, 16 pairs of made-up sessions cost 11% less, or 40% less when
-the agent printed everything in full, with every task done right. Nothing has been measured on real work yet.
+and JSON. With Claude Haiku 5.5 picking lines for Claude Sonnet 5.6, live sessions on made-up tasks cost 31% to 43% less when the agent
+printed everything in full, with every task done right, and showed no clear difference when it shortened its own output. Nothing
+has been measured on real work yet.
 
 ### Batch prices and spare GPU capacity
 

@@ -216,6 +216,22 @@ teams:
         max_usd_month: 20       # optional: past it, output goes whole
 ```
 
+For a 300-line log, the picker might answer `1-3, 95, 149-153`. The agent then reads this, on this turn and every later one:
+
+```text
+[291 of 300 lines of this output were left out by Merit Order as routine. To see some, print just those lines of it with sed -n 'A,Bp'; MERITORDER_RAW=1 before a command keeps all of its output.]
+(lines 1 to 3, as printed)
+[lines 4-94 left out as not needed for the task]
+(line 95)
+[lines 96-148 left out as not needed for the task]
+(lines 149 to 153)
+[lines 154-300 left out as not needed for the task]
+```
+
+**When to turn it on.** For teams whose agents print long output in full: logs, test runs, build output. An agent resends the
+whole conversation every turn, so each line cut is saved again on every later turn. Where agents already shorten their own
+output with `head`, `tail` or `grep`, there is little left to cut.
+
 - **What is cut.** Only what a shell command printed. Source files, documents and diffs (`cat app.py`, `git diff`) stay
   whole, and so do web pages, MCP results and file readers' results. Log and other output files (`.log`, `.txt`, `.out`,
   `.csv`, `.jsonl`) can be cut.
@@ -232,9 +248,13 @@ teams:
   `savings_compression_model`. A cut request is tagged `compression: lines`. Metrics:
   `meritorder_line_picks_total{result}`, `meritorder_line_pick_seconds`.
 
-In a test with Claude Sonnet 5.6 doing the work and Claude Haiku 5.5 picking, sessions cost 11% less when the agent shortened its
-own output and 40% less when it printed everything, with every task done right on both sides (16 pairs of short, made-up
-sessions). Yours may save less: [check](#does-it-help).
+**What it saved in tests**, with Claude Sonnet 5.6 doing the work, Claude Haiku 5.5 picking and its cost counted. The sessions were
+short and made up, and every task was done right on both sides. Yours may save less: [check](#does-it-help).
+
+| | Agent prints everything | Agent shortens its own output |
+|---|---|---|
+| Live, as built (9 sessions) | 31% to 43% less | No clear difference: 17% more and 2% less |
+| Prototype (16 pairs) | 40% less | 11% less |
 
 ### Model-based (LLMLingua-2)
 
