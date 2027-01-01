@@ -14,7 +14,8 @@ points at an empty directory so nothing reads your cloud credentials. Every name
     uv run python scripts/build_demo_data.py --seed 8   # another organization's month
 
 The same seed gives the same organization and traffic. Timestamps are relative to when it runs: the demo's clock starts
-at the moment recorded here (``now`` in the file), so the pages read as they did then.
+at the moment recorded here (``now`` in the file), so the pages read as they did then. In a month's first three days "this
+month" would be nearly empty, so it runs as if on the last afternoon of the month before.
 """
 
 from __future__ import annotations
@@ -1170,6 +1171,13 @@ def trim(v, limit: int = 1500, items: int = 15):
     return v
 
 
+def demo_clock(now: datetime) -> datetime:
+    """When the demo is set: now, or the last afternoon of the month before in a month's first three days."""
+    if now.day > 3:
+        return now
+    return now.replace(day=1, hour=15, minute=0, second=0, microsecond=0) - timedelta(days=1)
+
+
 async def main(seed: int) -> None:
     home = tempfile.mkdtemp(prefix="meritorder-demo-home-")
     os.environ["HOME"] = home  # nothing reads ~/.aws, ~/.sky or a gcloud login
@@ -1216,4 +1224,8 @@ async def main(seed: int) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--seed", type=int, default=7)
-    asyncio.run(main(ap.parse_args().seed))
+    args = ap.parse_args()
+    import time_machine  # the gateway reads the clock itself, so the whole process moves
+
+    with time_machine.travel(demo_clock(datetime.now(UTC)), tick=True):
+        asyncio.run(main(args.seed))

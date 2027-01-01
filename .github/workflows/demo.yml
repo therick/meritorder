@@ -8,7 +8,7 @@ on:
     paths: ["ui/**", "src/**", "config/**", "scripts/build_demo_data.py", ".github/workflows/demo.yml"]
   pull_request:
   schedule:
-    - cron: "17 6 1 * *"  # the 1st of each month, so the demo's "this month" is this month
+    - cron: "17 6 4 * *"  # the 4th of each month: earlier, the demo shows the month before (demo_clock in the script)
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
         with: {version: "0.10.9"}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with: {node-version: "26.13.0", cache: npm, cache-dependency-path: ui/package-lock.json}
-      - name: Make the sample data again, dated today
+      - name: Make the sample data again, up to date
         working-directory: .
         run: |
           uv sync --frozen

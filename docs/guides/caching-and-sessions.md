@@ -24,7 +24,7 @@ every move ([the cost function](routing.md#the-cost-function)).
 
 | Backend | How it caches | What the gateway does |
 |---|---|---|
-| Anthropic, Bedrock, Vertex, Foundry (Claude) | Explicit `cache_control` breakpoints, 5 min or 1 h | Turns on automatic caching (top-level `cache_control`) if the client set no breakpoints; the hour from a session's second turn ([below](#how-long-claude-keeps-a-cache)) |
+| Anthropic, Bedrock, Vertex, Foundry (Claude) | Explicit `cache_control` breakpoints, 5 min or 1 h | Turns on automatic caching (top-level `cache_control`) if the client set no breakpoints; an hour only in long sessions where it's cheaper ([below](#how-long-claude-keeps-a-cache)) |
 | Claude through OpenRouter | Only when asked, with `cache_control` | Keeps a client's own breakpoints when translating; adds automatic caching only when there are none. Counted as a saving only if the client hadn't asked |
 | OpenAI, Azure | Automatic above about 1k tokens | Sets `prompt_cache_key` to the conversation's thread on backends with `supports_prompt_cache_key` |
 | Gemini (API, Vertex, OpenRouter) | Implicit, plus explicit context caches | Keeps the prefix stable; reads `cachedContentTokenCount` on the native API |
