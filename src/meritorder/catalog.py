@@ -3,7 +3,7 @@
 Routing compares prices on every request, so they come from live lists, refreshed by the worker
 (``prices_refresh_minutes``), never typed in:
 
-- OpenRouter routes: OpenRouter's public catalog, which is what OpenRouter charges.
+- OpenRouter routes: OpenRouter's public catalog, which is what OpenRouter charges, long-prompt tiers included.
 - Direct provider APIs (Anthropic, OpenAI, the Gemini API, Bedrock, Vertex, Azure, Foundry, Mistral, ...): the price list
   LiteLLM maintains (MIT licensed; fetched as data, not a dependency), long-prompt tiers included. Where a model
   also has an OpenRouter route, the two are compared and a disagreement raises an alert.
@@ -150,6 +150,24 @@ def litellm_price(entry: dict) -> dict | None:
             if _per_million(entry.get(key)) is not None:
                 price["batch"][field] = _per_million(entry.get(key))
     return price
+
+
+_OPENROUTER_FIELD = {"prompt": "input", "completion": "output", "input_cache_read": "cache_read", "input_cache_write": "cache_write",
+                     "input_cache_write_1h": "cache_write_1h"}
+
+
+def openrouter_tiers(pricing: dict) -> list[dict]:
+    """The long-prompt tiers in an OpenRouter entry's ``overrides`` (Claude Haiku 5.5 costs five times as much from 100,000
+    tokens). An override for hours or days of the week isn't a tier: those routes keep the list's main price."""
+    tiers = {}
+    for o in pricing.get("overrides") or []:
+        above = _non_negative(o.get("min_prompt_tokens")) if isinstance(o, dict) else None
+        if not above or any(k.startswith("utc_") for k in o):
+            continue
+        tier = {field: v for key, field in _OPENROUTER_FIELD.items() if (v := _per_million(o.get(key))) is not None}
+        if "input" in tier and "output" in tier:
+            tiers[int(above)] = {"above": int(above), **tier}
+    return [t for _, t in sorted(tiers.items())]
 
 
 def openrouter_image_price(endpoints: list) -> dict | None:
@@ -323,6 +341,8 @@ def refresh_prices(cfg: Config, catalog: dict | None = None, write: bool = True,
                 price["caches"] = False  # no cache-read price listed: cached input costs what input does
             if _per_million(p.get("input_cache_write")):
                 price["cache_write"] = _per_million(p.get("input_cache_write"))
+            if tiers := openrouter_tiers(p):
+                price["tiers"] = tiers
             if m.kind == "rerank" and _non_negative(p.get("request")):  # a rerank model priced per search
                 price["per_query"] = _non_negative(p.get("request"))
             prices[f"{r.backend}:{r.model}"] = {**price, "source": "openrouter"}

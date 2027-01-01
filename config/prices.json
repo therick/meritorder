@@ -443,7 +443,17 @@
       "output": 0.5,
       "cache_read": 0.01,
       "cache_write": 0.125,
-      "source": "openrouter"
+      "source": "openrouter",
+      "tiers": [
+        {
+          "above": 100000,
+          "input": 0.5,
+          "output": 2.5,
+          "cache_read": 0.05,
+          "cache_write": 0.625,
+          "cache_write_1h": 1.0
+        }
+      ]
     },
     "openrouter:anthropic/claude-opus-5.5": {
       "input": 4.0,
@@ -663,28 +673,64 @@
       "output": 50.0,
       "cache_read": 1.0,
       "cache_write": 12.5,
-      "source": "openrouter"
+      "source": "openrouter",
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 20.0,
+          "output": 75.0,
+          "cache_read": 2.0,
+          "cache_write": 25.0
+        }
+      ]
     },
     "openrouter:openai/gpt-6-luna": {
       "input": 0.1,
       "output": 0.5,
       "cache_read": 0.01,
       "cache_write": 0.125,
-      "source": "openrouter"
+      "source": "openrouter",
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 0.2,
+          "output": 0.75,
+          "cache_read": 0.02,
+          "cache_write": 0.25
+        }
+      ]
     },
     "openrouter:openai/gpt-6.1-sol": {
       "input": 2.0,
       "output": 10.0,
       "cache_read": 0.1,
       "cache_write": 2.5,
-      "source": "openrouter"
+      "source": "openrouter",
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 4.0,
+          "output": 15.0,
+          "cache_read": 0.2,
+          "cache_write": 5.0
+        }
+      ]
     },
     "openrouter:openai/gpt-6.1-terra": {
       "input": 1.0,
       "output": 5.0,
       "cache_read": 0.05,
       "cache_write": 1.25,
-      "source": "openrouter"
+      "source": "openrouter",
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2.0,
+          "output": 7.5,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        }
+      ]
     },
     "openrouter:openai/gpt-oss-120b": {
       "input": 0.15,
@@ -745,7 +791,15 @@
       "input": 2.0,
       "output": 6.0,
       "cache_read": 0.5,
-      "source": "openrouter"
+      "source": "openrouter",
+      "tiers": [
+        {
+          "above": 200000,
+          "input": 4.0,
+          "output": 12.0,
+          "cache_read": 1.0
+        }
+      ]
     },
     "openrouter:xiaomi/mimo-v2.6-flash": {
       "input": 0.14,

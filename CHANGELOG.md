@@ -15,6 +15,9 @@
   least a quarter of it: from 32,000 characters at the default, where it was 24,000. In a test, agents spent an extra turn
   reading what a smaller cut had removed, and sessions cost 21% more
   ([decision 121](docs/decisions/121-only-cut-what-saves-a-quarter.md)).
+- Fixed: OpenRouter's higher prices for long prompts weren't read (Claude Haiku 5.5 costs five times as much from 100,000
+  tokens, GPT-6 up to twice from 272,000). A long prompt looked cheaper there than on a direct provider, so a session could
+  leave its warm cache and pay more. Prices correct themselves at the worker's next refresh.
 - Claude Opus 5.5 on Bedrock goes through the global endpoint, at list price; the in-region one costs 10% more and is the
   second choice. **To keep Claude in one region, remove the `global.` routes.**
 - Fixed: after an upgrade that moved a model to a new version, its routes had no price, and so weren't used, until the
