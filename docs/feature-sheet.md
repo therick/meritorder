@@ -98,7 +98,8 @@ reasoning tokens a level-1 question doesn't write saves $0.005. It isn't reporte
 
 ### Tool-output compression that keeps the cache
 
-Off by default, per team, tool results only. **The rules** (`compression: {enabled: true}`) strip terminal codes,
+Off by default, per team, tool results only: it can cost more than it saves when an agent goes back for what was cut.
+**The rules** (`compression: {enabled: true}`) strip terminal codes,
 collapse repeated lines, and cut results of 32,000 characters or more to 24,000 (`max_chars`): the first 60% and last 40%
 (`head_fraction`), plus the first failures in between; results under 4,000 characters (`min_chars`) and file reads
 (`skip_tools`) are left alone. **Rules for commands** (`compression.commands`) turn passing tests into a count and list
