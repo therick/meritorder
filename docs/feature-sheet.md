@@ -22,7 +22,7 @@ measurement, it says so.
 |---|---|---|
 | [Cheapest qualifying route](#cheapest-qualifying-route) | The cheapest model at or above the work's level, priced for the whole session | Haiku 19× cheaper than Sonnet for a level-3 session |
 | [Sticky sessions and caching](#sticky-sessions-and-prompt-caching) | Cache markers added, sessions kept where their cache is | $0.01 instead of $0.25 after a 20-minute pause |
-| [Expected total cost](#expected-total-cost-the-default) | Counts a failure's cost to a person; escalates a struggling task (opt-in) | $3.08 vs $3.63 per finished task |
+| [Expected total cost](#expected-total-cost-the-default) | Counts a failure's cost to a person; escalates a struggling task (opt-in) | $3.08 vs $3.68 per finished task |
 | [Reasoning effort](#reasoning-effort-by-level) | Low effort for simple work | $0.005 per 1,000 reasoning tokens not written |
 | [Compression](#tool-output-compression-that-keeps-the-cache) | Long tool output shortened the same way every turn | $0.10 less on a 100,000-character test log |
 | [Batches](#batch-prices-and-spare-gpu-capacity) | Work that can wait at batch prices or on idle GPUs | $75 instead of $150 |
@@ -84,9 +84,9 @@ corrections lower the model's chance and the task escalates when continuing woul
 level-5 agent task goes to Gemini 4 Carbon ($0.26 a try) rather than Claude Fable ($1.07). With cost per success,
 DeepSeek V4.1 Flash (a 62% chance) costs $0.0018 a try and $0.0053 per success, against Haiku's $0.0091, and for
 level-5 coding Gemini 4 Carbon comes to $0.85 per success against Claude Fable 5.2's $1.53. On the routing simulator
-(2,000 tasks, $15 per failed attempt), expected total cost spends $0.40 in model spend per finished task against the
-threshold's $1.01, and no more on any kind of work; it finishes 97.7% of tasks against 97.5%, at $3.08 against $3.63
-per finished task in total ($3.40 for always-Sonnet). The cascade finishes 0.1 points more at the same $3.08 and a
+(2,000 tasks, $15 per failed attempt), expected total cost spends $0.41 in model spend per finished task against the
+threshold's $1.05, and no more on any kind of work; it finishes 97.7% of tasks against 97.5%, at $3.08 against $3.68
+per finished task in total ($3.46 for always-Sonnet). The cascade finishes 0.1 points more at $3.09 and a
 third more model spend, so it stays opt-in.
 
 ### Reasoning effort by level

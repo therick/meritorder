@@ -361,14 +361,14 @@ On the [routing simulator](#how-we-measure-routing): 2,000 tasks, seed 1, $15 pe
 
 | Strategy | Success | Model spend per finished task | Total, counting failed attempts |
 |---|---|---|---|
-| Always Claude Opus | 97.7% | $1.43 | $3.95 |
-| Always Claude Sonnet | 97.4% | $0.73 | $3.40 |
-| `auto`, threshold | 97.5% | $1.01 | $3.63 |
+| Always Claude Opus | 97.7% | $1.56 | $4.08 |
+| Always Claude Sonnet | 97.4% | $0.80 | $3.46 |
+| `auto`, threshold | 97.5% | $1.05 | $3.68 |
 | `auto`, cost per success | 96.8% | $0.40 | $3.47 |
-| **`auto`, expected total cost (default)** | 97.7% | $0.40 | $3.08 |
-| Oracle (lower bound) | 98.7% | $0.17 | $2.03 |
+| **`auto`, expected total cost (default)** | 97.7% | $0.41 | $3.08 |
+| Oracle (lower bound) | 98.7% | $0.16 | $2.04 |
 
-The default spends 60% less per finished task than the threshold and no more on any task class. H = $1 is far below the
+The default spends 61% less per finished task than the threshold and no more on any task class. H = $1 is far below the
 simulator's $15 on purpose: the prior is pessimistic. CI fails a change that makes any class spend more than 10% over
 the threshold. Every class and sensitivity run: decision 67.
 

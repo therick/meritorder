@@ -18,6 +18,8 @@
 - Fixed: OpenRouter's higher prices for long prompts weren't read (Claude Haiku 5.5 costs five times as much from 100,000
   tokens, GPT-6 up to twice from 272,000). A long prompt looked cheaper there than on a direct provider, so a session could
   leave its warm cache and pay more. Prices correct themselves at the worker's next refresh.
+- The routing scorecard is rerun with Claude's real cache costs and OpenRouter's fee and long-prompt prices. Always-Claude costs
+  about 9% more model spend than published; the default still comes out cheapest in total, at $3.08 per finished task.
 - Claude Opus 5.5 on Bedrock goes through the global endpoint, at list price; the in-region one costs 10% more and is the
   second choice. **To keep Claude in one region, remove the `global.` routes.**
 - Fixed: after an upgrade that moved a model to a new version, its routes had no price, and so weren't used, until the

@@ -4,152 +4,152 @@
    "label": "Always Claude Opus",
    "overall": {
     "tasks": 2000,
-    "cost": 2788.1879,
+    "cost": 3040.9448,
     "success_rate": 0.9765,
     "first_try_success": 0.8895,
     "finished": 1953,
     "failed_attempts": 329,
-    "cost_per_task": 1.394094,
-    "cost_per_finished": 1.427644,
+    "cost_per_task": 1.520472,
+    "cost_per_finished": 1.557063,
     "human_cost": 4935.0,
-    "total_with_human": 7723.1879,
-    "total_per_finished_with_human": 3.954525,
+    "total_with_human": 7975.9448,
+    "total_per_finished_with_human": 4.083945,
     "escalation_rate": 0.0,
     "escalations": 0,
     "escalations_helped": null,
     "too_high": 0.8885,
     "too_low": 0.0185,
-    "estimate_ratio": 0.153235,
-    "rebuilds_per_100_turns": 4.1,
+    "estimate_ratio": 0.14163,
+    "rebuilds_per_100_turns": 6.85,
     "levels": {
      "named": 2000
     },
     "spend_by_model": {
-     "claude-opus": 2788.1879
+     "claude-opus": 3040.9448
     },
-    "savings_vs_sonnet": -0.9536,
-    "savings_vs_sonnet_with_human": -0.1671,
+    "savings_vs_sonnet": -0.9555,
+    "savings_vs_sonnet_with_human": -0.1825,
     "savings_vs_opus": 0.0,
     "savings_vs_opus_with_human": 0.0
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 215.1654,
+     "cost": 241.4274,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.384911,
-     "cost_per_finished": 0.384911,
+     "cost_per_task": 0.431892,
+     "cost_per_finished": 0.431892,
      "human_cost": 525.0,
-     "total_with_human": 740.1654,
-     "total_per_finished_with_human": 1.324088,
+     "total_with_human": 766.4274,
+     "total_per_finished_with_human": 1.371069,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.937388,
      "too_low": 0.0,
-     "estimate_ratio": 0.466136,
-     "rebuilds_per_100_turns": 4.29,
+     "estimate_ratio": 0.432376,
+     "rebuilds_per_100_turns": 9.74,
      "levels": {
       "named": 559
      },
      "spend_by_model": {
-      "claude-opus": 215.1654
+      "claude-opus": 241.4274
      },
-     "savings_vs_sonnet": -1.0032,
-     "savings_vs_sonnet_with_human": -0.1704,
+     "savings_vs_sonnet": -1.0,
+     "savings_vs_sonnet_with_human": -0.1869,
      "savings_vs_opus": 0.0,
      "savings_vs_opus_with_human": 0.0
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 1132.174,
+     "cost": 1304.3946,
      "success_rate": 1.0,
      "first_try_success": 0.914865,
      "finished": 740,
      "failed_attempts": 63,
-     "cost_per_task": 1.529965,
-     "cost_per_finished": 1.529965,
+     "cost_per_task": 1.762695,
+     "cost_per_finished": 1.762695,
      "human_cost": 945.0,
-     "total_with_human": 2077.174,
-     "total_per_finished_with_human": 2.806992,
+     "total_with_human": 2249.3946,
+     "total_per_finished_with_human": 3.039722,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.913514,
      "too_low": 0.004054,
-     "estimate_ratio": 0.133623,
-     "rebuilds_per_100_turns": 3.98,
+     "estimate_ratio": 0.120029,
+     "rebuilds_per_100_turns": 7.87,
      "levels": {
       "named": 740
      },
      "spend_by_model": {
-      "claude-opus": 1132.174
+      "claude-opus": 1304.3946
      },
-     "savings_vs_sonnet": -1.0077,
-     "savings_vs_sonnet_with_human": -0.3904,
+     "savings_vs_sonnet": -1.0044,
+     "savings_vs_sonnet_with_human": -0.423,
      "savings_vs_opus": 0.0,
      "savings_vs_opus_with_human": 0.0
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 1133.4964,
+     "cost": 1181.2427,
      "success_rate": 0.765625,
      "first_try_success": 0.515625,
      "finished": 98,
      "failed_attempts": 133,
-     "cost_per_task": 8.855441,
-     "cost_per_finished": 11.56629,
+     "cost_per_task": 9.228458,
+     "cost_per_finished": 12.053497,
      "human_cost": 1995.0,
-     "total_with_human": 3128.4964,
-     "total_per_finished_with_human": 31.923433,
+     "total_with_human": 3176.2427,
+     "total_per_finished_with_human": 32.410639,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.515625,
      "too_low": 0.140625,
-     "estimate_ratio": 0.045923,
-     "rebuilds_per_100_turns": 4.13,
+     "estimate_ratio": 0.045496,
+     "rebuilds_per_100_turns": 5.13,
      "levels": {
       "named": 128
      },
      "spend_by_model": {
-      "claude-opus": 1133.4964
+      "claude-opus": 1181.2427
      },
-     "savings_vs_sonnet": -0.945,
-     "savings_vs_sonnet_with_human": -0.186,
+     "savings_vs_sonnet": -0.9452,
+     "savings_vs_sonnet_with_human": -0.1931,
      "savings_vs_opus": 0.0,
      "savings_vs_opus_with_human": 0.0
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 263.4604,
+     "cost": 269.5391,
      "success_rate": 0.6,
      "first_try_success": 0.3,
      "finished": 6,
      "failed_attempts": 17,
-     "cost_per_task": 26.346042,
-     "cost_per_finished": 43.910069,
+     "cost_per_task": 26.953913,
+     "cost_per_finished": 44.923188,
      "human_cost": 255.0,
-     "total_with_human": 518.4604,
-     "total_per_finished_with_human": 86.410069,
+     "total_with_human": 524.5391,
+     "total_per_finished_with_human": 87.423188,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.2,
      "too_low": 0.4,
-     "estimate_ratio": 0.019492,
-     "rebuilds_per_100_turns": 4.2,
+     "estimate_ratio": 0.019979,
+     "rebuilds_per_100_turns": 4.84,
      "levels": {
       "named": 10
      },
      "spend_by_model": {
-      "claude-opus": 263.4604
+      "claude-opus": 269.5391
      },
-     "savings_vs_sonnet": -0.7525,
-     "savings_vs_sonnet_with_human": -0.191,
+     "savings_vs_sonnet": -0.7574,
+     "savings_vs_sonnet_with_human": -0.1966,
      "savings_vs_opus": 0.0,
      "savings_vs_opus_with_human": 0.0
     },
@@ -215,31 +215,31 @@
     },
     "analysis": {
      "tasks": 126,
-     "cost": 27.9783,
+     "cost": 28.4277,
      "success_rate": 0.896825,
      "first_try_success": 0.738095,
      "finished": 113,
      "failed_attempts": 60,
-     "cost_per_task": 0.22205,
-     "cost_per_finished": 0.247596,
+     "cost_per_task": 0.225617,
+     "cost_per_finished": 0.251573,
      "human_cost": 900.0,
-     "total_with_human": 927.9783,
-     "total_per_finished_with_human": 8.212198,
+     "total_with_human": 928.4277,
+     "total_per_finished_with_human": 8.216174,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.738095,
      "too_low": 0.095238,
-     "estimate_ratio": 0.816929,
-     "rebuilds_per_100_turns": 7.93,
+     "estimate_ratio": 0.8174,
+     "rebuilds_per_100_turns": 8.86,
      "levels": {
       "named": 126
      },
      "spend_by_model": {
-      "claude-opus": 27.9783
+      "claude-opus": 28.4277
      },
-     "savings_vs_sonnet": -0.8918,
-     "savings_vs_sonnet_with_human": 0.1524,
+     "savings_vs_sonnet": -0.8951,
+     "savings_vs_sonnet_with_human": 0.1521,
      "savings_vs_opus": 0.0,
      "savings_vs_opus_with_human": 0.0
     }
@@ -249,154 +249,154 @@
    "label": "Always Claude Sonnet",
    "overall": {
     "tasks": 2000,
-    "cost": 1427.195,
+    "cost": 1555.0649,
     "success_rate": 0.974,
     "first_try_success": 0.8865,
     "finished": 1948,
     "failed_attempts": 346,
-    "cost_per_task": 0.713598,
-    "cost_per_finished": 0.732646,
+    "cost_per_task": 0.777532,
+    "cost_per_finished": 0.798288,
     "human_cost": 5190.0,
-    "total_with_human": 6617.195,
-    "total_per_finished_with_human": 3.396917,
+    "total_with_human": 6745.0649,
+    "total_per_finished_with_human": 3.462559,
     "escalation_rate": 0.0,
     "escalations": 0,
     "escalations_helped": null,
     "too_high": 0.883,
     "too_low": 0.0215,
-    "estimate_ratio": 0.15276,
-    "rebuilds_per_100_turns": 4.06,
+    "estimate_ratio": 0.141112,
+    "rebuilds_per_100_turns": 6.8,
     "levels": {
      "named": 2000
     },
     "spend_by_model": {
-     "claude-sonnet": 1427.195
+     "claude-sonnet": 1555.0649
     },
     "savings_vs_sonnet": 0.0,
     "savings_vs_sonnet_with_human": 0.0,
-    "savings_vs_opus": 0.4881,
-    "savings_vs_opus_with_human": 0.1432
+    "savings_vs_opus": 0.4886,
+    "savings_vs_opus_with_human": 0.1543
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 107.412,
+     "cost": 120.7137,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.19215,
-     "cost_per_finished": 0.19215,
+     "cost_per_task": 0.215946,
+     "cost_per_finished": 0.215946,
      "human_cost": 525.0,
-     "total_with_human": 632.412,
-     "total_per_finished_with_human": 1.131327,
+     "total_with_human": 645.7137,
+     "total_per_finished_with_human": 1.155123,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.937388,
      "too_low": 0.0,
-     "estimate_ratio": 0.466924,
-     "rebuilds_per_100_turns": 4.14,
+     "estimate_ratio": 0.432476,
+     "rebuilds_per_100_turns": 9.74,
      "levels": {
       "named": 559
      },
      "spend_by_model": {
-      "claude-sonnet": 107.412
+      "claude-sonnet": 120.7137
      },
      "savings_vs_sonnet": 0.0,
      "savings_vs_sonnet_with_human": 0.0,
-     "savings_vs_opus": 0.5008,
-     "savings_vs_opus_with_human": 0.1456
+     "savings_vs_opus": 0.5,
+     "savings_vs_opus_with_human": 0.1575
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 563.9211,
+     "cost": 650.7719,
      "success_rate": 1.0,
      "first_try_success": 0.916216,
      "finished": 740,
      "failed_attempts": 62,
-     "cost_per_task": 0.762056,
-     "cost_per_finished": 0.762056,
+     "cost_per_task": 0.879422,
+     "cost_per_finished": 0.879422,
      "human_cost": 930.0,
-     "total_with_human": 1493.9211,
-     "total_per_finished_with_human": 2.018812,
+     "total_with_human": 1580.7719,
+     "total_per_finished_with_human": 2.136178,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.914865,
      "too_low": 0.002703,
-     "estimate_ratio": 0.1336,
-     "rebuilds_per_100_turns": 3.93,
+     "estimate_ratio": 0.119947,
+     "rebuilds_per_100_turns": 7.88,
      "levels": {
       "named": 740
      },
      "spend_by_model": {
-      "claude-sonnet": 563.9211
+      "claude-sonnet": 650.7719
      },
      "savings_vs_sonnet": 0.0,
      "savings_vs_sonnet_with_human": 0.0,
-     "savings_vs_opus": 0.5019,
-     "savings_vs_opus_with_human": 0.2808
+     "savings_vs_opus": 0.5011,
+     "savings_vs_opus_with_human": 0.2972
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 582.783,
+     "cost": 607.2492,
      "success_rate": 0.75,
      "first_try_success": 0.5,
      "finished": 96,
      "failed_attempts": 137,
-     "cost_per_task": 4.552992,
-     "cost_per_finished": 6.070656,
+     "cost_per_task": 4.744134,
+     "cost_per_finished": 6.325512,
      "human_cost": 2055.0,
-     "total_with_human": 2637.783,
-     "total_per_finished_with_human": 27.476906,
+     "total_with_human": 2662.2492,
+     "total_per_finished_with_human": 27.731762,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.484375,
      "too_low": 0.15625,
-     "estimate_ratio": 0.045868,
-     "rebuilds_per_100_turns": 4.1,
+     "estimate_ratio": 0.045374,
+     "rebuilds_per_100_turns": 5.1,
      "levels": {
       "named": 128
      },
      "spend_by_model": {
-      "claude-sonnet": 582.783
+      "claude-sonnet": 607.2492
      },
      "savings_vs_sonnet": 0.0,
      "savings_vs_sonnet_with_human": 0.0,
      "savings_vs_opus": 0.4859,
-     "savings_vs_opus_with_human": 0.1569
+     "savings_vs_opus_with_human": 0.1618
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 150.3332,
+     "cost": 153.3726,
      "success_rate": 0.6,
      "first_try_success": 0.2,
      "finished": 6,
      "failed_attempts": 19,
-     "cost_per_task": 15.033325,
-     "cost_per_finished": 25.055541,
+     "cost_per_task": 15.337261,
+     "cost_per_finished": 25.562101,
      "human_cost": 285.0,
-     "total_with_human": 435.3332,
-     "total_per_finished_with_human": 72.555541,
+     "total_with_human": 438.3726,
+     "total_per_finished_with_human": 73.062101,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.2,
      "too_low": 0.5,
-     "estimate_ratio": 0.018634,
-     "rebuilds_per_100_turns": 4.19,
+     "estimate_ratio": 0.019142,
+     "rebuilds_per_100_turns": 4.75,
      "levels": {
       "named": 10
      },
      "spend_by_model": {
-      "claude-sonnet": 150.3332
+      "claude-sonnet": 153.3726
      },
      "savings_vs_sonnet": 0.0,
      "savings_vs_sonnet_with_human": 0.0,
-     "savings_vs_opus": 0.4294,
-     "savings_vs_opus_with_human": 0.1603
+     "savings_vs_opus": 0.431,
+     "savings_vs_opus_with_human": 0.1643
     },
     "chat-short": {
      "tasks": 159,
@@ -460,33 +460,33 @@
     },
     "analysis": {
      "tasks": 126,
-     "cost": 14.7891,
+     "cost": 15.0008,
      "success_rate": 0.873016,
      "first_try_success": 0.706349,
      "finished": 110,
      "failed_attempts": 72,
-     "cost_per_task": 0.117374,
-     "cost_per_finished": 0.134446,
+     "cost_per_task": 0.119054,
+     "cost_per_finished": 0.136371,
      "human_cost": 1080.0,
-     "total_with_human": 1094.7891,
-     "total_per_finished_with_human": 9.952628,
+     "total_with_human": 1095.0008,
+     "total_per_finished_with_human": 9.954553,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.674603,
      "too_low": 0.126984,
-     "estimate_ratio": 0.816454,
-     "rebuilds_per_100_turns": 8.24,
+     "estimate_ratio": 0.817457,
+     "rebuilds_per_100_turns": 9.13,
      "levels": {
       "named": 126
      },
      "spend_by_model": {
-      "claude-sonnet": 14.7891
+      "claude-sonnet": 15.0008
      },
      "savings_vs_sonnet": 0.0,
      "savings_vs_sonnet_with_human": 0.0,
-     "savings_vs_opus": 0.4714,
-     "savings_vs_opus_with_human": -0.1798
+     "savings_vs_opus": 0.4723,
+     "savings_vs_opus_with_human": -0.1794
     }
    }
   },
@@ -494,16 +494,16 @@
    "label": "Always the cheapest (deepseek-v4.1-flash)",
    "overall": {
     "tasks": 2000,
-    "cost": 37.2601,
+    "cost": 39.3095,
     "success_rate": 0.946,
     "first_try_success": 0.8555,
     "finished": 1892,
     "failed_attempts": 523,
-    "cost_per_task": 0.01863,
-    "cost_per_finished": 0.019694,
+    "cost_per_task": 0.019655,
+    "cost_per_finished": 0.020777,
     "human_cost": 7845.0,
-    "total_with_human": 7882.2601,
-    "total_per_finished_with_human": 4.166099,
+    "total_with_human": 7884.3095,
+    "total_per_finished_with_human": 4.167183,
     "escalation_rate": 0.0,
     "escalations": 0,
     "escalations_helped": null,
@@ -515,26 +515,26 @@
      "named": 2000
     },
     "spend_by_model": {
-     "deepseek-v4.1-flash": 37.2601
+     "deepseek-v4.1-flash": 39.3095
     },
-    "savings_vs_sonnet": 0.9739,
-    "savings_vs_sonnet_with_human": -0.1912,
-    "savings_vs_opus": 0.9866,
-    "savings_vs_opus_with_human": -0.0206
+    "savings_vs_sonnet": 0.9747,
+    "savings_vs_sonnet_with_human": -0.1689,
+    "savings_vs_opus": 0.9871,
+    "savings_vs_opus_with_human": 0.0115
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 2.0904,
+     "cost": 2.2053,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.003739,
-     "cost_per_finished": 0.003739,
+     "cost_per_task": 0.003945,
+     "cost_per_finished": 0.003945,
      "human_cost": 525.0,
-     "total_with_human": 527.0904,
-     "total_per_finished_with_human": 0.942917,
+     "total_with_human": 527.2053,
+     "total_per_finished_with_human": 0.943122,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -546,25 +546,25 @@
       "named": 559
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 2.0904
+      "deepseek-v4.1-flash": 2.2053
      },
-     "savings_vs_sonnet": 0.9805,
-     "savings_vs_sonnet_with_human": 0.1665,
-     "savings_vs_opus": 0.9903,
-     "savings_vs_opus_with_human": 0.2879
+     "savings_vs_sonnet": 0.9817,
+     "savings_vs_sonnet_with_human": 0.1835,
+     "savings_vs_opus": 0.9909,
+     "savings_vs_opus_with_human": 0.3121
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 12.9719,
+     "cost": 13.6854,
      "success_rate": 0.998649,
      "first_try_success": 0.9,
      "finished": 739,
      "failed_attempts": 76,
-     "cost_per_task": 0.01753,
-     "cost_per_finished": 0.017553,
+     "cost_per_task": 0.018494,
+     "cost_per_finished": 0.018519,
      "human_cost": 1140.0,
-     "total_with_human": 1152.9719,
-     "total_per_finished_with_human": 1.560179,
+     "total_with_human": 1153.6854,
+     "total_per_finished_with_human": 1.561144,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -576,25 +576,25 @@
       "named": 740
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 12.9719
+      "deepseek-v4.1-flash": 13.6854
      },
-     "savings_vs_sonnet": 0.977,
-     "savings_vs_sonnet_with_human": 0.2282,
-     "savings_vs_opus": 0.9885,
-     "savings_vs_opus_with_human": 0.4449
+     "savings_vs_sonnet": 0.979,
+     "savings_vs_sonnet_with_human": 0.2702,
+     "savings_vs_opus": 0.9895,
+     "savings_vs_opus_with_human": 0.4871
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 17.4682,
+     "cost": 18.4289,
      "success_rate": 0.554688,
      "first_try_success": 0.34375,
      "finished": 71,
      "failed_attempts": 207,
-     "cost_per_task": 0.13647,
-     "cost_per_finished": 0.246031,
+     "cost_per_task": 0.143976,
+     "cost_per_finished": 0.259563,
      "human_cost": 3105.0,
-     "total_with_human": 3122.4682,
-     "total_per_finished_with_human": 43.978425,
+     "total_with_human": 3123.4289,
+     "total_per_finished_with_human": 43.991957,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -606,25 +606,25 @@
       "named": 128
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 17.4682
+      "deepseek-v4.1-flash": 18.4289
      },
-     "savings_vs_sonnet": 0.97,
-     "savings_vs_sonnet_with_human": -0.1837,
-     "savings_vs_opus": 0.9846,
-     "savings_vs_opus_with_human": 0.0019
+     "savings_vs_sonnet": 0.9697,
+     "savings_vs_sonnet_with_human": -0.1732,
+     "savings_vs_opus": 0.9844,
+     "savings_vs_opus_with_human": 0.0166
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 4.0812,
+     "cost": 4.3056,
      "success_rate": 0.3,
      "first_try_success": 0.1,
      "finished": 3,
      "failed_attempts": 24,
-     "cost_per_task": 0.408118,
-     "cost_per_finished": 1.360393,
+     "cost_per_task": 0.430565,
+     "cost_per_finished": 1.435215,
      "human_cost": 360.0,
-     "total_with_human": 364.0812,
-     "total_per_finished_with_human": 121.360393,
+     "total_with_human": 364.3056,
+     "total_per_finished_with_human": 121.435215,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -636,25 +636,25 @@
       "named": 10
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 4.0812
+      "deepseek-v4.1-flash": 4.3056
      },
-     "savings_vs_sonnet": 0.9729,
-     "savings_vs_sonnet_with_human": 0.1637,
-     "savings_vs_opus": 0.9845,
-     "savings_vs_opus_with_human": 0.2978
+     "savings_vs_sonnet": 0.9719,
+     "savings_vs_sonnet_with_human": 0.169,
+     "savings_vs_opus": 0.984,
+     "savings_vs_opus_with_human": 0.3055
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0163,
+     "cost": 0.0172,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 0.000103,
-     "cost_per_finished": 0.000103,
+     "cost_per_task": 0.000108,
+     "cost_per_finished": 0.000108,
      "human_cost": 0.0,
-     "total_with_human": 0.0163,
-     "total_per_finished_with_human": 0.000103,
+     "total_with_human": 0.0172,
+     "total_per_finished_with_human": 0.000108,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -666,25 +666,25 @@
       "named": 159
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 0.0163
+      "deepseek-v4.1-flash": 0.0172
      },
-     "savings_vs_sonnet": 0.9643,
-     "savings_vs_sonnet_with_human": 0.9643,
-     "savings_vs_opus": 0.9821,
-     "savings_vs_opus_with_human": 0.9821
+     "savings_vs_sonnet": 0.9623,
+     "savings_vs_sonnet_with_human": 0.9623,
+     "savings_vs_opus": 0.9811,
+     "savings_vs_opus_with_human": 0.9811
     },
     "chat": {
      "tasks": 278,
-     "cost": 0.1961,
+     "cost": 0.2069,
      "success_rate": 1.0,
      "first_try_success": 0.92446,
      "finished": 278,
      "failed_attempts": 22,
-     "cost_per_task": 0.000705,
-     "cost_per_finished": 0.000705,
+     "cost_per_task": 0.000744,
+     "cost_per_finished": 0.000744,
      "human_cost": 330.0,
-     "total_with_human": 330.1961,
-     "total_per_finished_with_human": 1.187756,
+     "total_with_human": 330.2069,
+     "total_per_finished_with_human": 1.187795,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -696,25 +696,25 @@
       "named": 278
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 0.1961
+      "deepseek-v4.1-flash": 0.2069
      },
-     "savings_vs_sonnet": 0.9739,
+     "savings_vs_sonnet": 0.9724,
      "savings_vs_sonnet_with_human": -0.0239,
-     "savings_vs_opus": 0.9869,
+     "savings_vs_opus": 0.9862,
      "savings_vs_opus_with_human": -0.0006
     },
     "analysis": {
      "tasks": 126,
-     "cost": 0.436,
+     "cost": 0.46,
      "success_rate": 0.65873,
      "first_try_success": 0.47619,
      "finished": 83,
      "failed_attempts": 159,
-     "cost_per_task": 0.00346,
-     "cost_per_finished": 0.005253,
+     "cost_per_task": 0.003651,
+     "cost_per_finished": 0.005542,
      "human_cost": 2385.0,
-     "total_with_human": 2385.436,
-     "total_per_finished_with_human": 28.740193,
+     "total_with_human": 2385.46,
+     "total_per_finished_with_human": 28.740482,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -726,12 +726,12 @@
       "named": 126
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 0.436
+      "deepseek-v4.1-flash": 0.46
      },
-     "savings_vs_sonnet": 0.9705,
-     "savings_vs_sonnet_with_human": -1.1789,
-     "savings_vs_opus": 0.9844,
-     "savings_vs_opus_with_human": -1.5706
+     "savings_vs_sonnet": 0.9693,
+     "savings_vs_sonnet_with_human": -1.1785,
+     "savings_vs_opus": 0.9838,
+     "savings_vs_opus_with_human": -1.5694
     }
    }
   },
@@ -739,23 +739,23 @@
    "label": "auto, model_choice threshold",
    "overall": {
     "tasks": 2000,
-    "cost": 1963.8059,
+    "cost": 2055.3915,
     "success_rate": 0.975,
     "first_try_success": 0.887,
     "finished": 1950,
     "failed_attempts": 341,
-    "cost_per_task": 0.981903,
-    "cost_per_finished": 1.00708,
+    "cost_per_task": 1.027696,
+    "cost_per_finished": 1.054047,
     "human_cost": 5115.0,
-    "total_with_human": 7078.8059,
-    "total_per_finished_with_human": 3.630157,
+    "total_with_human": 7170.3915,
+    "total_per_finished_with_human": 3.677124,
     "escalation_rate": 0.0455,
     "escalations": 92,
     "escalations_helped": 0.815217,
-    "too_high": 0.6305,
+    "too_high": 0.6315,
     "too_low": 0.021,
-    "estimate_ratio": 0.060136,
-    "rebuilds_per_100_turns": 7.32,
+    "estimate_ratio": 0.05825,
+    "rebuilds_per_100_turns": 8.43,
     "levels": {
      "coding:2": 369,
      "coding:3": 555,
@@ -766,37 +766,37 @@
      "general:3": 119
     },
     "spend_by_model": {
-     "claude-fable": 1656.1823,
-     "gpt-terra": 265.4771,
-     "claude-haiku": 40.8538,
-     "deepseek-v4.1-flash": 1.2886,
-     "glm-5.3-flash": 0.0041
+     "claude-fable": 1730.9633,
+     "gpt-terra": 266.1757,
+     "claude-haiku": 56.8887,
+     "deepseek-v4.1-flash": 1.3595,
+     "glm-5.3-flash": 0.0043
     },
-    "savings_vs_sonnet": -0.376,
-    "savings_vs_sonnet_with_human": -0.0698,
-    "savings_vs_opus": 0.2957,
-    "savings_vs_opus_with_human": 0.0834
+    "savings_vs_sonnet": -0.3217,
+    "savings_vs_sonnet_with_human": -0.0631,
+    "savings_vs_opus": 0.3241,
+    "savings_vs_opus_with_human": 0.101
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 29.7813,
+     "cost": 28.8353,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.053276,
-     "cost_per_finished": 0.053276,
+     "cost_per_task": 0.051584,
+     "cost_per_finished": 0.051584,
      "human_cost": 525.0,
-     "total_with_human": 554.7813,
-     "total_per_finished_with_human": 0.992453,
+     "total_with_human": 553.8353,
+     "total_per_finished_with_human": 0.990761,
      "escalation_rate": 0.046512,
      "escalations": 26,
      "escalations_helped": 1.0,
      "too_high": 0.350626,
      "too_low": 0.0,
-     "estimate_ratio": 0.426986,
-     "rebuilds_per_100_turns": 8.45,
+     "estimate_ratio": 0.423743,
+     "rebuilds_per_100_turns": 9.86,
      "levels": {
       "coding:2": 369,
       "coding:3": 106,
@@ -804,130 +804,130 @@
       "general:2": 3
      },
      "spend_by_model": {
-      "claude-fable": 19.8534,
+      "claude-fable": 18.7322,
       "gpt-terra": 7.4057,
-      "deepseek-v4.1-flash": 1.2886,
-      "claude-haiku": 1.2336
+      "deepseek-v4.1-flash": 1.3595,
+      "claude-haiku": 1.3379
      },
-     "savings_vs_sonnet": 0.7227,
-     "savings_vs_sonnet_with_human": 0.1228,
-     "savings_vs_opus": 0.8616,
-     "savings_vs_opus_with_human": 0.2505
+     "savings_vs_sonnet": 0.7611,
+     "savings_vs_sonnet_with_human": 0.1423,
+     "savings_vs_opus": 0.8806,
+     "savings_vs_opus_with_human": 0.2774
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 222.3617,
+     "cost": 231.9743,
      "success_rate": 1.0,
      "first_try_success": 0.910811,
      "finished": 740,
      "failed_attempts": 66,
-     "cost_per_task": 0.300489,
-     "cost_per_finished": 0.300489,
+     "cost_per_task": 0.313479,
+     "cost_per_finished": 0.313479,
      "human_cost": 990.0,
-     "total_with_human": 1212.3617,
-     "total_per_finished_with_human": 1.638327,
+     "total_with_human": 1221.9743,
+     "total_per_finished_with_human": 1.651317,
      "escalation_rate": 0.060811,
      "escalations": 45,
      "escalations_helped": 1.0,
-     "too_high": 0.902703,
+     "too_high": 0.904054,
      "too_low": 0.008108,
-     "estimate_ratio": 0.109096,
-     "rebuilds_per_100_turns": 7.42,
+     "estimate_ratio": 0.103542,
+     "rebuilds_per_100_turns": 9.46,
      "levels": {
       "coding:3": 437,
       "coding:4": 296,
       "general:2": 7
      },
      "spend_by_model": {
-      "gpt-terra": 137.8017,
-      "claude-fable": 56.463,
-      "claude-haiku": 28.0969
+      "gpt-terra": 137.8734,
+      "claude-fable": 56.1126,
+      "claude-haiku": 37.9884
      },
-     "savings_vs_sonnet": 0.6057,
-     "savings_vs_sonnet_with_human": 0.1885,
-     "savings_vs_opus": 0.8036,
-     "savings_vs_opus_with_human": 0.4163
+     "savings_vs_sonnet": 0.6435,
+     "savings_vs_sonnet_with_human": 0.227,
+     "savings_vs_opus": 0.8222,
+     "savings_vs_opus_with_human": 0.4568
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 1381.7689,
+     "cost": 1453.1122,
      "success_rate": 0.8125,
      "first_try_success": 0.5625,
      "finished": 104,
      "failed_attempts": 114,
-     "cost_per_task": 10.79507,
-     "cost_per_finished": 13.28624,
+     "cost_per_task": 11.352439,
+     "cost_per_finished": 13.972233,
      "human_cost": 1710.0,
-     "total_with_human": 3091.7689,
-     "total_per_finished_with_human": 29.728547,
+     "total_with_human": 3163.1122,
+     "total_per_finished_with_human": 30.41454,
      "escalation_rate": 0.140625,
      "escalations": 18,
      "escalations_helped": 0.222222,
-     "too_high": 0.484375,
+     "too_high": 0.492188,
      "too_low": 0.09375,
-     "estimate_ratio": 0.050052,
-     "rebuilds_per_100_turns": 7.0,
+     "estimate_ratio": 0.049045,
+     "rebuilds_per_100_turns": 7.23,
      "levels": {
       "coding:3": 11,
       "coding:4": 31,
       "coding:5": 86
      },
      "spend_by_model": {
-      "claude-fable": 1272.2128,
-      "gpt-terra": 101.6602,
-      "claude-haiku": 7.896
+      "claude-fable": 1338.8803,
+      "gpt-terra": 102.0084,
+      "claude-haiku": 12.2234
      },
-     "savings_vs_sonnet": -1.371,
-     "savings_vs_sonnet_with_human": -0.1721,
-     "savings_vs_opus": -0.219,
-     "savings_vs_opus_with_human": 0.0117
+     "savings_vs_sonnet": -1.3929,
+     "savings_vs_sonnet_with_human": -0.1881,
+     "savings_vs_opus": -0.2302,
+     "savings_vs_opus_with_human": 0.0041
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 324.6955,
+     "cost": 336.2786,
      "success_rate": 0.6,
      "first_try_success": 0.4,
      "finished": 6,
      "failed_attempts": 16,
-     "cost_per_task": 32.469547,
-     "cost_per_finished": 54.115912,
+     "cost_per_task": 33.627865,
+     "cost_per_finished": 56.046441,
      "human_cost": 240.0,
-     "total_with_human": 564.6955,
-     "total_per_finished_with_human": 94.115912,
+     "total_with_human": 576.2786,
+     "total_per_finished_with_human": 96.046441,
      "escalation_rate": 0.2,
      "escalations": 3,
      "escalations_helped": 0.0,
      "too_high": 0.3,
      "too_low": 0.3,
-     "estimate_ratio": 0.025573,
-     "rebuilds_per_100_turns": 7.23,
+     "estimate_ratio": 0.025891,
+     "rebuilds_per_100_turns": 6.48,
      "levels": {
       "coding:3": 1,
       "coding:4": 1,
       "coding:5": 8
      },
      "spend_by_model": {
-      "claude-fable": 307.6531,
-      "gpt-terra": 14.1091,
-      "claude-haiku": 2.9333
+      "claude-fable": 317.2382,
+      "gpt-terra": 14.3878,
+      "claude-haiku": 4.6527
      },
-     "savings_vs_sonnet": -1.1598,
-     "savings_vs_sonnet_with_human": -0.2972,
-     "savings_vs_opus": -0.2324,
-     "savings_vs_opus_with_human": -0.0892
+     "savings_vs_sonnet": -1.1926,
+     "savings_vs_sonnet_with_human": -0.3146,
+     "savings_vs_opus": -0.2476,
+     "savings_vs_opus_with_human": -0.0986
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0041,
+     "cost": 0.0043,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 2.6e-05,
-     "cost_per_finished": 2.6e-05,
+     "cost_per_task": 2.7e-05,
+     "cost_per_finished": 2.7e-05,
      "human_cost": 0.0,
-     "total_with_human": 0.0041,
-     "total_per_finished_with_human": 2.6e-05,
+     "total_with_human": 0.0043,
+     "total_per_finished_with_human": 2.7e-05,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -939,12 +939,12 @@
       "general:1": 159
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.0041
+      "glm-5.3-flash": 0.0043
      },
-     "savings_vs_sonnet": 0.991,
-     "savings_vs_sonnet_with_human": 0.991,
-     "savings_vs_opus": 0.9955,
-     "savings_vs_opus_with_human": 0.9955
+     "savings_vs_sonnet": 0.9906,
+     "savings_vs_sonnet_with_human": 0.9906,
+     "savings_vs_opus": 0.9953,
+     "savings_vs_opus_with_human": 0.9953
     },
     "chat": {
      "tasks": 278,
@@ -980,35 +980,35 @@
     },
     "analysis": {
      "tasks": 126,
-     "cost": 4.4449,
+     "cost": 4.4372,
      "success_rate": 0.825397,
      "first_try_success": 0.666667,
      "finished": 104,
      "failed_attempts": 89,
-     "cost_per_task": 0.035277,
-     "cost_per_finished": 0.04274,
+     "cost_per_task": 0.035216,
+     "cost_per_finished": 0.042666,
      "human_cost": 1335.0,
-     "total_with_human": 1339.4449,
-     "total_per_finished_with_human": 12.879278,
+     "total_with_human": 1339.4372,
+     "total_per_finished_with_human": 12.879204,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.595238,
      "too_low": 0.166667,
-     "estimate_ratio": 0.785999,
-     "rebuilds_per_100_turns": 9.15,
+     "estimate_ratio": 0.787295,
+     "rebuilds_per_100_turns": 9.36,
      "levels": {
       "general:2": 45,
       "general:3": 81
      },
      "spend_by_model": {
       "gpt-terra": 4.0854,
-      "claude-haiku": 0.3595
+      "claude-haiku": 0.3518
      },
-     "savings_vs_sonnet": 0.6994,
-     "savings_vs_sonnet_with_human": -0.2235,
-     "savings_vs_opus": 0.8411,
-     "savings_vs_opus_with_human": -0.4434
+     "savings_vs_sonnet": 0.7042,
+     "savings_vs_sonnet_with_human": -0.2232,
+     "savings_vs_opus": 0.8439,
+     "savings_vs_opus_with_human": -0.4427
     }
    }
   },
@@ -1016,23 +1016,23 @@
    "label": "auto, model_choice cost_per_success",
    "overall": {
     "tasks": 2000,
-    "cost": 775.4911,
+    "cost": 779.2846,
     "success_rate": 0.9675,
     "first_try_success": 0.8765,
     "finished": 1935,
     "failed_attempts": 396,
-    "cost_per_task": 0.387746,
-    "cost_per_finished": 0.400771,
+    "cost_per_task": 0.389642,
+    "cost_per_finished": 0.402731,
     "human_cost": 5940.0,
-    "total_with_human": 6715.4911,
-    "total_per_finished_with_human": 3.470538,
+    "total_with_human": 6719.2846,
+    "total_per_finished_with_human": 3.472498,
     "escalation_rate": 0.043,
     "escalations": 87,
     "escalations_helped": 0.793103,
     "too_high": 0.3725,
     "too_low": 0.0315,
-    "estimate_ratio": 0.06123,
-    "rebuilds_per_100_turns": 12.02,
+    "estimate_ratio": 0.06126,
+    "rebuilds_per_100_turns": 12.03,
     "levels": {
      "coding:2": 369,
      "coding:3": 555,
@@ -1043,36 +1043,36 @@
      "general:3": 119
     },
     "spend_by_model": {
-     "gemini-carbon": 535.638,
-     "gpt-terra": 221.4037,
-     "deepseek-v4.1-flash": 17.784,
-     "claude-haiku": 0.6613,
-     "glm-5.3-flash": 0.0041
+     "gemini-carbon": 538.8422,
+     "gpt-terra": 221.4188,
+     "deepseek-v4.1-flash": 18.3795,
+     "claude-haiku": 0.6398,
+     "glm-5.3-flash": 0.0043
     },
-    "savings_vs_sonnet": 0.4566,
-    "savings_vs_sonnet_with_human": -0.0149,
-    "savings_vs_opus": 0.7219,
-    "savings_vs_opus_with_human": 0.1305
+    "savings_vs_sonnet": 0.4989,
+    "savings_vs_sonnet_with_human": 0.0038,
+    "savings_vs_opus": 0.7437,
+    "savings_vs_opus_with_human": 0.1576
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 13.5462,
+     "cost": 13.6397,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.024233,
-     "cost_per_finished": 0.024233,
+     "cost_per_task": 0.0244,
+     "cost_per_finished": 0.0244,
      "human_cost": 525.0,
-     "total_with_human": 538.5462,
-     "total_per_finished_with_human": 0.96341,
+     "total_with_human": 538.6397,
+     "total_per_finished_with_human": 0.963577,
      "escalation_rate": 0.030411,
      "escalations": 17,
      "escalations_helped": 1.0,
      "too_high": 0.166369,
      "too_low": 0.0,
-     "estimate_ratio": 0.426089,
+     "estimate_ratio": 0.425989,
      "rebuilds_per_100_turns": 10.15,
      "levels": {
       "coding:2": 369,
@@ -1083,31 +1083,31 @@
      "spend_by_model": {
       "gpt-terra": 7.4057,
       "gemini-carbon": 4.4411,
-      "deepseek-v4.1-flash": 1.6995
+      "deepseek-v4.1-flash": 1.7929
      },
-     "savings_vs_sonnet": 0.8739,
-     "savings_vs_sonnet_with_human": 0.1484,
-     "savings_vs_opus": 0.937,
-     "savings_vs_opus_with_human": 0.2724
+     "savings_vs_sonnet": 0.887,
+     "savings_vs_sonnet_with_human": 0.1658,
+     "savings_vs_opus": 0.9435,
+     "savings_vs_opus_with_human": 0.2972
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 151.3911,
+     "cost": 151.7971,
      "success_rate": 1.0,
      "first_try_success": 0.906757,
      "finished": 740,
      "failed_attempts": 69,
-     "cost_per_task": 0.204583,
-     "cost_per_finished": 0.204583,
+     "cost_per_task": 0.205131,
+     "cost_per_finished": 0.205131,
      "human_cost": 1035.0,
-     "total_with_human": 1186.3911,
-     "total_per_finished_with_human": 1.603231,
+     "total_with_human": 1186.7971,
+     "total_per_finished_with_human": 1.60378,
      "escalation_rate": 0.063514,
      "escalations": 47,
      "escalations_helped": 1.0,
      "too_high": 0.386486,
      "too_low": 0.012162,
-     "estimate_ratio": 0.108346,
+     "estimate_ratio": 0.108319,
      "rebuilds_per_100_turns": 11.65,
      "levels": {
       "coding:3": 437,
@@ -1115,33 +1115,33 @@
       "general:2": 7
      },
      "spend_by_model": {
-      "gpt-terra": 123.7921,
-      "gemini-carbon": 17.7665,
-      "deepseek-v4.1-flash": 9.8325
+      "gpt-terra": 123.797,
+      "gemini-carbon": 17.7682,
+      "deepseek-v4.1-flash": 10.2319
      },
-     "savings_vs_sonnet": 0.7315,
-     "savings_vs_sonnet_with_human": 0.2059,
-     "savings_vs_opus": 0.8663,
-     "savings_vs_opus_with_human": 0.4288
+     "savings_vs_sonnet": 0.7667,
+     "savings_vs_sonnet_with_human": 0.2492,
+     "savings_vs_opus": 0.8836,
+     "savings_vs_opus_with_human": 0.4724
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 504.7941,
+     "cost": 507.6614,
      "success_rate": 0.796875,
      "first_try_success": 0.539062,
      "finished": 102,
      "failed_attempts": 121,
-     "cost_per_task": 3.943704,
-     "cost_per_finished": 4.948962,
+     "cost_per_task": 3.966104,
+     "cost_per_finished": 4.977072,
      "human_cost": 1815.0,
-     "total_with_human": 2319.7941,
-     "total_per_finished_with_human": 22.74308,
+     "total_with_human": 2322.6614,
+     "total_per_finished_with_human": 22.77119,
      "escalation_rate": 0.15625,
      "escalations": 20,
      "escalations_helped": 0.25,
      "too_high": 0.414062,
      "too_low": 0.117188,
-     "estimate_ratio": 0.035944,
+     "estimate_ratio": 0.035933,
      "rebuilds_per_100_turns": 13.64,
      "levels": {
       "coding:3": 11,
@@ -1149,33 +1149,33 @@
       "coding:5": 86
      },
      "spend_by_model": {
-      "gemini-carbon": 421.1074,
-      "gpt-terra": 78.6851,
-      "deepseek-v4.1-flash": 5.0017
+      "gemini-carbon": 423.9039,
+      "gpt-terra": 78.6925,
+      "deepseek-v4.1-flash": 5.065
      },
-     "savings_vs_sonnet": 0.1338,
-     "savings_vs_sonnet_with_human": 0.1206,
-     "savings_vs_opus": 0.5547,
-     "savings_vs_opus_with_human": 0.2585
+     "savings_vs_sonnet": 0.164,
+     "savings_vs_sonnet_with_human": 0.1276,
+     "savings_vs_opus": 0.5702,
+     "savings_vs_opus_with_human": 0.2687
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 104.757,
+     "cost": 105.1865,
      "success_rate": 0.6,
      "first_try_success": 0.4,
      "finished": 6,
      "failed_attempts": 15,
-     "cost_per_task": 10.475703,
-     "cost_per_finished": 17.459504,
+     "cost_per_task": 10.518654,
+     "cost_per_finished": 17.53109,
      "human_cost": 225.0,
-     "total_with_human": 329.757,
-     "total_per_finished_with_human": 54.959504,
+     "total_with_human": 330.1865,
+     "total_per_finished_with_human": 55.03109,
      "escalation_rate": 0.2,
      "escalations": 3,
      "escalations_helped": 0.0,
      "too_high": 0.2,
      "too_low": 0.3,
-     "estimate_ratio": 0.017943,
+     "estimate_ratio": 0.017951,
      "rebuilds_per_100_turns": 13.1,
      "levels": {
       "coding:3": 1,
@@ -1183,27 +1183,27 @@
       "coding:5": 8
      },
      "spend_by_model": {
-      "gemini-carbon": 92.323,
-      "gpt-terra": 11.5209,
-      "deepseek-v4.1-flash": 0.9131
+      "gemini-carbon": 92.729,
+      "gpt-terra": 11.5237,
+      "deepseek-v4.1-flash": 0.9339
      },
-     "savings_vs_sonnet": 0.3032,
-     "savings_vs_sonnet_with_human": 0.2425,
-     "savings_vs_opus": 0.6024,
-     "savings_vs_opus_with_human": 0.364
+     "savings_vs_sonnet": 0.3142,
+     "savings_vs_sonnet_with_human": 0.2468,
+     "savings_vs_opus": 0.6098,
+     "savings_vs_opus_with_human": 0.3705
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0041,
+     "cost": 0.0043,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 2.6e-05,
-     "cost_per_finished": 2.6e-05,
+     "cost_per_task": 2.7e-05,
+     "cost_per_finished": 2.7e-05,
      "human_cost": 0.0,
-     "total_with_human": 0.0041,
-     "total_per_finished_with_human": 2.6e-05,
+     "total_with_human": 0.0043,
+     "total_per_finished_with_human": 2.7e-05,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -1215,76 +1215,76 @@
       "general:1": 159
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.0041
+      "glm-5.3-flash": 0.0043
      },
-     "savings_vs_sonnet": 0.991,
-     "savings_vs_sonnet_with_human": 0.991,
-     "savings_vs_opus": 0.9955,
-     "savings_vs_opus_with_human": 0.9955
+     "savings_vs_sonnet": 0.9906,
+     "savings_vs_sonnet_with_human": 0.9906,
+     "savings_vs_opus": 0.9953,
+     "savings_vs_opus_with_human": 0.9953
     },
     "chat": {
      "tasks": 278,
-     "cost": 0.2193,
+     "cost": 0.2291,
      "success_rate": 1.0,
      "first_try_success": 0.92446,
      "finished": 278,
      "failed_attempts": 22,
-     "cost_per_task": 0.000789,
-     "cost_per_finished": 0.000789,
+     "cost_per_task": 0.000824,
+     "cost_per_finished": 0.000824,
      "human_cost": 330.0,
-     "total_with_human": 330.2193,
-     "total_per_finished_with_human": 1.187839,
+     "total_with_human": 330.2291,
+     "total_per_finished_with_human": 1.187874,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.917266,
      "too_low": 0.0,
-     "estimate_ratio": 1.376913,
+     "estimate_ratio": 1.374355,
      "rebuilds_per_100_turns": 3.98,
      "levels": {
       "general:2": 240,
       "general:3": 38
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 0.1728,
-      "claude-haiku": 0.0465
+      "deepseek-v4.1-flash": 0.1823,
+      "claude-haiku": 0.0467
      },
-     "savings_vs_sonnet": 0.9708,
-     "savings_vs_sonnet_with_human": -0.0239,
-     "savings_vs_opus": 0.9854,
+     "savings_vs_sonnet": 0.9695,
+     "savings_vs_sonnet_with_human": -0.024,
+     "savings_vs_opus": 0.9847,
      "savings_vs_opus_with_human": -0.0007
     },
     "analysis": {
      "tasks": 126,
-     "cost": 0.7792,
+     "cost": 0.7665,
      "success_rate": 0.722222,
      "first_try_success": 0.547619,
      "finished": 91,
      "failed_attempts": 134,
-     "cost_per_task": 0.006184,
-     "cost_per_finished": 0.008563,
+     "cost_per_task": 0.006083,
+     "cost_per_finished": 0.008423,
      "human_cost": 2010.0,
-     "total_with_human": 2010.7792,
-     "total_per_finished_with_human": 22.096475,
+     "total_with_human": 2010.7665,
+     "total_per_finished_with_human": 22.096335,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.444444,
      "too_low": 0.285714,
-     "estimate_ratio": 0.767865,
-     "rebuilds_per_100_turns": 8.33,
+     "estimate_ratio": 0.780442,
+     "rebuilds_per_100_turns": 9.24,
      "levels": {
       "general:2": 45,
       "general:3": 81
      },
      "spend_by_model": {
-      "claude-haiku": 0.6148,
-      "deepseek-v4.1-flash": 0.1644
+      "claude-haiku": 0.5931,
+      "deepseek-v4.1-flash": 0.1734
      },
-     "savings_vs_sonnet": 0.9473,
-     "savings_vs_sonnet_with_human": -0.8367,
-     "savings_vs_opus": 0.9721,
-     "savings_vs_opus_with_human": -1.1668
+     "savings_vs_sonnet": 0.9489,
+     "savings_vs_sonnet_with_human": -0.8363,
+     "savings_vs_opus": 0.973,
+     "savings_vs_opus_with_human": -1.1658
     }
    }
   },
@@ -1292,23 +1292,23 @@
    "label": "auto, model_choice expected_cost",
    "overall": {
     "tasks": 2000,
-    "cost": 790.5308,
+    "cost": 802.9779,
     "success_rate": 0.977,
     "first_try_success": 0.881,
     "finished": 1954,
     "failed_attempts": 348,
-    "cost_per_task": 0.395265,
-    "cost_per_finished": 0.404571,
+    "cost_per_task": 0.401489,
+    "cost_per_finished": 0.410941,
     "human_cost": 5220.0,
-    "total_with_human": 6010.5308,
-    "total_per_finished_with_human": 3.076014,
+    "total_with_human": 6022.9779,
+    "total_per_finished_with_human": 3.082384,
     "escalation_rate": 0.0755,
     "escalations": 152,
     "escalations_helped": 0.782895,
-    "too_high": 0.631,
+    "too_high": 0.632,
     "too_low": 0.027,
-    "estimate_ratio": 0.064007,
-    "rebuilds_per_100_turns": 9.98,
+    "estimate_ratio": 0.062765,
+    "rebuilds_per_100_turns": 11.07,
     "levels": {
      "coding:2": 369,
      "coding:3": 555,
@@ -1319,37 +1319,37 @@
      "general:3": 119
     },
     "spend_by_model": {
-     "gemini-carbon": 534.6268,
-     "gpt-terra": 222.951,
-     "claude-haiku": 24.4072,
-     "deepseek-v4.1-flash": 8.5417,
-     "glm-5.3-flash": 0.0041
+     "gemini-carbon": 534.6345,
+     "gpt-terra": 222.964,
+     "claude-haiku": 36.7164,
+     "deepseek-v4.1-flash": 8.6587,
+     "glm-5.3-flash": 0.0043
     },
-    "savings_vs_sonnet": 0.4461,
-    "savings_vs_sonnet_with_human": 0.0917,
-    "savings_vs_opus": 0.7165,
-    "savings_vs_opus_with_human": 0.2218
+    "savings_vs_sonnet": 0.4836,
+    "savings_vs_sonnet_with_human": 0.1071,
+    "savings_vs_opus": 0.7359,
+    "savings_vs_opus_with_human": 0.2449
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 14.8501,
+     "cost": 15.0209,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.026565,
-     "cost_per_finished": 0.026565,
+     "cost_per_task": 0.026871,
+     "cost_per_finished": 0.026871,
      "human_cost": 525.0,
-     "total_with_human": 539.8501,
-     "total_per_finished_with_human": 0.965743,
+     "total_with_human": 540.0209,
+     "total_per_finished_with_human": 0.966048,
      "escalation_rate": 0.046512,
      "escalations": 26,
      "escalations_helped": 1.0,
      "too_high": 0.386404,
      "too_low": 0.0,
-     "estimate_ratio": 0.428577,
-     "rebuilds_per_100_turns": 8.61,
+     "estimate_ratio": 0.425319,
+     "rebuilds_per_100_turns": 10.06,
      "levels": {
       "coding:2": 369,
       "coding:3": 106,
@@ -1359,131 +1359,131 @@
      "spend_by_model": {
       "gpt-terra": 7.9062,
       "gemini-carbon": 4.4411,
-      "deepseek-v4.1-flash": 1.2603,
-      "claude-haiku": 1.2425
+      "claude-haiku": 1.3447,
+      "deepseek-v4.1-flash": 1.3289
      },
-     "savings_vs_sonnet": 0.8617,
-     "savings_vs_sonnet_with_human": 0.1464,
-     "savings_vs_opus": 0.931,
-     "savings_vs_opus_with_human": 0.2706
+     "savings_vs_sonnet": 0.8756,
+     "savings_vs_sonnet_with_human": 0.1637,
+     "savings_vs_opus": 0.9378,
+     "savings_vs_opus_with_human": 0.2954
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 161.5676,
+     "cost": 170.103,
      "success_rate": 1.0,
      "first_try_success": 0.910811,
      "finished": 740,
      "failed_attempts": 66,
-     "cost_per_task": 0.218335,
-     "cost_per_finished": 0.218335,
+     "cost_per_task": 0.229869,
+     "cost_per_finished": 0.229869,
      "human_cost": 990.0,
-     "total_with_human": 1151.5676,
-     "total_per_finished_with_human": 1.556172,
+     "total_with_human": 1160.103,
+     "total_per_finished_with_human": 1.567707,
      "escalation_rate": 0.060811,
      "escalations": 45,
      "escalations_helped": 1.0,
-     "too_high": 0.902703,
+     "too_high": 0.904054,
      "too_low": 0.008108,
-     "estimate_ratio": 0.109119,
-     "rebuilds_per_100_turns": 7.68,
+     "estimate_ratio": 0.103553,
+     "rebuilds_per_100_turns": 9.87,
      "levels": {
       "coding:3": 437,
       "coding:4": 296,
       "general:2": 7
      },
      "spend_by_model": {
-      "gpt-terra": 123.1893,
-      "claude-haiku": 19.6932,
-      "gemini-carbon": 15.7561,
-      "deepseek-v4.1-flash": 2.929
+      "gpt-terra": 123.1942,
+      "claude-haiku": 28.2023,
+      "gemini-carbon": 15.7578,
+      "deepseek-v4.1-flash": 2.9488
      },
-     "savings_vs_sonnet": 0.7135,
-     "savings_vs_sonnet_with_human": 0.2292,
-     "savings_vs_opus": 0.8573,
-     "savings_vs_opus_with_human": 0.4456
+     "savings_vs_sonnet": 0.7386,
+     "savings_vs_sonnet_with_human": 0.2661,
+     "savings_vs_opus": 0.8696,
+     "savings_vs_opus_with_human": 0.4843
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 504.6011,
+     "cost": 507.3413,
      "success_rate": 0.804688,
      "first_try_success": 0.546875,
      "finished": 103,
      "failed_attempts": 118,
-     "cost_per_task": 3.942196,
-     "cost_per_finished": 4.89904,
+     "cost_per_task": 3.963604,
+     "cost_per_finished": 4.925643,
      "human_cost": 1770.0,
-     "total_with_human": 2274.6011,
-     "total_per_finished_with_human": 22.083506,
+     "total_with_human": 2277.3413,
+     "total_per_finished_with_human": 22.110109,
      "escalation_rate": 0.140625,
      "escalations": 18,
      "escalations_helped": 0.222222,
-     "too_high": 0.429688,
+     "too_high": 0.4375,
      "too_low": 0.109375,
-     "estimate_ratio": 0.03594,
-     "rebuilds_per_100_turns": 13.48,
+     "estimate_ratio": 0.035609,
+     "rebuilds_per_100_turns": 13.31,
      "levels": {
       "coding:3": 11,
       "coding:4": 31,
       "coding:5": 86
      },
      "spend_by_model": {
-      "gemini-carbon": 421.1074,
-      "gpt-terra": 78.0203,
-      "deepseek-v4.1-flash": 3.6227,
-      "claude-haiku": 1.8507
+      "gemini-carbon": 421.1078,
+      "gpt-terra": 78.0256,
+      "claude-haiku": 4.5633,
+      "deepseek-v4.1-flash": 3.6446
      },
-     "savings_vs_sonnet": 0.1342,
-     "savings_vs_sonnet_with_human": 0.1377,
-     "savings_vs_opus": 0.5548,
-     "savings_vs_opus_with_human": 0.2729
+     "savings_vs_sonnet": 0.1645,
+     "savings_vs_sonnet_with_human": 0.1446,
+     "savings_vs_opus": 0.5705,
+     "savings_vs_opus_with_human": 0.283
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 105.2993,
+     "cost": 106.3121,
      "success_rate": 0.6,
      "first_try_success": 0.4,
      "finished": 6,
      "failed_attempts": 15,
-     "cost_per_task": 10.529929,
-     "cost_per_finished": 17.549882,
+     "cost_per_task": 10.631205,
+     "cost_per_finished": 17.718675,
      "human_cost": 225.0,
-     "total_with_human": 330.2993,
-     "total_per_finished_with_human": 55.049882,
+     "total_with_human": 331.3121,
+     "total_per_finished_with_human": 55.218675,
      "escalation_rate": 0.2,
      "escalations": 3,
      "escalations_helped": 0.0,
      "too_high": 0.2,
      "too_low": 0.3,
-     "estimate_ratio": 0.017815,
-     "rebuilds_per_100_turns": 13.17,
+     "estimate_ratio": 0.017486,
+     "rebuilds_per_100_turns": 12.63,
      "levels": {
       "coding:3": 1,
       "coding:4": 1,
       "coding:5": 8
      },
      "spend_by_model": {
-      "gemini-carbon": 92.323,
-      "gpt-terra": 11.5209,
-      "claude-haiku": 0.7669,
-      "deepseek-v4.1-flash": 0.6884
+      "gemini-carbon": 92.3287,
+      "gpt-terra": 11.5237,
+      "claude-haiku": 1.7628,
+      "deepseek-v4.1-flash": 0.6969
      },
-     "savings_vs_sonnet": 0.2996,
-     "savings_vs_sonnet_with_human": 0.2413,
-     "savings_vs_opus": 0.6003,
-     "savings_vs_opus_with_human": 0.3629
+     "savings_vs_sonnet": 0.3068,
+     "savings_vs_sonnet_with_human": 0.2442,
+     "savings_vs_opus": 0.6056,
+     "savings_vs_opus_with_human": 0.3684
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0041,
+     "cost": 0.0043,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 2.6e-05,
-     "cost_per_finished": 2.6e-05,
+     "cost_per_task": 2.7e-05,
+     "cost_per_finished": 2.7e-05,
      "human_cost": 0.0,
-     "total_with_human": 0.0041,
-     "total_per_finished_with_human": 2.6e-05,
+     "total_with_human": 0.0043,
+     "total_per_finished_with_human": 2.7e-05,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -1495,66 +1495,66 @@
       "general:1": 159
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.0041
+      "glm-5.3-flash": 0.0043
      },
-     "savings_vs_sonnet": 0.991,
-     "savings_vs_sonnet_with_human": 0.991,
-     "savings_vs_opus": 0.9955,
-     "savings_vs_opus_with_human": 0.9955
+     "savings_vs_sonnet": 0.9906,
+     "savings_vs_sonnet_with_human": 0.9906,
+     "savings_vs_opus": 0.9953,
+     "savings_vs_opus_with_human": 0.9953
     },
     "chat": {
      "tasks": 278,
-     "cost": 0.6056,
+     "cost": 0.6105,
      "success_rate": 1.0,
      "first_try_success": 0.92446,
      "finished": 278,
      "failed_attempts": 21,
-     "cost_per_task": 0.002178,
-     "cost_per_finished": 0.002178,
+     "cost_per_task": 0.002196,
+     "cost_per_finished": 0.002196,
      "human_cost": 315.0,
-     "total_with_human": 315.6056,
-     "total_per_finished_with_human": 1.135272,
+     "total_with_human": 315.6105,
+     "total_per_finished_with_human": 1.13529,
      "escalation_rate": 0.064748,
      "escalations": 18,
      "escalations_helped": 1.0,
      "too_high": 0.92446,
      "too_low": 0.0,
-     "estimate_ratio": 1.367809,
+     "estimate_ratio": 1.370339,
      "rebuilds_per_100_turns": 3.85,
      "levels": {
       "general:2": 240,
       "general:3": 38
      },
      "spend_by_model": {
-      "claude-haiku": 0.2878,
+      "claude-haiku": 0.2946,
       "gpt-terra": 0.1985,
       "gemini-carbon": 0.0818,
-      "deepseek-v4.1-flash": 0.0375
+      "deepseek-v4.1-flash": 0.0356
      },
-     "savings_vs_sonnet": 0.9193,
+     "savings_vs_sonnet": 0.9186,
      "savings_vs_sonnet_with_human": 0.0214,
-     "savings_vs_opus": 0.9596,
+     "savings_vs_opus": 0.9593,
      "savings_vs_opus_with_human": 0.0436
     },
     "analysis": {
      "tasks": 126,
-     "cost": 3.6031,
+     "cost": 3.5858,
      "success_rate": 0.865079,
      "first_try_success": 0.587302,
      "finished": 109,
      "failed_attempts": 93,
-     "cost_per_task": 0.028596,
-     "cost_per_finished": 0.033056,
+     "cost_per_task": 0.028459,
+     "cost_per_finished": 0.032897,
      "human_cost": 1395.0,
-     "total_with_human": 1398.6031,
-     "total_per_finished_with_human": 12.831221,
+     "total_with_human": 1398.5858,
+     "total_per_finished_with_human": 12.831063,
      "escalation_rate": 0.333333,
      "escalations": 42,
      "escalations_helped": 0.619048,
      "too_high": 0.507937,
      "too_low": 0.246032,
-     "estimate_ratio": 0.757171,
-     "rebuilds_per_100_turns": 8.57,
+     "estimate_ratio": 0.772498,
+     "rebuilds_per_100_turns": 9.16,
      "levels": {
       "general:2": 45,
       "general:3": 81
@@ -1562,13 +1562,13 @@
      "spend_by_model": {
       "gpt-terra": 2.1159,
       "gemini-carbon": 0.9173,
-      "claude-haiku": 0.5661,
-      "deepseek-v4.1-flash": 0.0037
+      "claude-haiku": 0.5487,
+      "deepseek-v4.1-flash": 0.0039
      },
-     "savings_vs_sonnet": 0.7564,
-     "savings_vs_sonnet_with_human": -0.2775,
-     "savings_vs_opus": 0.8712,
-     "savings_vs_opus_with_human": -0.5072
+     "savings_vs_sonnet": 0.761,
+     "savings_vs_sonnet_with_human": -0.2772,
+     "savings_vs_opus": 0.8739,
+     "savings_vs_opus_with_human": -0.5064
     }
    }
   },
@@ -1576,23 +1576,23 @@
    "label": "auto, threshold, escalating on evidence (example)",
    "overall": {
     "tasks": 2000,
-    "cost": 2149.8214,
+    "cost": 2234.2662,
     "success_rate": 0.976,
     "first_try_success": 0.891,
     "finished": 1952,
     "failed_attempts": 328,
-    "cost_per_task": 1.074911,
-    "cost_per_finished": 1.101343,
+    "cost_per_task": 1.117133,
+    "cost_per_finished": 1.144604,
     "human_cost": 4920.0,
-    "total_with_human": 7069.8214,
-    "total_per_finished_with_human": 3.621835,
+    "total_with_human": 7154.2662,
+    "total_per_finished_with_human": 3.665095,
     "escalation_rate": 0.1065,
     "escalations": 235,
     "escalations_helped": 0.651064,
-    "too_high": 0.6345,
+    "too_high": 0.635,
     "too_low": 0.017,
-    "estimate_ratio": 0.05096,
-    "rebuilds_per_100_turns": 7.45,
+    "estimate_ratio": 0.050146,
+    "rebuilds_per_100_turns": 8.88,
     "levels": {
      "coding:2": 369,
      "coding:3": 555,
@@ -1603,37 +1603,37 @@
      "general:3": 119
     },
     "spend_by_model": {
-     "claude-fable": 1770.8886,
-     "gpt-terra": 327.3842,
-     "claude-haiku": 50.2469,
-     "deepseek-v4.1-flash": 1.2976,
-     "glm-5.3-flash": 0.0041
+     "claude-fable": 1845.8915,
+     "gpt-terra": 328.1783,
+     "claude-haiku": 58.8302,
+     "deepseek-v4.1-flash": 1.3619,
+     "glm-5.3-flash": 0.0043
     },
-    "savings_vs_sonnet": -0.5063,
-    "savings_vs_sonnet_with_human": -0.0684,
-    "savings_vs_opus": 0.229,
-    "savings_vs_opus_with_human": 0.0846
+    "savings_vs_sonnet": -0.4368,
+    "savings_vs_sonnet_with_human": -0.0607,
+    "savings_vs_opus": 0.2653,
+    "savings_vs_opus_with_human": 0.103
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 31.4384,
+     "cost": 29.7643,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.05624,
-     "cost_per_finished": 0.05624,
+     "cost_per_task": 0.053246,
+     "cost_per_finished": 0.053246,
      "human_cost": 525.0,
-     "total_with_human": 556.4384,
-     "total_per_finished_with_human": 0.995418,
+     "total_with_human": 554.7643,
+     "total_per_finished_with_human": 0.992423,
      "escalation_rate": 0.057245,
      "escalations": 36,
      "escalations_helped": 0.583333,
      "too_high": 0.354204,
      "too_low": 0.0,
-     "estimate_ratio": 0.321271,
-     "rebuilds_per_100_turns": 8.88,
+     "estimate_ratio": 0.322684,
+     "rebuilds_per_100_turns": 10.12,
      "levels": {
       "coding:2": 369,
       "coding:3": 106,
@@ -1641,130 +1641,130 @@
       "general:2": 3
      },
      "spend_by_model": {
-      "claude-fable": 20.1695,
-      "gpt-terra": 8.6223,
-      "claude-haiku": 1.349,
-      "deepseek-v4.1-flash": 1.2976
+      "claude-fable": 18.3758,
+      "gpt-terra": 8.5612,
+      "claude-haiku": 1.4654,
+      "deepseek-v4.1-flash": 1.3619
      },
-     "savings_vs_sonnet": 0.7073,
-     "savings_vs_sonnet_with_human": 0.1201,
-     "savings_vs_opus": 0.8539,
-     "savings_vs_opus_with_human": 0.2482
+     "savings_vs_sonnet": 0.7534,
+     "savings_vs_sonnet_with_human": 0.1409,
+     "savings_vs_opus": 0.8767,
+     "savings_vs_opus_with_human": 0.2762
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 311.5627,
+     "cost": 317.9382,
      "success_rate": 1.0,
      "first_try_success": 0.916216,
      "finished": 740,
      "failed_attempts": 62,
-     "cost_per_task": 0.421031,
-     "cost_per_finished": 0.421031,
+     "cost_per_task": 0.429646,
+     "cost_per_finished": 0.429646,
      "human_cost": 930.0,
-     "total_with_human": 1241.5627,
-     "total_per_finished_with_human": 1.677787,
+     "total_with_human": 1247.9382,
+     "total_per_finished_with_human": 1.686403,
      "escalation_rate": 0.198649,
      "escalations": 154,
      "escalations_helped": 0.74026,
-     "too_high": 0.904054,
+     "too_high": 0.905405,
      "too_low": 0.002703,
-     "estimate_ratio": 0.058459,
-     "rebuilds_per_100_turns": 8.01,
+     "estimate_ratio": 0.057951,
+     "rebuilds_per_100_turns": 10.45,
      "levels": {
       "coding:3": 437,
       "coding:4": 296,
       "general:2": 7
      },
      "spend_by_model": {
-      "gpt-terra": 178.3546,
-      "claude-fable": 100.2762,
-      "claude-haiku": 32.932
+      "gpt-terra": 178.3965,
+      "claude-fable": 99.9291,
+      "claude-haiku": 39.6126
      },
-     "savings_vs_sonnet": 0.4475,
-     "savings_vs_sonnet_with_human": 0.1689,
-     "savings_vs_opus": 0.7248,
-     "savings_vs_opus_with_human": 0.4023
+     "savings_vs_sonnet": 0.5114,
+     "savings_vs_sonnet_with_human": 0.2106,
+     "savings_vs_opus": 0.7563,
+     "savings_vs_opus_with_human": 0.4452
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 1469.2399,
+     "cost": 1537.7923,
      "success_rate": 0.828125,
      "first_try_success": 0.59375,
      "finished": 106,
      "failed_attempts": 105,
-     "cost_per_task": 11.478437,
-     "cost_per_finished": 13.860754,
+     "cost_per_task": 12.014003,
+     "cost_per_finished": 14.507475,
      "human_cost": 1575.0,
-     "total_with_human": 3044.2399,
-     "total_per_finished_with_human": 28.719244,
+     "total_with_human": 3112.7923,
+     "total_per_finished_with_human": 29.365965,
      "escalation_rate": 0.25,
      "escalations": 42,
      "escalations_helped": 0.428571,
      "too_high": 0.523438,
      "too_low": 0.0625,
-     "estimate_ratio": 0.04578,
-     "rebuilds_per_100_turns": 6.39,
+     "estimate_ratio": 0.04523,
+     "rebuilds_per_100_turns": 7.09,
      "levels": {
       "coding:3": 11,
       "coding:4": 31,
       "coding:5": 86
      },
      "spend_by_model": {
-      "claude-fable": 1337.0711,
-      "gpt-terra": 120.9743,
-      "claude-haiku": 11.1944
+      "claude-fable": 1404.4981,
+      "gpt-terra": 121.2698,
+      "claude-haiku": 12.0244
      },
-     "savings_vs_sonnet": -1.5211,
-     "savings_vs_sonnet_with_human": -0.1541,
-     "savings_vs_opus": -0.2962,
-     "savings_vs_opus_with_human": 0.0269
+     "savings_vs_sonnet": -1.5324,
+     "savings_vs_sonnet_with_human": -0.1692,
+     "savings_vs_opus": -0.3018,
+     "savings_vs_opus_with_human": 0.02
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 332.3833,
+     "cost": 343.5803,
      "success_rate": 0.6,
      "first_try_success": 0.4,
      "finished": 6,
      "failed_attempts": 16,
-     "cost_per_task": 33.238327,
-     "cost_per_finished": 55.397212,
+     "cost_per_task": 34.35803,
+     "cost_per_finished": 57.263383,
      "human_cost": 240.0,
-     "total_with_human": 572.3833,
-     "total_per_finished_with_human": 95.397212,
+     "total_with_human": 583.5803,
+     "total_per_finished_with_human": 97.263383,
      "escalation_rate": 0.2,
      "escalations": 3,
      "escalations_helped": 0.0,
      "too_high": 0.3,
      "too_low": 0.3,
-     "estimate_ratio": 0.024866,
-     "rebuilds_per_100_turns": 7.14,
+     "estimate_ratio": 0.025261,
+     "rebuilds_per_100_turns": 6.6,
      "levels": {
       "coding:3": 1,
       "coding:4": 1,
       "coding:5": 8
      },
      "spend_by_model": {
-      "claude-fable": 313.3718,
-      "gpt-terra": 14.9326,
-      "claude-haiku": 4.0789
+      "claude-fable": 323.0885,
+      "gpt-terra": 15.4503,
+      "claude-haiku": 5.0415
      },
-     "savings_vs_sonnet": -1.211,
-     "savings_vs_sonnet_with_human": -0.3148,
-     "savings_vs_opus": -0.2616,
-     "savings_vs_opus_with_human": -0.104
+     "savings_vs_sonnet": -1.2402,
+     "savings_vs_sonnet_with_human": -0.3312,
+     "savings_vs_opus": -0.2747,
+     "savings_vs_opus_with_human": -0.1126
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0041,
+     "cost": 0.0043,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 2.6e-05,
-     "cost_per_finished": 2.6e-05,
+     "cost_per_task": 2.7e-05,
+     "cost_per_finished": 2.7e-05,
      "human_cost": 0.0,
-     "total_with_human": 0.0041,
-     "total_per_finished_with_human": 2.6e-05,
+     "total_with_human": 0.0043,
+     "total_per_finished_with_human": 2.7e-05,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -1776,12 +1776,12 @@
       "general:1": 159
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.0041
+      "glm-5.3-flash": 0.0043
      },
-     "savings_vs_sonnet": 0.991,
-     "savings_vs_sonnet_with_human": 0.991,
-     "savings_vs_opus": 0.9955,
-     "savings_vs_opus_with_human": 0.9955
+     "savings_vs_sonnet": 0.9906,
+     "savings_vs_sonnet_with_human": 0.9906,
+     "savings_vs_opus": 0.9953,
+     "savings_vs_opus_with_human": 0.9953
     },
     "chat": {
      "tasks": 278,
@@ -1817,35 +1817,35 @@
     },
     "analysis": {
      "tasks": 126,
-     "cost": 4.4435,
+     "cost": 4.4372,
      "success_rate": 0.825397,
      "first_try_success": 0.666667,
      "finished": 104,
      "failed_attempts": 89,
-     "cost_per_task": 0.035266,
-     "cost_per_finished": 0.042726,
+     "cost_per_task": 0.035216,
+     "cost_per_finished": 0.042666,
      "human_cost": 1335.0,
-     "total_with_human": 1339.4435,
-     "total_per_finished_with_human": 12.879264,
+     "total_with_human": 1339.4372,
+     "total_per_finished_with_human": 12.879204,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.595238,
      "too_low": 0.166667,
-     "estimate_ratio": 0.785977,
-     "rebuilds_per_100_turns": 9.15,
+     "estimate_ratio": 0.787283,
+     "rebuilds_per_100_turns": 9.36,
      "levels": {
       "general:2": 45,
       "general:3": 81
      },
      "spend_by_model": {
       "gpt-terra": 4.0854,
-      "claude-haiku": 0.3581
+      "claude-haiku": 0.3518
      },
-     "savings_vs_sonnet": 0.6995,
-     "savings_vs_sonnet_with_human": -0.2235,
-     "savings_vs_opus": 0.8412,
-     "savings_vs_opus_with_human": -0.4434
+     "savings_vs_sonnet": 0.7042,
+     "savings_vs_sonnet_with_human": -0.2232,
+     "savings_vs_opus": 0.8439,
+     "savings_vs_opus_with_human": -0.4427
     }
    }
   },
@@ -1853,23 +1853,23 @@
    "label": "auto, expected_cost, with its cascade (one escalation)",
    "overall": {
     "tasks": 2000,
-    "cost": 1055.9978,
+    "cost": 1071.2952,
     "success_rate": 0.978,
     "first_try_success": 0.8865,
     "finished": 1956,
     "failed_attempts": 331,
-    "cost_per_task": 0.527999,
-    "cost_per_finished": 0.539876,
+    "cost_per_task": 0.535648,
+    "cost_per_finished": 0.547697,
     "human_cost": 4965.0,
-    "total_with_human": 6020.9978,
-    "total_per_finished_with_human": 3.07822,
+    "total_with_human": 6036.2952,
+    "total_per_finished_with_human": 3.086041,
     "escalation_rate": 0.121,
     "escalations": 261,
     "escalations_helped": 0.616858,
-    "too_high": 0.7085,
+    "too_high": 0.7,
     "too_low": 0.0215,
-    "estimate_ratio": 0.050224,
-    "rebuilds_per_100_turns": 9.65,
+    "estimate_ratio": 0.049527,
+    "rebuilds_per_100_turns": 10.71,
     "levels": {
      "coding:2": 369,
      "coding:3": 555,
@@ -1880,38 +1880,38 @@
      "general:3": 119
     },
     "spend_by_model": {
-     "gemini-carbon": 576.5933,
-     "gpt-terra": 224.1896,
-     "claude-fable": 220.0688,
-     "claude-haiku": 34.1507,
-     "deepseek-v4.1-flash": 0.9913,
-     "glm-5.3-flash": 0.0041
+     "gemini-carbon": 576.1602,
+     "gpt-terra": 225.4003,
+     "claude-fable": 219.6469,
+     "claude-haiku": 48.8066,
+     "deepseek-v4.1-flash": 1.277,
+     "glm-5.3-flash": 0.0043
     },
-    "savings_vs_sonnet": 0.2601,
-    "savings_vs_sonnet_with_human": 0.0901,
-    "savings_vs_opus": 0.6213,
-    "savings_vs_opus_with_human": 0.2204
+    "savings_vs_sonnet": 0.3111,
+    "savings_vs_sonnet_with_human": 0.1051,
+    "savings_vs_opus": 0.6477,
+    "savings_vs_opus_with_human": 0.2432
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 15.4934,
+     "cost": 15.5529,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.027716,
-     "cost_per_finished": 0.027716,
+     "cost_per_task": 0.027823,
+     "cost_per_finished": 0.027823,
      "human_cost": 525.0,
-     "total_with_human": 540.4934,
-     "total_per_finished_with_human": 0.966893,
+     "total_with_human": 540.5529,
+     "total_per_finished_with_human": 0.967,
      "escalation_rate": 0.062612,
      "escalations": 35,
      "escalations_helped": 0.771429,
-     "too_high": 0.63864,
+     "too_high": 0.604651,
      "too_low": 0.0,
-     "estimate_ratio": 0.405107,
-     "rebuilds_per_100_turns": 7.08,
+     "estimate_ratio": 0.400007,
+     "rebuilds_per_100_turns": 10.31,
      "levels": {
       "coding:2": 369,
       "coding:3": 106,
@@ -1920,105 +1920,105 @@
      },
      "spend_by_model": {
       "gpt-terra": 9.124,
-      "claude-haiku": 3.0122,
+      "claude-haiku": 2.9389,
       "gemini-carbon": 2.6699,
-      "deepseek-v4.1-flash": 0.6873
+      "deepseek-v4.1-flash": 0.8202
      },
-     "savings_vs_sonnet": 0.8558,
-     "savings_vs_sonnet_with_human": 0.1453,
-     "savings_vs_opus": 0.928,
-     "savings_vs_opus_with_human": 0.2698
+     "savings_vs_sonnet": 0.8712,
+     "savings_vs_sonnet_with_human": 0.1629,
+     "savings_vs_opus": 0.9356,
+     "savings_vs_opus_with_human": 0.2947
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 182.5211,
+     "cost": 192.1584,
      "success_rate": 1.0,
      "first_try_success": 0.912162,
      "finished": 740,
      "failed_attempts": 65,
-     "cost_per_task": 0.24665,
-     "cost_per_finished": 0.24665,
+     "cost_per_task": 0.259673,
+     "cost_per_finished": 0.259673,
      "human_cost": 975.0,
-     "total_with_human": 1157.5211,
-     "total_per_finished_with_human": 1.564218,
+     "total_with_human": 1167.1584,
+     "total_per_finished_with_human": 1.577241,
      "escalation_rate": 0.124324,
      "escalations": 92,
      "escalations_helped": 0.847826,
-     "too_high": 0.904054,
+     "too_high": 0.905405,
      "too_low": 0.006757,
-     "estimate_ratio": 0.092626,
-     "rebuilds_per_100_turns": 7.92,
+     "estimate_ratio": 0.088712,
+     "rebuilds_per_100_turns": 9.89,
      "levels": {
       "coding:3": 437,
       "coding:4": 296,
       "general:2": 7
      },
      "spend_by_model": {
-      "gpt-terra": 121.582,
-      "gemini-carbon": 37.955,
-      "claude-haiku": 22.9321,
-      "deepseek-v4.1-flash": 0.0519
+      "gpt-terra": 121.7289,
+      "gemini-carbon": 37.9518,
+      "claude-haiku": 32.4228,
+      "deepseek-v4.1-flash": 0.0548
      },
-     "savings_vs_sonnet": 0.6763,
-     "savings_vs_sonnet_with_human": 0.2252,
-     "savings_vs_opus": 0.8388,
-     "savings_vs_opus_with_human": 0.4427
+     "savings_vs_sonnet": 0.7047,
+     "savings_vs_sonnet_with_human": 0.2617,
+     "savings_vs_opus": 0.8527,
+     "savings_vs_opus_with_human": 0.4811
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 690.6703,
+     "cost": 693.8291,
      "success_rate": 0.820312,
      "first_try_success": 0.570312,
      "finished": 105,
      "failed_attempts": 110,
-     "cost_per_task": 5.395862,
-     "cost_per_finished": 6.577813,
+     "cost_per_task": 5.42054,
+     "cost_per_finished": 6.607896,
      "human_cost": 1650.0,
-     "total_with_human": 2340.6703,
-     "total_per_finished_with_human": 22.292098,
+     "total_with_human": 2343.8291,
+     "total_per_finished_with_human": 22.322182,
      "escalation_rate": 0.40625,
      "escalations": 66,
      "escalations_helped": 0.212121,
-     "too_high": 0.460938,
+     "too_high": 0.46875,
      "too_low": 0.085938,
-     "estimate_ratio": 0.025673,
-     "rebuilds_per_100_turns": 12.88,
+     "estimate_ratio": 0.025563,
+     "rebuilds_per_100_turns": 12.43,
      "levels": {
       "coding:3": 11,
       "coding:4": 31,
       "coding:5": 86
      },
      "spend_by_model": {
-      "gemini-carbon": 439.1347,
-      "claude-fable": 170.331,
-      "gpt-terra": 75.0128,
-      "claude-haiku": 5.9572,
-      "deepseek-v4.1-flash": 0.2347
+      "gemini-carbon": 438.7048,
+      "claude-fable": 169.909,
+      "gpt-terra": 75.353,
+      "claude-haiku": 9.4734,
+      "deepseek-v4.1-flash": 0.3889
      },
-     "savings_vs_sonnet": -0.1851,
-     "savings_vs_sonnet_with_human": 0.1126,
-     "savings_vs_opus": 0.3907,
-     "savings_vs_opus_with_human": 0.2518
+     "savings_vs_sonnet": -0.1426,
+     "savings_vs_sonnet_with_human": 0.1196,
+     "savings_vs_opus": 0.4126,
+     "savings_vs_opus_with_human": 0.2621
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 161.3275,
+     "cost": 163.7705,
      "success_rate": 0.6,
      "first_try_success": 0.5,
      "finished": 6,
      "failed_attempts": 14,
-     "cost_per_task": 16.132748,
-     "cost_per_finished": 26.887913,
+     "cost_per_task": 16.377048,
+     "cost_per_finished": 27.295081,
      "human_cost": 210.0,
-     "total_with_human": 371.3275,
-     "total_per_finished_with_human": 61.887913,
+     "total_with_human": 373.7705,
+     "total_per_finished_with_human": 62.295081,
      "escalation_rate": 0.6,
      "escalations": 11,
      "escalations_helped": 0.090909,
      "too_high": 0.2,
      "too_low": 0.2,
-     "estimate_ratio": 0.012285,
-     "rebuilds_per_100_turns": 12.78,
+     "estimate_ratio": 0.012129,
+     "rebuilds_per_100_turns": 11.44,
      "levels": {
       "coding:3": 1,
       "coding:4": 1,
@@ -2027,26 +2027,26 @@
      "spend_by_model": {
       "gemini-carbon": 94.9239,
       "claude-fable": 49.7379,
-      "gpt-terra": 15.0981,
-      "claude-haiku": 1.5676
+      "gpt-terra": 15.8217,
+      "claude-haiku": 3.287
      },
-     "savings_vs_sonnet": -0.0731,
-     "savings_vs_sonnet_with_human": 0.147,
-     "savings_vs_opus": 0.3877,
-     "savings_vs_opus_with_human": 0.2838
+     "savings_vs_sonnet": -0.0678,
+     "savings_vs_sonnet_with_human": 0.1474,
+     "savings_vs_opus": 0.3924,
+     "savings_vs_opus_with_human": 0.2874
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0041,
+     "cost": 0.0043,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 2.6e-05,
-     "cost_per_finished": 2.6e-05,
+     "cost_per_task": 2.7e-05,
+     "cost_per_finished": 2.7e-05,
      "human_cost": 0.0,
-     "total_with_human": 0.0041,
-     "total_per_finished_with_human": 2.6e-05,
+     "total_with_human": 0.0043,
+     "total_per_finished_with_human": 2.7e-05,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -2058,66 +2058,66 @@
       "general:1": 159
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.0041
+      "glm-5.3-flash": 0.0043
      },
-     "savings_vs_sonnet": 0.991,
-     "savings_vs_sonnet_with_human": 0.991,
-     "savings_vs_opus": 0.9955,
-     "savings_vs_opus_with_human": 0.9955
+     "savings_vs_sonnet": 0.9906,
+     "savings_vs_sonnet_with_human": 0.9906,
+     "savings_vs_opus": 0.9953,
+     "savings_vs_opus_with_human": 0.9953
     },
     "chat": {
      "tasks": 278,
-     "cost": 0.6295,
+     "cost": 0.6337,
      "success_rate": 1.0,
      "first_try_success": 0.92446,
      "finished": 278,
      "failed_attempts": 21,
-     "cost_per_task": 0.002265,
-     "cost_per_finished": 0.002265,
+     "cost_per_task": 0.002279,
+     "cost_per_finished": 0.002279,
      "human_cost": 315.0,
-     "total_with_human": 315.6295,
-     "total_per_finished_with_human": 1.135358,
+     "total_with_human": 315.6337,
+     "total_per_finished_with_human": 1.135373,
      "escalation_rate": 0.064748,
      "escalations": 18,
      "escalations_helped": 1.0,
      "too_high": 0.92446,
      "too_low": 0.0,
-     "estimate_ratio": 1.408673,
+     "estimate_ratio": 1.419247,
      "rebuilds_per_100_turns": 3.85,
      "levels": {
       "general:2": 240,
       "general:3": 38
      },
      "spend_by_model": {
-      "claude-haiku": 0.3296,
+      "claude-haiku": 0.3382,
       "gpt-terra": 0.2044,
       "gemini-carbon": 0.0818,
-      "deepseek-v4.1-flash": 0.0137
+      "deepseek-v4.1-flash": 0.0092
      },
-     "savings_vs_sonnet": 0.9161,
+     "savings_vs_sonnet": 0.9155,
      "savings_vs_sonnet_with_human": 0.0213,
-     "savings_vs_opus": 0.958,
-     "savings_vs_opus_with_human": 0.0436
+     "savings_vs_opus": 0.9578,
+     "savings_vs_opus_with_human": 0.0435
     },
     "analysis": {
      "tasks": 126,
-     "cost": 5.3519,
+     "cost": 5.3463,
      "success_rate": 0.865079,
      "first_try_success": 0.634921,
      "finished": 109,
      "failed_attempts": 86,
-     "cost_per_task": 0.042475,
-     "cost_per_finished": 0.0491,
+     "cost_per_task": 0.042431,
+     "cost_per_finished": 0.049049,
      "human_cost": 1290.0,
-     "total_with_human": 1295.3519,
-     "total_per_finished_with_human": 11.883962,
+     "total_with_human": 1295.3463,
+     "total_per_finished_with_human": 11.883911,
      "escalation_rate": 0.309524,
      "escalations": 39,
      "escalations_helped": 0.589744,
      "too_high": 0.579365,
      "too_low": 0.198413,
-     "estimate_ratio": 0.799774,
-     "rebuilds_per_100_turns": 8.4,
+     "estimate_ratio": 0.802027,
+     "rebuilds_per_100_turns": 9.02,
      "levels": {
       "general:2": 45,
       "general:3": 81
@@ -2125,13 +2125,13 @@
      "spend_by_model": {
       "gpt-terra": 3.1683,
       "gemini-carbon": 1.8279,
-      "claude-haiku": 0.352,
-      "deepseek-v4.1-flash": 0.0037
+      "claude-haiku": 0.3462,
+      "deepseek-v4.1-flash": 0.0039
      },
-     "savings_vs_sonnet": 0.6381,
-     "savings_vs_sonnet_with_human": -0.1832,
-     "savings_vs_opus": 0.8087,
-     "savings_vs_opus_with_human": -0.3959
+     "savings_vs_sonnet": 0.6436,
+     "savings_vs_sonnet_with_human": -0.183,
+     "savings_vs_opus": 0.8119,
+     "savings_vs_opus_with_human": -0.3952
     }
    }
   },
@@ -2139,52 +2139,52 @@
    "label": "Oracle: the cheapest model that succeeds (lower bound)",
    "overall": {
     "tasks": 2000,
-    "cost": 339.1884,
-    "success_rate": 0.987,
+    "cost": 325.3998,
+    "success_rate": 0.9865,
     "first_try_success": 0.908,
-    "finished": 1974,
-    "failed_attempts": 244,
-    "cost_per_task": 0.169594,
-    "cost_per_finished": 0.171828,
-    "human_cost": 3660.0,
-    "total_with_human": 3999.1884,
-    "total_per_finished_with_human": 2.025931,
+    "finished": 1973,
+    "failed_attempts": 246,
+    "cost_per_task": 0.1627,
+    "cost_per_finished": 0.164926,
+    "human_cost": 3690.0,
+    "total_with_human": 4015.3998,
+    "total_per_finished_with_human": 2.035175,
     "escalation_rate": 0.0,
     "escalations": 0,
     "escalations_helped": null,
     "too_high": 0.0,
     "too_low": 0.0,
-    "estimate_ratio": 0.055159,
-    "rebuilds_per_100_turns": 11.44,
+    "estimate_ratio": 0.055419,
+    "rebuilds_per_100_turns": 11.49,
     "levels": {
      "named": 2000
     },
     "spend_by_model": {
-     "claude-fable": 106.008,
+     "claude-fable": 86.3479,
      "gemini-carbon": 63.884,
      "gpt-terra": 57.6073,
      "gpt-astra": 44.7914,
-     "claude-sonnet": 27.5023,
-     "deepseek-v4.1-flash": 21.6315
+     "claude-sonnet": 28.7216,
+     "deepseek-v4.1-flash": 23.1262
     },
-    "savings_vs_sonnet": 0.7623,
-    "savings_vs_sonnet_with_human": 0.3956,
-    "savings_vs_opus": 0.8783,
-    "savings_vs_opus_with_human": 0.4822
+    "savings_vs_sonnet": 0.7907,
+    "savings_vs_sonnet_with_human": 0.4047,
+    "savings_vs_opus": 0.893,
+    "savings_vs_opus_with_human": 0.4966
    },
    "by_class": {
     "coding-easy": {
      "tasks": 559,
-     "cost": 2.0878,
+     "cost": 2.2026,
      "success_rate": 1.0,
      "first_try_success": 0.937388,
      "finished": 559,
      "failed_attempts": 35,
-     "cost_per_task": 0.003735,
-     "cost_per_finished": 0.003735,
+     "cost_per_task": 0.00394,
+     "cost_per_finished": 0.00394,
      "human_cost": 525.0,
-     "total_with_human": 527.0878,
-     "total_per_finished_with_human": 0.942912,
+     "total_with_human": 527.2026,
+     "total_per_finished_with_human": 0.943117,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -2196,132 +2196,132 @@
       "named": 559
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 2.0736,
-      "glm-5.3-flash": 0.0091,
-      "gpt-oss-20b": 0.0051
+      "deepseek-v4.1-flash": 2.1877,
+      "glm-5.3-flash": 0.0096,
+      "gpt-oss-20b": 0.0053
      },
-     "savings_vs_sonnet": 0.9806,
-     "savings_vs_sonnet_with_human": 0.1665,
-     "savings_vs_opus": 0.9903,
-     "savings_vs_opus_with_human": 0.2879
+     "savings_vs_sonnet": 0.9818,
+     "savings_vs_sonnet_with_human": 0.1835,
+     "savings_vs_opus": 0.9909,
+     "savings_vs_opus_with_human": 0.3121
     },
     "coding-medium": {
      "tasks": 740,
-     "cost": 17.2042,
+     "cost": 18.5579,
      "success_rate": 1.0,
      "first_try_success": 0.918919,
      "finished": 740,
      "failed_attempts": 60,
-     "cost_per_task": 0.023249,
-     "cost_per_finished": 0.023249,
+     "cost_per_task": 0.025078,
+     "cost_per_finished": 0.025078,
      "human_cost": 900.0,
-     "total_with_human": 917.2042,
-     "total_per_finished_with_human": 1.239465,
+     "total_with_human": 918.5579,
+     "total_per_finished_with_human": 1.241294,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.0,
      "too_low": 0.0,
-     "estimate_ratio": 0.111076,
-     "rebuilds_per_100_turns": 11.54,
+     "estimate_ratio": 0.107187,
+     "rebuilds_per_100_turns": 11.59,
      "levels": {
       "named": 740
      },
      "spend_by_model": {
-      "deepseek-v4.1-flash": 12.3207,
+      "deepseek-v4.1-flash": 12.9984,
       "gpt-terra": 2.9911,
-      "claude-opus": 1.0212,
-      "claude-sonnet": 0.6663,
-      "claude-haiku": 0.0853,
-      "gemini-flash": 0.0491
+      "claude-opus": 1.3553,
+      "claude-sonnet": 0.9858,
+      "gpt-luna": 0.0722,
+      "claude-haiku": 0.0705
      },
-     "savings_vs_sonnet": 0.9695,
-     "savings_vs_sonnet_with_human": 0.386,
-     "savings_vs_opus": 0.9848,
-     "savings_vs_opus_with_human": 0.5584
+     "savings_vs_sonnet": 0.9715,
+     "savings_vs_sonnet_with_human": 0.4189,
+     "savings_vs_opus": 0.9858,
+     "savings_vs_opus_with_human": 0.5916
     },
     "coding-hard": {
      "tasks": 128,
-     "cost": 220.1581,
-     "success_rate": 0.875,
+     "cost": 203.8304,
+     "success_rate": 0.867188,
      "first_try_success": 0.65625,
-     "finished": 112,
-     "failed_attempts": 82,
-     "cost_per_task": 1.719985,
-     "cost_per_finished": 1.965697,
-     "human_cost": 1230.0,
-     "total_with_human": 1450.1581,
-     "total_per_finished_with_human": 12.94784,
+     "finished": 111,
+     "failed_attempts": 84,
+     "cost_per_task": 1.592425,
+     "cost_per_finished": 1.83631,
+     "human_cost": 1260.0,
+     "total_with_human": 1463.8304,
+     "total_per_finished_with_human": 13.187661,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.0,
      "too_low": 0.0,
-     "estimate_ratio": 0.048605,
-     "rebuilds_per_100_turns": 12.59,
+     "estimate_ratio": 0.048335,
+     "rebuilds_per_100_turns": 12.64,
      "levels": {
       "named": 128
      },
      "spend_by_model": {
-      "claude-fable": 90.6521,
+      "claude-fable": 70.7547,
       "gemini-carbon": 53.9718,
       "gpt-terra": 51.9007,
-      "claude-sonnet": 12.74,
-      "deepseek-v4.1-flash": 6.1792,
-      "gemini-argon": 2.3414
+      "claude-sonnet": 13.4563,
+      "deepseek-v4.1-flash": 6.8241,
+      "claude-haiku": 3.5225
      },
-     "savings_vs_sonnet": 0.6222,
+     "savings_vs_sonnet": 0.6643,
      "savings_vs_sonnet_with_human": 0.4502,
-     "savings_vs_opus": 0.8058,
-     "savings_vs_opus_with_human": 0.5365
+     "savings_vs_opus": 0.8274,
+     "savings_vs_opus_with_human": 0.5391
     },
     "coding-very-hard": {
      "tasks": 10,
-     "cost": 95.8461,
+     "cost": 96.9803,
      "success_rate": 0.8,
      "first_try_success": 0.7,
      "finished": 8,
      "failed_attempts": 8,
-     "cost_per_task": 9.584609,
-     "cost_per_finished": 11.980761,
+     "cost_per_task": 9.698034,
+     "cost_per_finished": 12.122542,
      "human_cost": 120.0,
-     "total_with_human": 215.8461,
-     "total_per_finished_with_human": 26.980761,
+     "total_with_human": 216.9803,
+     "total_per_finished_with_human": 27.122542,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.0,
      "too_low": 0.0,
-     "estimate_ratio": 0.01808,
-     "rebuilds_per_100_turns": 10.81,
+     "estimate_ratio": 0.018606,
+     "rebuilds_per_100_turns": 11.01,
      "levels": {
       "named": 10
      },
      "spend_by_model": {
       "gpt-astra": 44.7914,
-      "claude-sonnet": 13.7086,
-      "claude-fable": 13.3751,
-      "claude-opus": 11.3483,
+      "claude-sonnet": 13.913,
+      "claude-fable": 13.6741,
+      "claude-opus": 11.9244,
       "gemini-carbon": 9.5535,
       "gpt-terra": 2.0746
      },
-     "savings_vs_sonnet": 0.3624,
-     "savings_vs_sonnet_with_human": 0.5042,
-     "savings_vs_opus": 0.6362,
-     "savings_vs_opus_with_human": 0.5837
+     "savings_vs_sonnet": 0.3677,
+     "savings_vs_sonnet_with_human": 0.505,
+     "savings_vs_opus": 0.6402,
+     "savings_vs_opus_with_human": 0.5863
     },
     "chat-short": {
      "tasks": 159,
-     "cost": 0.0041,
+     "cost": 0.0043,
      "success_rate": 1.0,
      "first_try_success": 1.0,
      "finished": 159,
      "failed_attempts": 0,
-     "cost_per_task": 2.6e-05,
-     "cost_per_finished": 2.6e-05,
+     "cost_per_task": 2.7e-05,
+     "cost_per_finished": 2.7e-05,
      "human_cost": 0.0,
-     "total_with_human": 0.0041,
-     "total_per_finished_with_human": 2.6e-05,
+     "total_with_human": 0.0043,
+     "total_per_finished_with_human": 2.7e-05,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
@@ -2333,80 +2333,80 @@
       "named": 159
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.0041
+      "glm-5.3-flash": 0.0043
      },
-     "savings_vs_sonnet": 0.991,
-     "savings_vs_sonnet_with_human": 0.991,
-     "savings_vs_opus": 0.9955,
-     "savings_vs_opus_with_human": 0.9955
+     "savings_vs_sonnet": 0.9906,
+     "savings_vs_sonnet_with_human": 0.9906,
+     "savings_vs_opus": 0.9953,
+     "savings_vs_opus_with_human": 0.9953
     },
     "chat": {
      "tasks": 278,
-     "cost": 0.122,
+     "cost": 0.1286,
      "success_rate": 1.0,
      "first_try_success": 0.92446,
      "finished": 278,
      "failed_attempts": 21,
-     "cost_per_task": 0.000439,
-     "cost_per_finished": 0.000439,
+     "cost_per_task": 0.000462,
+     "cost_per_finished": 0.000462,
      "human_cost": 315.0,
-     "total_with_human": 315.122,
-     "total_per_finished_with_human": 1.133532,
+     "total_with_human": 315.1286,
+     "total_per_finished_with_human": 1.133556,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.0,
      "too_low": 0.0,
-     "estimate_ratio": 1.15022,
+     "estimate_ratio": 1.150135,
      "rebuilds_per_100_turns": 3.85,
      "levels": {
       "named": 278
      },
      "spend_by_model": {
-      "glm-5.3-flash": 0.1019,
-      "gpt-oss-20b": 0.0151,
+      "glm-5.3-flash": 0.1075,
+      "gpt-oss-20b": 0.016,
       "claude-haiku": 0.0029,
-      "deepseek-v4.1-flash": 0.0021
+      "deepseek-v4.1-flash": 0.0022
      },
-     "savings_vs_sonnet": 0.9837,
+     "savings_vs_sonnet": 0.9829,
      "savings_vs_sonnet_with_human": 0.0229,
-     "savings_vs_opus": 0.9919,
+     "savings_vs_opus": 0.9914,
      "savings_vs_opus_with_human": 0.0451
     },
     "analysis": {
      "tasks": 126,
-     "cost": 3.7662,
+     "cost": 3.6957,
      "success_rate": 0.936508,
      "first_try_success": 0.833333,
      "finished": 118,
      "failed_attempts": 38,
-     "cost_per_task": 0.02989,
-     "cost_per_finished": 0.031917,
+     "cost_per_task": 0.029331,
+     "cost_per_finished": 0.03132,
      "human_cost": 570.0,
-     "total_with_human": 573.7662,
-     "total_per_finished_with_human": 4.862425,
+     "total_with_human": 573.6957,
+     "total_per_finished_with_human": 4.861828,
      "escalation_rate": 0.0,
      "escalations": 0,
      "escalations_helped": null,
      "too_high": 0.0,
      "too_low": 0.0,
-     "estimate_ratio": 0.815675,
+     "estimate_ratio": 0.841475,
      "rebuilds_per_100_turns": 9.33,
      "levels": {
       "named": 126
      },
      "spend_by_model": {
-      "claude-fable": 1.9808,
+      "claude-fable": 1.919,
       "gpt-terra": 0.6408,
-      "claude-sonnet": 0.3874,
+      "claude-sonnet": 0.3665,
       "gemini-carbon": 0.3586,
-      "kimi-k3.1": 0.0968,
-      "deepseek-v4.1-flash": 0.0612
+      "gemini-flash": 0.0715,
+      "deepseek-v4.1-flash": 0.0646
      },
-     "savings_vs_sonnet": 0.7453,
-     "savings_vs_sonnet_with_human": 0.4759,
-     "savings_vs_opus": 0.8654,
-     "savings_vs_opus_with_human": 0.3817
+     "savings_vs_sonnet": 0.7536,
+     "savings_vs_sonnet_with_human": 0.4761,
+     "savings_vs_opus": 0.87,
+     "savings_vs_opus_with_human": 0.3821
     }
    }
   }
@@ -2448,58 +2448,58 @@
  },
  "human_sensitivity": {
   "always-opus": {
-   "0.0": 1.4276,
-   "5.0": 2.2699,
-   "15.0": 3.9545,
-   "50.0": 9.8506
+   "0.0": 1.5571,
+   "5.0": 2.3994,
+   "15.0": 4.0839,
+   "50.0": 9.98
   },
   "always-sonnet": {
-   "0.0": 0.7326,
-   "5.0": 1.6207,
-   "15.0": 3.3969,
-   "50.0": 9.6135
+   "0.0": 0.7983,
+   "5.0": 1.6864,
+   "15.0": 3.4626,
+   "50.0": 9.6792
   },
   "always-cheapest": {
-   "0.0": 0.0197,
-   "5.0": 1.4018,
-   "15.0": 4.1661,
-   "50.0": 13.841
+   "0.0": 0.0208,
+   "5.0": 1.4029,
+   "15.0": 4.1672,
+   "50.0": 13.8421
   },
   "auto-threshold": {
-   "0.0": 1.0071,
-   "5.0": 1.8814,
-   "15.0": 3.6302,
-   "50.0": 9.7507
+   "0.0": 1.054,
+   "5.0": 1.9284,
+   "15.0": 3.6771,
+   "50.0": 9.7976
   },
   "auto-cost-per-success": {
-   "0.0": 0.4008,
-   "5.0": 1.424,
-   "15.0": 3.4705,
-   "50.0": 10.6333
+   "0.0": 0.4027,
+   "5.0": 1.426,
+   "15.0": 3.4725,
+   "50.0": 10.6353
   },
   "auto-expected-cost": {
-   "0.0": 0.4046,
-   "5.0": 1.2951,
-   "15.0": 3.076,
-   "50.0": 9.3094
+   "0.0": 0.4109,
+   "5.0": 1.3014,
+   "15.0": 3.0824,
+   "50.0": 9.3158
   },
   "auto-threshold-escalate": {
-   "0.0": 1.1013,
-   "5.0": 1.9415,
-   "15.0": 3.6218,
-   "50.0": 9.503
+   "0.0": 1.1446,
+   "5.0": 1.9848,
+   "15.0": 3.6651,
+   "50.0": 9.5462
   },
   "auto-expected-cost-cascade": {
-   "0.0": 0.5399,
-   "5.0": 1.386,
-   "15.0": 3.0782,
-   "50.0": 9.001
+   "0.0": 0.5477,
+   "5.0": 1.3938,
+   "15.0": 3.086,
+   "50.0": 9.0088
   },
   "oracle": {
-   "0.0": 0.1718,
-   "5.0": 0.7899,
-   "15.0": 2.0259,
-   "50.0": 6.3522
+   "0.0": 0.1649,
+   "5.0": 0.7883,
+   "15.0": 2.0352,
+   "50.0": 6.3991
   }
  },
  "intervals": {
@@ -2509,16 +2509,16 @@
     0.9815
    ],
    "cost_per_finished": [
-    1.307394,
-    1.564514
+    1.429829,
+    1.699139
    ],
    "total_per_finished_with_human": [
-    3.571776,
-    4.353391
+    3.700356,
+    4.484978
    ],
    "savings_vs_sonnet": [
-    -1.023471,
-    -0.874924
+    -1.018625,
+    -0.883685
    ]
   },
   "always-sonnet": {
@@ -2527,12 +2527,12 @@
     0.9795
    ],
    "cost_per_finished": [
-    0.666572,
-    0.801064
+    0.730899,
+    0.869031
    ],
    "total_per_finished_with_human": [
-    3.078659,
-    3.762442
+    3.142435,
+    3.829257
    ],
    "savings_vs_sonnet": [
     0.0,
@@ -2545,16 +2545,16 @@
     0.9535
    ],
    "cost_per_finished": [
-    0.01782,
-    0.021665
+    0.0188,
+    0.022857
    ],
    "total_per_finished_with_human": [
-    3.742941,
-    4.641535
+    3.74385,
+    4.642635
    ],
    "savings_vs_sonnet": [
-    0.973092,
-    0.97467
+    0.973919,
+    0.975503
    ]
   },
   "auto-threshold": {
@@ -2563,16 +2563,16 @@
     0.98
    ],
    "cost_per_finished": [
-    0.834434,
-    1.199731
+    0.875333,
+    1.248641
    ],
    "total_per_finished_with_human": [
-    3.201426,
-    4.073014
+    3.245931,
+    4.126984
    ],
    "savings_vs_sonnet": [
-    -0.529085,
-    -0.213297
+    -0.466195,
+    -0.166145
    ]
   },
   "auto-cost-per-success": {
@@ -2581,16 +2581,16 @@
     0.973
    ],
    "cost_per_finished": [
-    0.344524,
-    0.462746
+    0.346308,
+    0.46389
    ],
    "total_per_finished_with_human": [
-    3.121907,
-    3.856697
+    3.124929,
+    3.858603
    ],
    "savings_vs_sonnet": [
-    0.412209,
-    0.508021
+    0.454555,
+    0.548063
    ]
   },
   "auto-expected-cost": {
@@ -2599,16 +2599,16 @@
     0.9815
    ],
    "cost_per_finished": [
-    0.348487,
-    0.465413
+    0.355028,
+    0.471748
    ],
    "total_per_finished_with_human": [
-    2.766372,
-    3.431552
+    2.772545,
+    3.439315
    ],
    "savings_vs_sonnet": [
-    0.401561,
-    0.497349
+    0.441083,
+    0.530246
    ]
   },
   "auto-threshold-escalate": {
@@ -2617,16 +2617,16 @@
     0.981
    ],
    "cost_per_finished": [
-    0.923062,
-    1.287301
+    0.961144,
+    1.336508
    ],
    "total_per_finished_with_human": [
-    3.199036,
-    4.069265
+    3.238727,
+    4.117072
    ],
    "savings_vs_sonnet": [
-    -0.648839,
-    -0.35281
+    -0.574636,
+    -0.290536
    ]
   },
   "auto-expected-cost-cascade": {
@@ -2635,34 +2635,34 @@
     0.9825
    ],
    "cost_per_finished": [
-    0.445248,
-    0.639047
+    0.454759,
+    0.646262
    ],
    "total_per_finished_with_human": [
-    2.765244,
-    3.447103
+    2.771518,
+    3.454979
    ],
    "savings_vs_sonnet": [
-    0.175678,
-    0.340599
+    0.230733,
+    0.386749
    ]
   },
   "oracle": {
    "success_rate": [
-    0.9825,
-    0.991
+    0.982,
+    0.9905
    ],
    "cost_per_finished": [
-    0.126482,
-    0.228472
+    0.121976,
+    0.218398
    ],
    "total_per_finished_with_human": [
-    1.783634,
-    2.277518
+    1.793617,
+    2.287739
    ],
    "savings_vs_sonnet": [
-    0.700194,
-    0.820763
+    0.732985,
+    0.838156
    ]
   }
  },
@@ -2906,182 +2906,182 @@
   "mix": {
    "easier": {
     "always-sonnet": {
-     "cost_per_finished": 0.498705,
+     "cost_per_finished": 0.554843,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.397439
+     "total_per_finished_with_human": 2.453577
     },
     "auto-threshold": {
-     "cost_per_finished": 0.557446,
+     "cost_per_finished": 0.585055,
      "success_rate": 0.995,
-     "total_per_finished_with_human": 2.178049
+     "total_per_finished_with_human": 2.205658
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.250662,
+     "cost_per_finished": 0.251488,
      "success_rate": 0.9825,
-     "total_per_finished_with_human": 2.349899
+     "total_per_finished_with_human": 2.350724
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.254811,
+     "cost_per_finished": 0.257816,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.14875
+     "total_per_finished_with_human": 2.151756
     }
    },
    "standard": {
     "always-sonnet": {
-     "cost_per_finished": 0.64214,
+     "cost_per_finished": 0.697781,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.882646
+     "total_per_finished_with_human": 2.938287
     },
     "auto-threshold": {
-     "cost_per_finished": 0.808313,
+     "cost_per_finished": 0.852152,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.891647
+     "total_per_finished_with_human": 2.935486
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.314369,
+     "cost_per_finished": 0.314875,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.630825
+     "total_per_finished_with_human": 2.631331
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.3247,
+     "cost_per_finished": 0.329504,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.597427
+     "total_per_finished_with_human": 2.602232
     }
    },
    "harder": {
     "always-sonnet": {
-     "cost_per_finished": 2.086463,
+     "cost_per_finished": 2.196926,
      "success_rate": 0.9075,
-     "total_per_finished_with_human": 8.945967
+     "total_per_finished_with_human": 9.05643
     },
     "auto-threshold": {
-     "cost_per_finished": 3.520895,
+     "cost_per_finished": 3.708441,
      "success_rate": 0.93,
-     "total_per_finished_with_human": 9.287024
+     "total_per_finished_with_human": 9.47457
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 1.524786,
+     "cost_per_finished": 1.52645,
      "success_rate": 0.89,
-     "total_per_finished_with_human": 9.193326
+     "total_per_finished_with_human": 9.194989
     },
     "auto-expected-cost": {
-     "cost_per_finished": 1.521563,
+     "cost_per_finished": 1.542955,
      "success_rate": 0.9,
-     "total_per_finished_with_human": 8.688229
+     "total_per_finished_with_human": 8.709621
     }
    }
   },
   "pause_share": {
    "0.0": {
     "always-sonnet": {
-     "cost_per_finished": 0.504438,
+     "cost_per_finished": 0.504429,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.744944
+     "total_per_finished_with_human": 2.744935
     },
     "auto-threshold": {
-     "cost_per_finished": 0.63473,
+     "cost_per_finished": 0.641781,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.718063
+     "total_per_finished_with_human": 2.725114
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.211883,
+     "cost_per_finished": 0.212266,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.528339
+     "total_per_finished_with_human": 2.528722
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.219993,
+     "cost_per_finished": 0.224009,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.498474
+     "total_per_finished_with_human": 2.50249
     }
    },
    "0.1": {
     "always-sonnet": {
-     "cost_per_finished": 0.64214,
+     "cost_per_finished": 0.697781,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.882646
+     "total_per_finished_with_human": 2.938287
     },
     "auto-threshold": {
-     "cost_per_finished": 0.808313,
+     "cost_per_finished": 0.852152,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.891647
+     "total_per_finished_with_human": 2.935486
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.314369,
+     "cost_per_finished": 0.314875,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.630825
+     "total_per_finished_with_human": 2.631331
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.3247,
+     "cost_per_finished": 0.329504,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.597427
+     "total_per_finished_with_human": 2.602232
     }
    },
    "0.3": {
     "always-sonnet": {
-     "cost_per_finished": 0.658304,
+     "cost_per_finished": 0.743089,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.898811
+     "total_per_finished_with_human": 2.983596
     },
     "auto-threshold": {
-     "cost_per_finished": 0.916482,
+     "cost_per_finished": 0.956358,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.999816
+     "total_per_finished_with_human": 3.039691
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.564011,
+     "cost_per_finished": 0.564839,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.880467
+     "total_per_finished_with_human": 2.881294
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.58765,
+     "cost_per_finished": 0.584364,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.904106
+     "total_per_finished_with_human": 2.90082
     }
    }
   },
   "quality_error": {
    "0.0": {
     "always-sonnet": {
-     "cost_per_finished": 0.64214,
+     "cost_per_finished": 0.697781,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.882646
+     "total_per_finished_with_human": 2.938287
     },
     "auto-threshold": {
-     "cost_per_finished": 0.808313,
+     "cost_per_finished": 0.852152,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.891647
+     "total_per_finished_with_human": 2.935486
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.314369,
+     "cost_per_finished": 0.314875,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.630825
+     "total_per_finished_with_human": 2.631331
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.3247,
+     "cost_per_finished": 0.329504,
      "success_rate": 0.99,
-     "total_per_finished_with_human": 2.597427
+     "total_per_finished_with_human": 2.602232
     }
    },
    "3.0": {
     "always-sonnet": {
-     "cost_per_finished": 0.634226,
+     "cost_per_finished": 0.690835,
      "success_rate": 0.9875,
-     "total_per_finished_with_human": 2.836758
+     "total_per_finished_with_human": 2.893367
     },
     "auto-threshold": {
-     "cost_per_finished": 0.900614,
+     "cost_per_finished": 0.944662,
      "success_rate": 0.9825,
-     "total_per_finished_with_human": 3.267027
+     "total_per_finished_with_human": 3.311075
     },
     "auto-cost-per-success": {
-     "cost_per_finished": 0.343279,
+     "cost_per_finished": 0.343787,
      "success_rate": 0.9825,
-     "total_per_finished_with_human": 2.900531
+     "total_per_finished_with_human": 2.901039
     },
     "auto-expected-cost": {
-     "cost_per_finished": 0.350588,
+     "cost_per_finished": 0.355426,
      "success_rate": 0.9825,
-     "total_per_finished_with_human": 2.831504
+     "total_per_finished_with_human": 2.836342
     }
    }
   }

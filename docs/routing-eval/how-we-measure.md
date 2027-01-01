@@ -126,9 +126,6 @@ exploring run, and a test checks replay's one-level-down estimate against the si
 
 ### What else it can't tell
 
-The published scorecard predates [decision 120](../decisions/120-an-hours-marker-rewrites-the-cache.md): it let an hour's
-marker read a 5-minute Claude cache, so it understates what Claude sessions on the direct backends cost.
-
 Every model writes the same turns and reply lengths; cheap models look very good on SWE-bench-like work because their
 published abilities are close to the strong ones'; there are no rate limits, outages, refusals, effort levels,
 compression or response caching; people always notice a failure and never name a model.
