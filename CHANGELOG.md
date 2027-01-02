@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Laptops sign in through the browser.** Where the gateway has SSO, `meritorder login` opens the gateway's own sign-in, and
+  the laptop holds a one-hour token that renews itself for 30 days. `meritorder-signin` is the same in one file with nothing to
+  install, for IT to push to everyone, and `meritorder setup claude-code --managed` prints the Claude Code settings to go with
+  it ([guide](docs/guides/connect-your-tools.md#the-sign-in-helper-for-company-laptops),
+  [decision 123](docs/decisions/123-laptops-sign-in-with-short-tokens.md)).
+- **`meritorder login` now gives a user's rights, even to an admin**, since coding agents can read the credential. For admin
+  commands use `meritorder login --admin`. Keys from earlier logins keep their role until they expire or you revoke them.
 - **Line picking** (`compression.lines`, per team, off by default): a cheap model such as Claude Haiku picks which lines of a
   command's long output to keep. It never rewrites a line, and leaves source files, documents and diffs alone. In live
   tests with Claude Sonnet doing the work, sessions cost 31% to 43% less when the agent printed everything in full, its own cost

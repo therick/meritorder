@@ -154,7 +154,7 @@ export function Keys({ api, me }: { api: Api; me: Me }) {
 
 // ------------------------------------------------------------------ My usage & sign in
 
-/** Agents signed in to the MCP gateway as you (oauth.py, decision 85), each with a way to sign it out. */
+/** Computers and agents signed in as you (oauth.py, decisions 85 and 123), each with a way to sign it out. */
 function MyAgents({ api }: { api: Api }) {
   const agents = useData(() => api.myAgents(), [api]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -171,19 +171,20 @@ function MyAgents({ api }: { api: Api }) {
   };
   const rows = agents.data?.agents ?? [];
   return (
-    <Panel title="Agents signed in to MCP servers">
+    <Panel title="Tools signed in as you">
       {agents.error ? <Text size="sm" c="red">{agents.error}</Text> : !agents.data ? <Loading loading error={null} /> : rows.length === 0 ? (
-        <Text size="sm" c="dimmed">None. An agent such as Claude Code or Codex signs in the first time it connects to an MCP server through
-          this gateway without a key (<Code>claude mcp login &lt;server&gt;</Code>, <Code>codex mcp login &lt;server&gt;</Code>), and you
-          approve it here. A sign-in lasts {agents.data.days} days.</Text>
+        <Text size="sm" c="dimmed">None. A computer signs in with <Code>meritorder login</Code> or your company's sign-in helper, and an agent when
+          it connects to an MCP server through this gateway without a key (<Code>claude mcp login &lt;server&gt;</Code>,{" "}
+          <Code>codex mcp login &lt;server&gt;</Code>). You approve each one in the browser. A sign-in lasts {agents.data.days} days.</Text>
       ) : (
         <Table fz="sm">
-          <Table.Thead><Table.Tr><Table.Th>Agent</Table.Th><Table.Th>Signed in</Table.Th><Table.Th>Last used</Table.Th><Table.Th>Ends</Table.Th>
+          <Table.Thead><Table.Tr><Table.Th>Tool</Table.Th><Table.Th>Can use</Table.Th><Table.Th>Signed in</Table.Th><Table.Th>Last used</Table.Th><Table.Th>Ends</Table.Th>
             <Table.Th /></Table.Tr></Table.Thead>
           <Table.Tbody>
             {rows.map((a) => (
               <Table.Tr key={a.id}>
                 <Table.Td>{a.client}</Table.Td>
+                <Table.Td>{a.scope === "models" ? "Models and MCP servers" : "MCP servers"}</Table.Td>
                 <Table.Td>{new Date(a.created_at).toLocaleDateString()}</Table.Td>
                 <Table.Td>{a.last_used_at ? new Date(a.last_used_at).toLocaleString() : "–"}</Table.Td>
                 <Table.Td>{new Date(a.expires_at).toLocaleDateString()}</Table.Td>

@@ -343,8 +343,11 @@ export function AgentSignIn({ id, onDone }: { id: string; onDone: () => void }) 
   const d = info.data;
   return (
     <Frame title={d ? `${d.client} wants to sign in as you` : "An agent wants to sign in"}
-      intro={d ? <>It will be able to use the MCP servers and tools team <b>{d.team}</b> may use through this gateway, as{" "}
-        <b>{d.user}</b>, for {d.days} days or until you sign it out (My usage). It can't call models with this sign-in.</> : "Checking the request…"}>
+      intro={d ? d.scope === "models"
+        ? <>Coding tools on this computer will use AI models as <b>{d.user}</b> (team <b>{d.team}</b>), counted in your usage and
+          limits, for {d.days} days or until you sign it out (My usage). This sign-in has no admin rights.</>
+        : <>It will be able to use the MCP servers and tools team <b>{d.team}</b> may use through this gateway, as{" "}
+          <b>{d.user}</b>, for {d.days} days or until you sign it out (My usage). It can't call models with this sign-in.</> : "Checking the request…"}>
       {d && <Text size="sm">Only allow it if you just started this from {d.client} on this computer. It returns to{" "}
         <Code>{d.returns_to}</Code>.</Text>}
       <Group justify="flex-end">

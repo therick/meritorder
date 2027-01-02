@@ -195,9 +195,9 @@ test("Reports → Security shows findings, redactions and the audit", async ({ p
   await expect(page.getByText(/after untrusted content: sent to the safer models/)).toBeVisible();
 });
 
-test("My usage lists the agents signed in to MCP servers, and signs one out", async ({ page }) => {
+test("My usage lists the tools signed in as you, and signs one out", async ({ page }) => {
   await page.goto("./#me");
-  const panel = page.locator(".panel").filter({ hasText: "Agents signed in to MCP servers" });
+  const panel = page.locator(".panel").filter({ hasText: "Tools signed in as you" });
   await expect(page.getByRole("row", { name: /Claude Code \(github\)/ })).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("row", { name: /Claude Code \(github\)/ })).toHaveCount(0);

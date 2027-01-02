@@ -223,7 +223,7 @@ async def test_google_sign_in_through_the_gateway(google, gateway, client):
     r = await client.get("/auth/config")
     assert r.json() == {"oidc": {"issuer": "https://accounts.google.com", "client_id": CLIENT, "scopes": ["openid", "email", "profile"],
                                  "client_secret": "GOCSPX-public"}, "local": {"enabled": True},
-                        "sso": None}  # Google's browser sign-in needs its Web application client
+                        "sso": None, "browser_login": False}  # Google's browser sign-in needs its Web application client
 
     r = await client.post("/auth/exchange", json={"id_token": google_token()})
     assert r.status_code == 200, r.text

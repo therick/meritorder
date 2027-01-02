@@ -158,6 +158,9 @@ async def test_exchange_trades_a_token_for_a_short_lived_key(idp, oidc_cfg, gate
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["user"] == "alice@example.com" and out["team"] == "eng"
+    assert out["role"] == "user"  # a coding agent holds this key: the person's own role only when asked for
+    own = (await client.post("/auth/exchange", json={"id_token": token({"groups": ["g-eng", "g-leads"]}), "admin": True})).json()
+    assert own["role"] == "team_lead"
     user = await gateway.store.get_user("oid-alice")
     assert (user["team"], user["role"], user["email"]) == ("eng", "team_lead", "alice@example.com")
     me = await client.get("/v1/reports/me", headers=auth(out["api_key"]))

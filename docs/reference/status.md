@@ -59,7 +59,7 @@ how to run each one.
 | Stored responses | OpenAI's behaviour for an expired `previous_response_id`, earlier turns in `input_items`, deleting mid-chain |
 | Codex CLI | A real session over WebSocket; `apply_patch` on Claude or Kimi; OpenAI taking `namespace` and `tool_search` tools; Claude's web search live |
 | pi | A real coding session |
-| Sign-in | `meritorder login` (device code) and Entra tokens as bearer tokens on a real tenant; Google Workspace sign-in and Google Groups |
+| Sign-in | `meritorder login` (browser and device code) and Entra tokens as bearer tokens on a real tenant; Google Workspace sign-in and Google Groups |
 | MCP | A token refresh; servers that need a credential; a deployed gateway over HTTPS |
 | GPUs | A full SkyPilot cycle on Lambda, then another cloud (scale, spot preemption, lease, autodown, prices vs. the bill); real vLLM beyond one start; replica affinity and KV events on real replicas; the weights cache on RunPod and a Kubernetes PVC; Azure's self-delete path; Vast's ports |
 | Kubernetes | The sweep on a real cluster; llm-d's Gateway and endpoint picker; device plugin and autoscaler; NetworkPolicies; EKS, GKE and AKS sign-in; Helm with External Secrets, Reloader and workload identity |

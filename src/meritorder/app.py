@@ -442,12 +442,13 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         o = gw.cfg.auth.oidc
         local = {"enabled": gw.cfg.auth.local.enabled}
         if not o:
-            return {"oidc": None, "local": local, "sso": None}
+            return {"oidc": None, "local": local, "sso": None, "browser_login": False}
         out = {"issuer": o.issuer, "client_id": o.client_id, "scopes": o.scopes}
         if o.public_client_secret:  # Google's device login sends it; it's public for that kind of client
             out["client_secret"] = o.public_client_secret
         sso = {"provider": o.provider, "start": "/auth/sso/start"} if o.browser_ready else None
-        return {"oidc": out, "local": local, "sso": sso}
+        # `meritorder login` signs in through the console where it offers SSO (oauth.py), else with a device code.
+        return {"oidc": out, "local": local, "sso": sso, "browser_login": sso is not None}
 
     @app.post("/auth/exchange")
     async def auth_exchange(request: Request):
@@ -459,9 +460,9 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             raise HTTPException(400, "request body must be a JSON object with an id_token")
         if "password" in body:  # `meritorder login` on a gateway with local accounts
             return await password_key(gw, request, str(body.get("email") or ""), str(body.get("password") or ""),
-                                      str(body.get("code") or "") or None)
+                                      str(body.get("code") or "") or None, admin=body.get("admin") is True)
         try:
-            return await gw.authn.exchange(str(body.get("id_token") or ""))
+            return await gw.authn.exchange(str(body.get("id_token") or ""), admin=body.get("admin") is True)
         except AuthError as e:
             raise HTTPException(e.status, e.message)
 
