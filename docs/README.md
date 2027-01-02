@@ -23,6 +23,7 @@ New here? Run the [Quickstart](quickstart.md), then read [Concepts](concepts.md)
 | [Access and budgets](guides/access-and-budgets.md) | Sign-in, people and teams, keys, roles, budgets and safeguards |
 | [Security](guides/security.md) | Data policy, request screening, moderation, audit, the MCP gateway |
 | [Deployment](guides/deployment.md) | Docker Compose or Kubernetes, configuration, secrets, scaling |
+| [Operations](guides/operations.md) | Alerts, backup and restore, upgrades and rollback, what to do when something fails |
 | [Reporting](guides/reporting.md) | Spend and savings by user, team, project and day; bills; exports |
 | [Evals](guides/evals.md) | Model quality from benchmarks or your own graded tasks |
 | [Architecture](reference/architecture.md) | The processes, the stores, and what each one owns |
@@ -43,6 +44,7 @@ Outside docs/: [README](../README.md), [ROADMAP](../ROADMAP.md), [CONTRIBUTING](
 | Point Claude Code, Codex or pi at it | [Connect your tools](guides/connect-your-tools.md) |
 | Know why a request went where it did | [Concepts](concepts.md), then [How it decides](reference/how-it-decides.md) |
 | Run it for a team | [Deployment](guides/deployment.md), [Access and budgets](guides/access-and-budgets.md) |
+| Keep it running, upgrade it, restore it | [Operations](guides/operations.md) |
 | Cap spend | [Access and budgets](guides/access-and-budgets.md) |
 | Run open models on your GPUs | [GPUs](guides/gpus.md) |
 | Keep data with certain providers, or handle PHI | [Security](guides/security.md), [Speech and HIPAA](guides/speech-and-hipaa.md) |

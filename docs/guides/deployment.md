@@ -136,6 +136,79 @@ not yet checked: see [status](../reference/status.md).
 Mode, RDS for PostgreSQL, ElastiCache for Valkey, Secrets Manager through External Secrets, Pod Identity for Bedrock, an
 ALB with ACM and Route 53, and the chart. About $410–470 a month at idle. It's a draft that no one has applied yet.
 
+**On Azure**, there's a [values file and a section below](#azure-aks), and no Terraform.
+
+Running it once it's up (alerts, backups, upgrades, what to do when something fails): [Operations](operations.md).
+
+## Azure (AKS)
+
+[`deploy/azure/values.yaml`](../../deploy/azure/values.yaml) is a values file to copy.
+
+> [!WARNING]
+> **Not yet run on a real AKS cluster.** The chart renders and validates with this file. The Azure facts are from
+> Microsoft's documentation, read on 2 January 2027. Try it in a test subscription first.
+
+| Piece | Choose | Why |
+|---|---|---|
+| **Postgres** | Azure Database for PostgreSQL, flexible server, zone-redundant, General Purpose or larger | [A failover takes 60 to 120 seconds](https://learn.microsoft.com/en-us/azure/postgresql/high-availability/concepts-high-availability), sometimes longer, and loses nothing. Issued keys stop working after the first 60 |
+| **Backups** | 35 days | [The default is 7](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore) |
+| **Redis** | Azure Managed Redis with the **Non-clustered** policy, 25 GB or smaller, high availability on, persistence off | Merit Order needs commands that [clustered policies refuse](https://learn.microsoft.com/en-us/azure/redis/architecture), and `OSSCluster` is the default. Azure Cache for Redis Basic, Standard and Premium [retire on 30 September 2028](https://learn.microsoft.com/en-us/azure/azure-cache-for-redis/retirement-faq) |
+| **Ingress** | The application routing add-on's Gateway API, or Application Gateway for Containers | The add-on's NGINX had [support until November 2026](https://learn.microsoft.com/en-us/azure/aks/app-routing) |
+| **Secrets** | Key Vault through External Secrets Operator | [Example](#cloud-secret-stores) |
+
+**Addresses.** Postgres with its certificate checked against the image's list, which has both of
+[Azure's root authorities](https://learn.microsoft.com/en-us/azure/postgresql/security/security-tls), and Redis on port 10000 over TLS:
+
+```text
+postgresql://<user>:<password>@<server>.postgres.database.azure.com:5432/meritorder?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt
+rediss://:<access key>@<name>.<region>.redis.azure.net:10000/0
+```
+
+- **Turn on access keys for Redis.** New caches [use Entra ID by default](https://learn.microsoft.com/en-us/azure/redis/entra-for-authentication),
+  and Merit Order signs in to Postgres with a password and to Redis with an access key. If your policy forbids those, it
+  can't connect yet.
+- The server's built-in PgBouncer (port 6432) has [its own caveat](#performance-and-scaling). Use 5432.
+
+**Foundry and Azure OpenAI without keys.** Create a user-assigned managed identity with a federated credential for
+`system:serviceaccount:meritorder:mo-meritorder`, and give it *Cognitive Services User* on the Foundry resource (Azure
+OpenAI: *Cognitive Services OpenAI User*). Owner and Contributor
+[don't allow model calls](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/configure-entra-id). The
+values file sets the annotation and the pod label AKS needs. In your `meritorder.yaml`:
+
+```yaml
+backends:
+  foundry-claude:
+    auth: {type: azure_ad, scope: "https://ai.azure.com/.default"}
+```
+
+**Bedrock from AKS, without AWS keys.** AWS can trust the cluster's own tokens. Make your cluster's OIDC issuer an
+identity provider in AWS IAM, with a role that trusts the service account above, then mount a token meant for AWS:
+
+```yaml
+extraEnv:
+  - {name: AWS_REGION, value: us-east-1}
+  - {name: AWS_ROLE_ARN, value: "arn:aws:iam::123456789012:role/meritorder"}
+  - {name: AWS_WEB_IDENTITY_TOKEN_FILE, value: /var/run/secrets/aws/token}
+extraVolumes:
+  - name: aws-token
+    projected: {sources: [{serviceAccountToken: {audience: sts.amazonaws.com, path: token, expirationSeconds: 3600}}]}
+extraVolumeMounts:
+  - {name: aws-token, mountPath: /var/run/secrets/aws, readOnly: true}
+```
+
+### Timeouts on Azure
+
+Answers stream for minutes, and a reasoning model can be silent for a while first. Two defaults here cut that off:
+
+| In front | Default | Set |
+|---|---|---|
+| [Application Gateway for Containers](https://learn.microsoft.com/en-us/azure/application-gateway/for-containers/application-gateway-for-containers-components) | **60 seconds for the whole answer**, even while it streams; 5 minutes idle | `httpRoute.requestTimeout: 0s`, the chart's default, which [Microsoft recommends for streams](https://learn.microsoft.com/en-us/azure/application-gateway/for-containers/server-sent-events). With an Ingress instead, a `RoutePolicy` with `routeTimeout: 0s` |
+| [Application Gateway](https://learn.microsoft.com/en-us/azure/application-gateway/configuration-http-settings) v2 | **20 seconds** without an answer (30 from its ingress controller) | 900: `appgw.ingress.kubernetes.io/request-timeout: "900"`. Connection draining to 600 |
+| [Azure Front Door](https://learn.microsoft.com/en-us/azure/frontdoor/how-to-configure-origin) | 30 seconds for the origin | 240 is the most it allows, so a long answer that isn't streamed fails. Keep it off the model APIs; it suits the SCIM host |
+| Application routing's Gateway API (Istio) | No limit on a route by default | `httpRoute.requestTimeout: 0s` says so |
+
+Test it before people do: ask a model for something that takes over five minutes, through the real address.
+
 ## GPUs on your Kubernetes cluster
 
 The controller can run open models on the cluster's own GPUs (`provisioner: kubernetes`, through KServe or llm-d). How
@@ -293,7 +366,13 @@ spending $300k a month on LLMs makes about 5–50 requests/s. For months of repo
 |---|---|---|
 | Upstream, per backend (a stream holds one; past it, requests wait) | 2,000 | `MERITORDER_UPSTREAM_MAX_CONNECTIONS`, `MERITORDER_UPSTREAM_KEEPALIVE` (200) |
 | Redis (waits for a free connection) | 200 | `MERITORDER_REDIS_MAX_CONNECTIONS` |
-| Postgres | 10 | `MERITORDER_DB_POOL_SIZE`; with many processes, put PgBouncer in front |
+| Postgres | 10 | `MERITORDER_DB_POOL_SIZE`. Multiply by every gateway and worker process, and stay under the server's `max_connections` |
+
+**PgBouncer.** Only worth adding once those connections don't fit. asyncpg, the driver, keeps prepared statements on each
+connection, which [its documentation](https://magicstack.github.io/asyncpg/current/faq.html) says PgBouncer's transaction
+and statement modes don't support. So either set `pool_mode = session`, or keep transaction mode and turn the statements
+off with `MERITORDER_DB_STATEMENT_CACHE=0`. The GPU controller holds a lock for as long as it's connected, so give it a direct
+or session-mode address either way. Merit Order hasn't been run behind PgBouncer yet: load-test yours first.
 
 | Body limit | Size |
 |---|---|
@@ -425,6 +504,7 @@ carries its own state; none needs stickiness. A proxy in front must:
   | AWS ALB | `idle_timeout.timeout_seconds` (default 60, up to 4000) |
   | AWS NLB | TCP idle timeout (default 350 s, 60 to 6000) |
   | ingress-nginx | `nginx.ingress.kubernetes.io/proxy-read-timeout` (the chart sets 900) and `proxy-send-timeout` (default 60) |
+  | Azure | [Its own table](#timeouts-on-azure): two of its defaults cut streams |
   | Caddy | None by default; `stream_close_delay` keeps WebSockets open across a reload |
 
 - **Drain slowly.** Deregistration delay at or above `MERITORDER_SHUTDOWN_SECONDS` (ALB:
@@ -438,23 +518,67 @@ Count sessions per gateway with `meritorder_transcription_sessions_open`. The ch
 
 Merit Order is a plain HTTP service behind whatever you already use: a cloud load balancer, an ingress controller,
 NGINX, Envoy. For HTTPS on one machine, use the Caddy profile (`MERITORDER_DOMAIN` is the certificate's hostname). The
-chart can create an Ingress (`ingress.enabled`).
+chart can create an Ingress (`ingress.enabled`) or a Gateway API route (`httpRoute.enabled`).
 
 - **Exposure.** Compose publishes the gateway on `127.0.0.1`; `MERITORDER_BIND=0.0.0.0` opens it to your network.
-- **`/metrics`** shows spend and traffic totals, not prompts. Require a token with `MERITORDER_METRICS_TOKEN` (Helm
-  `metrics.tokenKey`).
+- **`/metrics`** shows spend and traffic totals, not prompts. Require a token with `MERITORDER_METRICS_TOKEN`. In Helm, put
+  it in the Secret and set `metrics.tokenKey: MERITORDER_METRICS_TOKEN`. The chart refuses to put `/metrics` behind an
+  ingress without one, unless you set `metrics.allowOpen`.
 - **The console** has a strict Content-Security-Policy, refuses framing and loads nothing from elsewhere (fonts bundled).
 - **`/docs` and `/redoc` are off**: they load scripts from a CDN on the console's origin. `MERITORDER_API_DOCS=on` serves
   them for development. `/openapi.json` is always served.
-- **Forwarded headers.** Pass `Host` through: links the gateway writes (a batch's `results_url`) use it. `X-Forwarded-Host`
-  is never read. `X-Forwarded-Proto` and `X-Forwarded-For` are applied only from `FORWARDED_ALLOW_IPS` (default
-  `127.0.0.1`); set it to your load balancer's addresses.
+- **Forwarded headers.** Pass `Host` through: links the gateway writes (a batch's `results_url`) use it. Set
+  `gateway.forwardedAllowIps` in Helm (`FORWARDED_ALLOW_IPS` elsewhere; default `127.0.0.1`) to the addresses your proxy
+  connects from. Until you do, everyone seems to come from the proxy, and 30 wrong passwords in a minute from one person
+  stop password sign-in for all. Sign-in also reads `X-Forwarded-Proto` and `X-Forwarded-Host`, so have the proxy set or
+  remove them, never pass on a client's.
 
-**Network policies.** `networkPolicy.enabled` (off by default; needs a CNI that enforces them) limits who connects: the
+### Separate hosts
+
+By default one host serves everything: the model APIs, the console, the admin API and SCIM. Split them when some of it
+must be on the internet. Entra's provisioning service, for one, calls SCIM from Microsoft's cloud. `serve` says what
+each host lets through, and every other path isn't routed at all.
+
+| `serve` | What it lets through |
+|---|---|
+| `all` (default) | Everything, `/metrics` included |
+| `api` | Models, files, batches, the MCP gateway and people's own usage, all with a key |
+| `signIn` | `meritorder login`, agents' sign-in, and the console's pages where people approve them |
+| `console` | The console with the admin and reporting APIs |
+| `scim` | `/scim/v2` only |
+| `metrics` | `/metrics` only |
+
+```yaml
+metrics: {tokenKey: MERITORDER_METRICS_TOKEN}
+ingress:
+  enabled: true
+  className: internal
+  host: llm.corp.example.com
+  serve: [api, signIn, console]
+  extra:
+    - name: scim
+      className: public
+      host: llm-scim.example.com
+      serve: [scim]
+      tls: [{secretName: llm-scim-tls}]
+```
+
+- **Leave `signIn` on the host people give `meritorder login`.** It sends them to the console's pages on that same host.
+- The groups' paths are in `charts/meritorder/files/paths.yaml`; a test fails when the gateway gets a path that's in none.
+- This limits what a host routes, not who may use it. Every path still checks its own key, session or token.
+
+### Network policies
+
+`networkPolicy.enabled` (off by default; needs a CNI that enforces them) limits who connects: the
 gateways' port 8080 from `networkPolicy.gatewayFrom` (empty: any source), the worker's metrics port from
 `networkPolicy.metricsFrom`, and the worker, controller, compressor and embedder from the release's own pods only. The
 release's pods are always added to `gatewayFrom`. List Prometheus's namespace in `metricsFrom`, or its scrapes are
-dropped. Egress isn't limited.
+dropped.
+
+`networkPolicy.egress.enabled` also limits where the gateways, worker, compressor and embedder connect: DNS, each other,
+and `egress.ports` (443, 5432, 6379) at `egress.cidrs` (anywhere, but not the cloud's metadata address). The controller
+isn't limited, and a self-hosted model on another port needs a rule in `egress.extra`. Policies know addresses, not names: to allow
+only certain hosts, use a firewall or proxy with the list below.
 
 ```yaml
 networkPolicy:
@@ -463,7 +587,44 @@ networkPolicy:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
   metricsFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  egress: {enabled: true}
 ```
+
+## Proxies, private certificates and egress
+
+**An outbound proxy.** Set `HTTPS_PROXY` and `NO_PROXY` in `env`. Put your cluster's own names in `NO_PROXY` (`.svc`,
+`.cluster.local`, your model servers). Postgres and Redis connections never use the proxy.
+
+**Your own certificate authority.** When a proxy inspects TLS, or a server has a certificate your company signed, put the
+public authorities and yours in one file. It replaces the image's list, so yours alone would break every provider.
+
+```bash
+docker run --rm --entrypoint cat ghcr.io/therick/meritorder:0.1.0 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt
+cat corp-root.pem >> ca-bundle.crt
+kubectl -n meritorder create configmap corp-ca --from-file=ca-bundle.crt
+```
+
+```yaml
+caBundle: {configMap: corp-ca}
+```
+
+Every pod gets it, through `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `AWS_CA_BUNDLE`. Postgres is the exception: name the
+file in its address, `?sslmode=verify-full&sslrootcert=/etc/meritorder/ca/ca-bundle.crt`.
+
+**What it connects to**, on port 443 unless it says otherwise:
+
+| For | Hosts | If it's blocked |
+|---|---|---|
+| Providers you use | `api.anthropic.com`, `api.openai.com`, `<resource>.services.ai.azure.com`, `<resource>.openai.azure.com`, `bedrock-runtime.<region>.amazonaws.com`, `bedrock-mantle.<region>.api.aws`, `aiplatform.googleapis.com`, `openrouter.ai`, or others your configuration names (`base_url`) | That provider isn't used |
+| Prices | `openrouter.ai`, `raw.githubusercontent.com` | Prices stop updating, and a new model without one isn't used |
+| Quality scores | `epoch.ai`, or `artificialanalysis.ai` | Scores stop updating |
+| Sign-in | Your identity provider: for Entra `login.microsoftonline.com` | Nobody can sign in |
+| Keyless access | `login.microsoftonline.com` (Azure), `sts.<region>.amazonaws.com` (AWS), `sts.googleapis.com` and `iamcredentials.googleapis.com` (Google) | The provider refuses requests |
+| Alerts | The host in `MERITORDER_ALERT_WEBHOOK_URL` | Alerts show on the console only |
+| Models for the compressor and embedder | `huggingface.co` and the download hosts it redirects to | Those pods don't start |
+| Your own | Postgres (5432), Redis (6379, or 10000 on Azure), MCP servers, a telemetry collector | |
+
+Nothing is sent to Merit Order's authors: there's no telemetry, licence check or update check.
 
 ## Configuration
 
@@ -544,7 +705,8 @@ Any long random string works for these keys: `openssl rand -base64 32`.
 |---|---|---|
 | Claude on Bedrock | `auth: {type: aws_sigv4, service: bedrock-mantle, region: …}`, or `service: bedrock` on `bedrock-runtime` | IRSA or EKS Pod Identity, allowed to invoke the models ([below](#claude-on-bedrock)) |
 | Claude and Gemini on Vertex | `auth: {type: google}` | GKE Workload Identity with `roles/aiplatform.user` |
-| Azure OpenAI, Foundry | `auth: {type: azure_ad}` | AKS Workload Identity with *Cognitive Services OpenAI User* |
+| Azure OpenAI | `auth: {type: azure_ad}` | AKS Workload Identity with *Cognitive Services OpenAI User* |
+| Claude in Foundry | `auth: {type: azure_ad, scope: "https://ai.azure.com/.default"}` | AKS Workload Identity with *Cognitive Services User* ([Azure](#azure-aks)) |
 
 In Helm, put the identity on `serviceAccount.annotations` (AKS also needs `podLabels: {azure.workload.identity/use:
 "true"}`). Third-party providers (Anthropic direct, OpenAI, the Gemini API, OpenRouter, xAI, DeepSeek, Moonshot, Z.ai,
@@ -704,13 +866,19 @@ env: {GOOGLE_CLOUD_PROJECT: my-project}
 | Value | Default | Notes |
 |---|---|---|
 | `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`, `""` | Empty tag: the chart's `appVersion`, `0.1.0` |
+| `image.digest`, `controller.imageDigest`, `compressor.imageDigest` | `""` | Pin the exact image ([verifying](#verifying-an-image)). Each variant has its own |
+| `imagePullSecrets`, `priorityClassName` | `[]`, `""` | For every pod |
+| `nodeSelector`, `tolerations`, `affinity` | `{}`, `[]`, `{}` | For every pod; `gateway`, `worker` and `controller` can each have their own, and their own `priorityClassName` |
+| `caBundle`, `extraVolumes`, `extraVolumeMounts`, `extraEnv` | empty | [Private certificates](#proxies-private-certificates-and-egress); `extraEnv` takes `valueFrom` |
 | `env` | `{}` | Non-secret environment for every component (`MERITORDER_GATEWAY_URL` defaults to the gateway Service) |
 | `externalSecret` / `existingSecret` / `secretEnv` | off / `""` / `{}` | Where the env Secret comes from ([Secrets](#secrets)) |
 | `secrets.reloadOnChange`, `secrets.mountAsFiles` | `true`, `false` | [Rotating keys](#rotating-keys) |
 | `configFiles` | `{}` | Files mounted over `/app/config/<name>` |
 | `gateway.autoscaling` | on, 2 to 10 pods at 70% CPU | `gateway.podDisruptionBudget.minAvailable` is 1 |
+| `gateway.topologySpread` | `true` | Gateways on different zones and nodes when there's room; `gateway.topologySpreadConstraints` replaces it |
+| `gateway.forwardedAllowIps` | `""` | The proxies to believe about who is calling ([Ingress and TLS](#ingress-and-tls)) |
 | `gateway.terminationGracePeriodSeconds`, `.preStopSeconds`, `.shutdownSeconds` | 600, 5, blank (570) | [Stopping a gateway](#stopping-a-gateway) |
-| `worker.metricsPort` | `9464` | The worker's batch metrics; `0` turns it off |
+| `worker.metricsPort` | `9464` | The worker's batch metrics and its liveness probe; `0` turns both off |
 | `controller.enabled` | `false` | Extra replicas stand by. Replaced, not rolled (`strategy: Recreate`) |
 | `controller.imageSuffix` | `-gpu` | `""` for GPUs on Kubernetes alone |
 | `controller.kubernetes.*` | `enabled: false`, `namespaces: []`, `apis: [kserve, llm-d]`, `readNodes: false` | [GPUs on your Kubernetes cluster](#gpus-on-your-kubernetes-cluster) |
@@ -721,8 +889,12 @@ env: {GOOGLE_CLOUD_PROJECT: my-project}
 | `migrations.enabled` | `true` | `meritorder migrate` as a pre-install/pre-upgrade hook |
 | `serviceAccount.annotations`, `podLabels` | `{}` | Workload identity for keyless Bedrock, Vertex, Azure |
 | `metrics.serviceMonitor`, `.tokenKey`, `.grafanaDashboard.enabled` | `false`, `""`, `false` | Scrape the gateway and worker Services (with the Secret key holding `MERITORDER_METRICS_TOKEN`); a dashboard ConfigMap ([reporting](reporting.md)) |
-| `networkPolicy.enabled`, `.gatewayFrom`, `.metricsFrom` | `false`, `[]`, `[]` | [Ingress and TLS](#ingress-and-tls) |
-| `ingress.enabled`, `.host`, `.tls` | `false`, `meritorder.example.com`, `[]` | An Ingress for the gateway |
+| `metrics.allowOpen` | `false` | `/metrics` behind an ingress without a token |
+| `metrics.prometheusRule.enabled` | `false` | Alerts for whoever runs it ([Operations](operations.md#alerts)) |
+| `networkPolicy.enabled`, `.gatewayFrom`, `.metricsFrom`, `.egress` | `false`, `[]`, `[]`, off | [Network policies](#network-policies) |
+| `ingress.enabled`, `.host`, `.tls`, `.serve`, `.extra` | `false`, `meritorder.example.com`, `[]`, `[all]`, `[]` | An Ingress for the gateway, and [separate hosts](#separate-hosts) |
+| `httpRoute.enabled`, `.parentRefs`, `.hostnames`, `.serve`, `.extra` | `false`, `[]`, `[]`, `[all]`, `[]` | The same through the Gateway API |
+| `serviceAccount.automountToken` | `false` | The cluster's API token in the gateway's and worker's pods. They don't use it, and workload identity doesn't either |
 | `reporting.clickhouse.url`, `.database`, `.user`, `.cluster` | `""`, `meritorder`, `default`, `""` | External ClickHouse (`cluster`: your own replicated one); password as `MERITORDER_CLICKHOUSE_PASSWORD` in the Secret |
 
 ## The console demo

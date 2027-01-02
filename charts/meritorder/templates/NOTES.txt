@@ -1,6 +1,6 @@
 Merit Order is installed.
 
-Gateway:  {{ if .Values.ingress.enabled }}https://{{ .Values.ingress.host }}{{ else }}kubectl port-forward svc/{{ include "meritorder.fullname" . }} 8080:{{ .Values.service.port }}{{ end }}
+Gateway:  {{ if .Values.ingress.enabled }}https://{{ .Values.ingress.host }}{{ else if and .Values.httpRoute.enabled .Values.httpRoute.hostnames }}https://{{ first .Values.httpRoute.hostnames }}{{ else }}kubectl port-forward svc/{{ include "meritorder.fullname" . }} 8080:{{ .Values.service.port }}{{ end }}
 Reports UI: <gateway>/ui/
 
 Create an admin key:
@@ -11,8 +11,12 @@ Create an admin key:
 Model-based compression: the compressor ({{ .Values.compressor.model }}) downloads its model on first start
 (kubectl logs deploy/{{ include "meritorder.fullname" . }}-compressor). Teams turn it on in Config → Teams.
 {{- end }}
-{{- if and .Values.ingress.enabled (not .Values.metrics.tokenKey) }}
+{{- if and .Values.metrics.allowOpen (not .Values.metrics.tokenKey) }}
 
-Note: /metrics (spend and traffic totals) is reachable through the ingress. Set MERITORDER_METRICS_TOKEN
-in the env Secret and metrics.tokenKey to require a token.
+Note: /metrics (spend and traffic totals) needs no token (metrics.allowOpen).
+{{- end }}
+{{- if and (or .Values.ingress.enabled .Values.httpRoute.enabled) (not .Values.gateway.forwardedAllowIps) (not (hasKey .Values.env "FORWARDED_ALLOW_IPS")) }}
+
+Note: gateway.forwardedAllowIps is empty, so every sign-in seems to come from your ingress, and a few wrong passwords there
+block everyone's. Set it to the addresses the ingress controller connects from.
 {{- end }}

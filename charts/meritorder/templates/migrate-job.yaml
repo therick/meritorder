@@ -19,7 +19,7 @@ spec:
       {{- include "meritorder.podCommon" (dict "root" . "hook" true) | nindent 6 }}
       containers:
         - name: migrate
-          image: {{ include "meritorder.image" . }}
+          image: {{ include "meritorder.image" (dict "root" .) }}
           {{- include "meritorder.containerCommon" . | nindent 10 }}
           args: ["meritorder", "migrate"]
 {{- end }}

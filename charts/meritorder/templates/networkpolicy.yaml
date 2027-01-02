@@ -1,7 +1,8 @@
 {{- /* Optional NetworkPolicies (networkPolicy.enabled). Inbound only: the gateway's port from gatewayFrom (default any
      source) and, whenever gatewayFrom is set, from this release's own pods (the worker runs eval runs through the
      gateway) and from metricsFrom (Prometheus scrapes the gateways too); the worker's metrics port from metricsFrom;
-     and the compressor, embedder and controller only from this release's own pods. Outbound isn't limited.
+     and the compressor, embedder and controller only from this release's own pods. Outbound is limited only with
+     networkPolicy.egress.enabled, and never for the controller (it reaches the cluster's API, clouds and GPU replicas).
      docs/guides/deployment.md, "Network policies". */ -}}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
@@ -62,5 +63,51 @@ spec:
       {{- with .Values.networkPolicy.metricsFrom }}
       from: {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}
+{{- with .Values.networkPolicy.egress }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "meritorder.fullname" $ }}-egress
+  labels: {{- include "meritorder.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app.kubernetes.io/instance, operator: In, values: [{{ $.Release.Name | quote }}]}
+      - {key: app.kubernetes.io/component, operator: In, values: [gateway, worker, migrate, compressor, embedder]}
+  policyTypes: [Egress]
+  egress:
+    # DNS, wherever the cluster runs it.
+    - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    # This release's own pods: the gateway (from the worker), the compressor, the embedder.
+    - to:
+        - podSelector:
+            matchLabels: {{- include "meritorder.selector" $ | nindent 14 }}
+    {{- if .ports }}
+    # Providers, Postgres, Redis and the identity provider, by port: a NetworkPolicy can't name hosts.
+    - ports:
+        {{- range .ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
+      to:
+        {{- range .cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+            {{- $v6 := contains ":" . }}
+            {{- $except := list }}
+            {{- range $.Values.networkPolicy.egress.except }}
+            {{- if eq (contains ":" .) $v6 }}{{ $except = append $except . }}{{ end }}
+            {{- end }}
+            {{- with $except }}
+            except: {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+    {{- end }}
+    {{- with .extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

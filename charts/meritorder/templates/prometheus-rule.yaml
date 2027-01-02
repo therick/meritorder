@@ -1,0 +1,92 @@
+{{- /* Alerts for the people who run Merit Order (metrics.prometheusRule). What each one means and what to do:
+     docs/guides/operations.md, "Alerts". Spend and budget alerts aren't here: the worker sends those itself. */}}
+{{- with .Values.metrics.prometheusRule }}
+{{- if .enabled }}
+{{- $full := include "meritorder.fullname" $ }}
+{{- $ns := $.Release.Namespace }}
+{{- $gw := printf "namespace=%q,service=%q" $ns $full }}
+{{- $docs := "https://github.com/therick/meritorder/blob/main/docs/guides/operations.md" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $full }}
+  labels: {{- include "meritorder.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $full }}
+      rules:
+        - alert: MeritOrderGatewayDown
+          expr: absent(up{ {{- $gw -}} } == 1)
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: No Merit Order gateway answers Prometheus; people's requests are probably failing.
+            runbook_url: {{ $docs }}#no-gateway-answers
+        - alert: MeritOrderServerErrors
+          # Refusals for a budget, a rate limit or a key are 4xx: they count as requests, not as errors. Under 20 requests in
+          # five minutes says nothing.
+          expr: |
+            sum(increase({__name__=~"meritorder_requests_total|meritorder_rejected_requests_total", {{ $gw }}, status=~"5.."}[5m]))
+              / (sum(increase({__name__=~"meritorder_requests_total|meritorder_rejected_requests_total", {{ $gw }}}[5m])) > 20)
+              > {{ .errorRate }}
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: {{ `"{{ $value | humanizePercentage }} of requests end in a 5xx."` }}
+            runbook_url: {{ $docs }}#many-5xx-answers
+        - alert: MeritOrderBackendUnavailable
+          # Every gateway says so (not one whose own breaker is open), and it worked within the last day: a provider with no
+          # key was never available. GPUs are left out: they stop when nobody needs them.
+          expr: |
+            max by (backend) (meritorder_backend_available{ {{- $gw -}} }) == 0
+              and max by (backend) (max_over_time(meritorder_backend_available{ {{- $gw -}} }[1d])) == 1
+              unless max by (backend) (meritorder_gpu_replicas{ {{- $gw -}} })
+          for: {{ .backendUnavailableFor }}
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `"No gateway can use the backend {{ $labels.backend }}; its traffic goes to the next route, or fails where there is none."` }}
+            runbook_url: {{ $docs }}#a-provider-is-unavailable
+        - alert: MeritOrderLedgerRowsLost
+          expr: sum by (reason) (increase(meritorder_ledger_rows_dropped_total{ {{- $gw -}} }[15m])) > 0
+          labels: {severity: critical}
+          annotations:
+            summary: {{ `"Usage rows were lost ({{ $labels.reason }}): spend is under-counted."` }}
+            runbook_url: {{ $docs }}#postgres-is-down
+        - alert: MeritOrderLedgerRowsWaiting
+          expr: sum(increase(meritorder_ledger_rows_retried_total{ {{- $gw -}} }[10m])) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: Gateways can't write usage rows to Postgres and are holding them in memory.
+            runbook_url: {{ $docs }}#postgres-is-down
+        {{- if and $.Values.worker.enabled $.Values.worker.metricsPort }}
+        {{- $w := printf "namespace=%q,service=\"%s-worker-metrics\"" $ns $full }}
+        - alert: MeritOrderWorkerDown
+          expr: absent(up{ {{- $w -}} } == 1)
+          for: 10m
+          labels: {severity: critical}
+          annotations:
+            summary: The worker isn't running, so budget alerts, price refreshes, rollups and batch results have stopped.
+            runbook_url: {{ $docs }}#the-worker-has-stopped
+        - alert: MeritOrderWorkerStale
+          expr: time() - max(meritorder_worker_last_cycle_timestamp_seconds{ {{- $w -}} }) > {{ .workerStaleSeconds }}
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: {{ `"The worker is running but finished its last cycle {{ $value | humanizeDuration }} ago."` }}
+            runbook_url: {{ $docs }}#the-worker-has-stopped
+        - alert: MeritOrderBatchChecksFailing
+          expr: sum by (backend) (increase(meritorder_batch_poll_errors_total{ {{- $w -}} }[30m])) > 5
+          for: 30m
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `"Batch jobs at {{ $labels.backend }} can't be checked, so their results are late."` }}
+            runbook_url: {{ $docs }}#a-provider-is-unavailable
+        {{- end }}
+        {{- with .extraRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}
+{{- end }}
