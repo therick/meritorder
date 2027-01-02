@@ -1,4 +1,4 @@
-import { Anchor, Paper, Select, SimpleGrid, Stack, Switch, Textarea } from "@mantine/core";
+import { Anchor, Paper, Select, SimpleGrid, Stack, Switch, TagsInput, Textarea } from "@mantine/core";
 import { useEffect, useState } from "react";
 import type { Api, Doc, LevelRules } from "../../api";
 import { MODEL_CHOICES, Num, SectionTitle, Txt, lbl, setIn } from "./fields";
@@ -215,6 +215,8 @@ export function RoutingEditor({ api, draft, setDraft, modelNames, levelDefaults 
             onChange={(v) => set(["routing", "priority"], v === "cost" ? undefined : v)} />
           <Num label="Check another route's speed every Nth new session" value={r.speed_check_every} onChange={(v) => set(["routing", "speed_check_every"], v)}
             min={0} placeholder="10" help={H.speed_check_every} />
+          <TagsInput {...lbl("Backends to use first, in this order", H.backend_order)} placeholder="none: the cheapest" value={r.backend_order ?? []}
+            onChange={(v) => set(["routing", "backend_order"], v.length ? v : undefined)} clearable />
         </SimpleGrid>
         <SimpleGrid cols={{ base: 1, sm: 3 }} mt="sm">
           {Object.entries(PREMIUM_DEFAULTS).map(([p, d]) => (

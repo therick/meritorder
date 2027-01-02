@@ -245,6 +245,7 @@ class RequestFilter:
     user_id: str | None = None
     team: str | None = None
     key_id: str | None = None
+    id: uuid.UUID | None = None  # one request, by the id its caller got (x-meritorder-request-id)
     session_id: str | None = None
     requested_model: str | None = None
     served_model: str | None = None
@@ -275,6 +276,7 @@ class RequestFilter:
         checks = [
             self.start is None or r["ts"] >= self.start, self.end is None or r["ts"] < self.end,
             *[want is None or r.get(col) == want for col, want in self._equal()],
+            self.id is None or str(r.get("id")) == str(self.id),
             self.status is None or _status_matches(self.status, status),
             self.task is None or (bool(r.get("floor")) and floor[0] == self.task),
             self.level is None or (bool(r.get("floor")) and floor[2] == str(self.level)),
@@ -313,6 +315,8 @@ class RequestFilter:
         if self.end is not None:
             out.append(f"ts < {p(self.end)}")
         out += [f"{col} = {p(want)}" for col, want in self._equal() if want is not None]
+        if self.id is not None:
+            out.append(f"id = {p(self.id)}")
         if self.status is not None:
             out.append(_status_sql(self.status, p))
         if self.task is not None:
@@ -406,6 +410,18 @@ KEEP = object()  # update_user: leave this field as it is (None clears a person'
 ANY_VERSION = object()  # save_config: save whatever the latest version is (no base_version check)
 
 
+def file_decides() -> bool:
+    """MERITORDER_CONFIG_SOURCE=file: the YAML file (from Git, a Helm value) is the configuration. Versions saved on the console
+    are ignored, and none can be saved."""
+    return os.environ.get("MERITORDER_CONFIG_SOURCE", "").strip().lower() == "file"
+
+
+class ConfigLocked(Exception):
+    def __str__(self) -> str:
+        return ("this gateway's configuration comes from its file (MERITORDER_CONFIG_SOURCE=file), so it can't be changed here; change "
+                "the file and deploy it")
+
+
 class ConfigConflict(Exception):
     """A config save based on a version that's no longer the latest: someone else saved since it was read."""
 
@@ -491,6 +507,10 @@ class MemoryStore(MemoryBatches, MemoryStored):
                 u["disabled_by"] = disabled_by
             u["disabled_at"] = datetime.now(UTC) if disabled else None
         return dict(u)
+
+    async def set_attributes(self, user_id: str, attributes: dict) -> None:
+        if user_id in self.users:
+            self.users[user_id]["attributes"] = dict(attributes)
 
     async def find_user_by_email(self, email: str) -> dict | None:
         return next((dict(u) for u in self.users.values() if (u.get("email") or "").lower() == email.lower()), None)
@@ -1163,6 +1183,8 @@ class MemoryStore(MemoryBatches, MemoryStored):
     async def save_config(self, body: dict, author: str, comment: str | None, base_version: object = ANY_VERSION) -> int:
         """``base_version``: the version the change was made to (None: the file, before any was saved). Another latest
         version raises ConfigConflict, so two editors can't silently overwrite each other's change."""
+        if file_decides():
+            raise ConfigLocked()
         self.__dict__.setdefault("configs", [])
         latest = self.configs[-1]["id"] if self.configs else None
         if base_version is not ANY_VERSION and base_version != latest:
@@ -1172,6 +1194,8 @@ class MemoryStore(MemoryBatches, MemoryStored):
         return vid
 
     async def active_config(self) -> dict | None:
+        if file_decides():
+            return None
         return (self.__dict__.get("configs") or [None])[-1]
 
     async def config_versions(self, limit: int = 50) -> list[dict]:
@@ -1887,6 +1911,8 @@ BEGIN RAISE EXCEPTION 'audit events can only be added'; END $$;
 DROP TRIGGER IF EXISTS audit_events_keep ON audit_events;
 CREATE TRIGGER audit_events_keep BEFORE UPDATE OR DELETE ON audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_keep();
 """
+# What the directory says about someone for charge-back: department, cost_center (scim.py).
+SCHEMA_V36 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS attributes jsonb;"
 # Who disabled someone: an admin's id, or "scim". NULL: before this was kept.
 SCHEMA_V35 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by text;"
 AUDIT_FIELDS = ("ts", "action", "outcome", "status", "actor", "actor_role", "via", "key_id", "target", "ip", "user_agent", "request_id", "detail")
@@ -1895,7 +1921,7 @@ MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
               (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32),
-              (33, SCHEMA_V33), (34, SCHEMA_V34), (35, SCHEMA_V35)]
+              (33, SCHEMA_V33), (34, SCHEMA_V34), (35, SCHEMA_V35), (36, SCHEMA_V36)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
 LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
@@ -2108,6 +2134,10 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             row = await c.fetchrow(f"UPDATE users SET {', '.join(sets)}, updated_at=now() WHERE id=$1 RETURNING *", *args)
         return dict(row) if row else None
+
+    async def set_attributes(self, user_id: str, attributes: dict) -> None:
+        async with self.pool.acquire() as c:
+            await c.execute("UPDATE users SET attributes=$2, updated_at=now() WHERE id=$1", user_id, attributes)
 
     async def find_user_by_email(self, email: str) -> dict | None:
         async with self.pool.acquire() as c:
@@ -2857,6 +2887,8 @@ class PostgresStore(PostgresBatches, PostgresStored):
     async def save_config(self, body: dict, author: str, comment: str | None, base_version: object = ANY_VERSION) -> int:
         """``base_version`` (see MemoryStore.save_config) is checked and the version inserted under a transaction-level
         advisory lock, so of two saves based on the same version exactly one wins."""
+        if file_decides():
+            raise ConfigLocked()
         async with self.pool.acquire() as c:
             async with c.transaction():
                 await c.execute("SELECT pg_advisory_xact_lock($1::int4, 0)", CONFIG_LOCK)
@@ -2868,6 +2900,8 @@ class PostgresStore(PostgresBatches, PostgresStored):
                                         author, comment, body)
 
     async def active_config(self) -> dict | None:
+        if file_decides():
+            return None
         async with self.pool.acquire() as c:
             row = await c.fetchrow("SELECT * FROM config_versions ORDER BY id DESC LIMIT 1")
         return dict(row) if row else None

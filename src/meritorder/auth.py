@@ -61,6 +61,7 @@ class Principal:
     budget_usd_month: float | None = None  # the person's own monthly limit; None means their team's per-person default
     # The gateway's own requests (judged labels' replays and judging, judged.py): "replay" or "judge". Never from a key.
     internal: str | None = None
+    attributes: dict = field(default_factory=dict)  # from the directory: department, cost_center (scim.py)
     session: str | None = None  # how the console session was opened ("password", "sso", "key"), for a request with its cookie
 
     def monthly_limit(self, team_default: float | None) -> float | None:
@@ -380,9 +381,15 @@ class Authenticator:
         if principal.tags.get(LOAD_TEST_TAG) and not load_test:
             raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
         trail.acting(principal)
-        if not console and self.stops is not None:
-            self.stops.check(principal)
-        return principal
+        return principal if console else self._for_use(principal)
+
+    def _for_use(self, p: Principal) -> Principal:
+        """Someone about to use models or tools: not if an admin stopped them, and with the tags their team and the
+        directory put on everything they do. Those win over their key's, so nobody moves their spend elsewhere with a tag."""
+        if self.stops is not None:
+            self.stops.check(p)
+        fixed = {**self.cfg.team(p.team).tags, **p.attributes}
+        return replace(p, tags={**p.tags, **fixed}) if fixed else p
 
     async def _or_known(self, h: str, look_up) -> Principal | None:
         """What ``look_up`` finds in the store; while Postgres can't be reached, the principal as it was last found, for
@@ -458,9 +465,7 @@ class Authenticator:
             principal = await self.by_access_token(token)
             if principal:
                 trail.acting(principal)
-                if self.stops is not None:
-                    self.stops.check(principal)
-                return principal
+                return self._for_use(principal)
             try:
                 principal = await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
                 if principal.tags.get(LOAD_TEST_TAG):
@@ -594,7 +599,7 @@ class Authenticator:
         await self._seen(p.user_id)
         role = user["role"] if key_role is None else lower_role(user["role"], key_role)
         return Principal(user_id=p.user_id, team=user["team"], role=role, key_id=p.key_id, tags=p.tags,
-                         budget_usd_month=user.get("budget_usd_month"))
+                         budget_usd_month=user.get("budget_usd_month"), attributes=user.get("attributes") or {})
 
     async def _seen(self, user_id: str) -> None:
         """With Google Groups: this person is using the gateway (a key, a token, or the console signed in with SSO), so

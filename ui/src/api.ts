@@ -592,6 +592,8 @@ export type ConfigSource = { source: "file" | "database"; version: number | null
 export type Validation = { ok: boolean; error?: string; summary?: ConfigSummary; document?: Doc; yaml?: string };
 export type Person = { id: string; email: string | null; display_name: string | null; team: string; role: string; managed: "idp" | "local";
   disabled: boolean; active_keys: number; last_seen: string | null; spend_month: number; requests_month: number;
+  /** From the directory, on every request they make: department, cost_center (decision 127). */
+  attributes?: Record<string, string>;
   /** Signs in with a password kept here; has two-factor on (decision 73). */
   has_password?: boolean; two_factor?: boolean;
   /** This person's own monthly limit; null means default_budget_usd_month applies (null there too: no per-person limit). */

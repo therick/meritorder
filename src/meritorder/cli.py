@@ -1107,6 +1107,44 @@ def _admin_call(args, method: str, path: str, body: dict | None = None) -> dict:
     return r.json()
 
 
+def _config_source(args) -> dict:
+    return _admin_call(args, "GET", "/v1/admin/config/source")
+
+
+def _config_diff(args) -> tuple[dict, str, str]:
+    """What the gateway runs on, the file's text, and the difference, both written the same way (so comments, and the order
+    within a section, aren't differences)."""
+    import difflib
+
+    now, text = _config_source(args), Path(args.file).read_text()
+    checked = _admin_call(args, "POST", "/v1/admin/config/validate", {"yaml": text})
+    if not checked["ok"]:
+        raise SystemExit(f"{args.file} isn't valid: {checked['error']}")
+    lines = difflib.unified_diff(now["yaml"].splitlines(), checked["yaml"].splitlines(), f"gateway (version {now['version'] or 'none: its file'})",
+                                 args.file, lineterm="", n=2)
+    return now, text, "\n".join(lines)
+
+
+def cmd_config(args) -> None:
+    """The configuration as a file, for review and for moving it between gateways (decision 127)."""
+    if args.action == "export":
+        out = _config_source(args)["yaml"]
+        if args.file == "-":
+            return print(out, end="")
+        Path(args.file).write_text(out)
+        return print(f"written to {args.file}; it holds no secrets, only the names of the variables that do")
+    now, text, diff = _config_diff(args)
+    print(diff or "no differences")
+    if args.action == "diff" or not diff:
+        return
+    if not args.yes and input("Save this as the new configuration? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SystemExit("nothing saved")
+    # based on the version the difference was shown against: a save in between is refused, not overwritten
+    saved_as = _admin_call(args, "PUT", "/v1/admin/config", {"yaml": text, "comment": args.comment or f"applied from {Path(args.file).name}",
+                                                             "base_version": now["version"]})
+    print(f"saved as version {saved_as['version']}; every gateway applies it within seconds")
+
+
 def _print_stops(out: dict) -> None:
     for s in out["stops"]:
         until = f", until {datetime.fromtimestamp(s['until'], UTC):%Y-%m-%d %H:%M} UTC" if s.get("until") else ""
@@ -1756,6 +1794,12 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--port", type=int, help="the local port the browser comes back to (default: a free one)")
     lg.set_defaults(func=cmd_login)
 
+    cf = sub.add_parser("config", help="the gateway's configuration as a file: export it, compare a file with it, or apply one")
+    cf.add_argument("action", choices=("export", "diff", "apply"))
+    cf.add_argument("file", nargs="?", default="-", help="export: where to write it (default: print it)")
+    cf.add_argument("--comment", help="apply: why, kept with the version")
+    cf.add_argument("--yes", action="store_true", help="apply: don't ask")
+    cf.set_defaults(func=cmd_config)
     kinds = ("all", "user", "team", "model", "backend", "tool-server")
     sp = sub.add_parser("stop", help="stop a person, team, model, backend, tool server or everything, on every gateway; alone, list what's stopped")
     sp.add_argument("kind", nargs="?", choices=kinds)
@@ -1774,7 +1818,7 @@ def main(argv: list[str] | None = None) -> None:
     who.add_argument("--everyone", action="store_true")
     rv.add_argument("--yes", action="store_true")
     rv.set_defaults(func=cmd_revoke)
-    for cmd in (sp, rs, rv):
+    for cmd in (cf, sp, rs, rv):
         cmd.add_argument("--gateway")
         cmd.add_argument("--key", help="an admin's key")
 

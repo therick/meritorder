@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .learned_jobs import abandoned, failed, signals
-from .store import ANY_VERSION, ConfigConflict
+from .store import ANY_VERSION, ConfigConflict, file_decides
 
 log = logging.getLogger("meritorder.benchmark")
 
@@ -356,7 +356,7 @@ class Watcher:
                     continue
                 key = f"{rec['task']}:{rec['level']}:{rec['direction']}"
                 out["recommendations"].append(rec)
-                if b.auto_apply and raw is not None:
+                if b.auto_apply and raw is not None and not file_decides():  # then only the recommendation is sent
                     agrees, why = await _learned_agrees(store, cfg, rec, row)
                     if agrees:
                         prices = await store.get_setting("prices")

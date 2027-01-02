@@ -321,7 +321,7 @@ def build_router(gateway) -> APIRouter:
             s = spend.get(u["id"]) or {}
             out.append({"id": u["id"], "email": u.get("email"), "display_name": u.get("display_name"), "team": u["team"], "role": u["role"],
                         "managed": u.get("managed", "idp"), "disabled": bool(u.get("disabled_at")),
-                        "disabled_by": u.get("disabled_by"), "budget_usd_month": u.get("budget_usd_month"), "default_budget_usd_month": _default_limit(u["id"], u["team"]),
+                        "disabled_by": u.get("disabled_by"), "attributes": u.get("attributes") or {}, "budget_usd_month": u.get("budget_usd_month"), "default_budget_usd_month": _default_limit(u["id"], u["team"]),
                         "active_keys": int(u.get("active_keys") or 0),
                         "has_password": bool(u.get("has_password")), "two_factor": bool(u.get("two_factor")),
                         "last_seen": u["last_seen"].isoformat() if u.get("last_seen") else None,

@@ -42,6 +42,8 @@ log = logging.getLogger("meritorder.scim")
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+KEPT = {"department": "department", "costcenter": "cost_center"}  # its attributes kept here, and the tag each becomes
 GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
@@ -241,6 +243,14 @@ def build_router(gateway) -> APIRouter:
         await gateway.store.upsert_user(user_id, user["team"] if user else "default", user["role"] if user else "user",
                                         email=email, display_name=attrs.get("displayName"), source="ensure")
         trail.note(user_id, email=email)
+        org = {KEPT[k.lower()]: str(v or "").strip()[:200] for k, v in (attrs.get(ENTERPRISE) or {}).items() if k.lower() in KEPT}
+        if org:  # on everything they do from now on (auth._for_use)
+            had = (user or {}).get("attributes") or {}
+            now = {k: v for k, v in {**had, **org}.items() if v}
+            if now != had:
+                await gateway.store.set_attributes(user_id, now)
+                gateway.authn.forget_user(user_id)
+                trail.note(attributes=now)
         if "active" in attrs:
             if truthy(attrs["active"]) and user and user.get("disabled_at") and user.get("disabled_by") not in (None, SCIM):
                 # An admin here shut them out: the directory, which sends "active" with every change, doesn't undo that.
@@ -336,17 +346,26 @@ def build_router(gateway) -> APIRouter:
             return scim_error(404, "no such user")
         attrs: dict[str, Any] = {}
         for op in (await request.json()).get("Operations") or []:
-            if str(op.get("op", "")).lower() not in ("replace", "add"):
-                continue
             path, value = op.get("path"), op.get("value")
+            if str(op.get("op", "")).lower() == "remove" and str(path or "").lower().startswith(ENTERPRISE.lower() + ":"):
+                value = None  # no longer in a department
+            elif str(op.get("op", "")).lower() not in ("replace", "add"):
+                continue
             if path:
                 key = {"active": "active", "displayname": "displayName", "username": "userName"}.get(path.lower())
                 if key:
                     attrs[key] = value
                 elif path.lower().startswith("emails"):
                     attrs["emails"] = [{"value": value, "primary": True}] if isinstance(value, str) else value
+                elif path.lower().startswith(ENTERPRISE.lower()):
+                    name = path[len(ENTERPRISE):].lstrip(":")
+                    attrs.setdefault(ENTERPRISE, {}).update({name: value} if name else value if isinstance(value, dict) else {})
             elif isinstance(value, dict):
-                attrs.update(value)
+                for k, v in value.items():  # Entra also writes an extension's attribute as one long name
+                    if k.lower().startswith(ENTERPRISE.lower() + ":"):
+                        attrs.setdefault(ENTERPRISE, {})[k[len(ENTERPRISE) + 1:]] = v
+                    else:
+                        attrs[k] = v
         await apply_user_attrs(user_id, attrs)
         return ok(await user_resource(await gateway.store.get_user(user_id), request))
 

@@ -455,8 +455,45 @@ gateway or worker write for you (eval scores, an applied level, `auto_apply`) ar
 
 A save is applied at once on the gateway that took it; others check a Redis token every 5 seconds, and the worker and
 controller on each pass. **Config → History** lists versions and restores any as the newest. Saving needs Postgres
-(`MERITORDER_DATABASE_URL`). If a stored version can't be loaded, a starting gateway logs it and runs on the YAML
-file; the worker and controller keep what they had.
+(`MERITORDER_DATABASE_URL`). If a stored version can't be loaded, a starting gateway isn't ready, and the worker and
+controller don't run ([decision 128](../decisions/128-what-runs-while-a-store-is-away.md)).
+
+### Settings for every team
+
+```yaml
+team_defaults:                  # what every team starts from; its own settings win
+  user_budget_usd_month: 200
+  max_session_usd: 25
+  rate_limits: {user_rpm: 60}
+team_rules:                     # what no team can change
+  data_policy: {zero_retention: required}
+  allowed_backends: ["*", "!openrouter*"]
+routing:
+  backend_order: [foundry-claude, anthropic, bedrock*]
+```
+
+- **Defaults and rules** take any setting a team has, and also hold for teams that aren't listed. A team that sets
+  something else than a rule is an error when you save, and so is a misspelled rule.
+- **`backend_order`**: where a model with several backends goes first. The next one is used when that one is full or failing.
+  A session under way stays where its prompt cache is. A team can have its own order;
+  `["*"]` means by price.
+
+Edit these on Config → YAML.
+
+### The configuration in Git
+
+```bash
+meritorder login --admin
+meritorder config export gateway.yaml     # no secrets in it, only the names of their variables
+meritorder config diff gateway.yaml       # the file against what runs now
+meritorder config apply gateway.yaml --comment "Cap sessions at $25"
+```
+
+To allow changes only through the file, set `MERITORDER_CONFIG_SOURCE=file` on every process. The gateways then ignore saved
+versions, and the console can't save. People, keys, limits on a person and kill switches still work.
+
+`MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com` limits which hosts backends, tool servers, bill
+sources, the sign-in provider, the compressor and ClickHouse may be on. A configuration that names another is refused.
 
 ## Budgets
 
@@ -511,6 +548,16 @@ teams:
   `meritorder_ledger_rows_dropped_total{reason}` (full, refused, failed, shutdown).
 
 </details>
+
+### Discounts and cost centres
+
+- **A negotiated discount:** `backends.<name>.discount_pct: 12` takes 12% off every price there, a route's own `price:` too.
+  Routing, budgets and reports then count what you pay. Compare with the invoice in Reports → Bills.
+- **Cost centres:** `teams.<name>.tags: {cost_center: "4711"}` labels every request of a team. With SCIM, map
+  `department` and `employeeOrgData.costCenter` in Entra's provisioning to the enterprise attributes `department` and `costCenter`,
+  and each person's requests carry `department` and `cost_center`. A person's win over their team's, and neither can be changed by a
+  key or a request header.
+- **Reports** group and filter by these like any [tag](reporting.md).
 
 ## Limits that stop runaway spend
 

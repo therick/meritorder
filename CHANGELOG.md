@@ -9,6 +9,13 @@
   [decision 123](docs/decisions/123-laptops-sign-in-with-short-tokens.md)).
 - **`meritorder login` now gives a user's rights, even to an admin**, since coding agents can read the credential. For admin
   commands use `meritorder login --admin`. Keys from earlier logins keep their role until they expire or you revoke them.
+- **Settings for every team at once:** `team_defaults` (each team may change them) and `team_rules` (none can).
+  `backend_order` says which provider comes first at the same price, `discount_pct` counts a negotiated discount, and
+  `teams.<name>.tags` with the department and cost centre from SCIM label every request for charge-back
+  ([guide](docs/guides/access-and-budgets.md#settings-for-every-team),
+  [decision 127](docs/decisions/127-one-place-for-what-every-team-gets.md)).
+- `meritorder config export`, `diff` and `apply`; `MERITORDER_CONFIG_SOURCE=file` makes the file the only configuration;
+  `MERITORDER_UPSTREAM_HOSTS` limits where requests may go. Reports → Requests finds one request by its id.
 - **Who may sign in:** `auth.oidc.required_groups` and `auth.oidc.require_provisioned`. Limits on new keys: `auth.keys`. Emergency
   accounts beside SSO: `auth.local.only` and `auth.local.require_two_factor`. Keys can be replaced with an overlap
   ([guide](docs/guides/access-and-budgets.md#limits-on-keys),

@@ -96,7 +96,7 @@ _OWN_SECRETS: list[tuple[re.Pattern, frozenset[str], tuple[str, ...]]] = [
     # An MCP server's credential (mcp.py): MERITORDER_MCP_<NAME>, sent only to that server.
     (re.compile(r"^mcp\.servers(\[\d+\]|\.[^.]+)\.auth\.value(_env|_file)?$"), frozenset(), ("MERITORDER_MCP_",)),
     # A team's alert webhook (alerts.py): MERITORDER_TEAM_WEBHOOK_<NAME>.
-    (re.compile(r"^teams(\[\d+\]|\.[^.]+)\.alert_webhook_env$"), frozenset(), ("MERITORDER_TEAM_WEBHOOK_",)),
+    (re.compile(r"^(teams(\[\d+\]|\.[^.]+)|team_defaults|team_rules)\.alert_webhook_env$"), frozenset(), ("MERITORDER_TEAM_WEBHOOK_",)),
     # A static key's value is only compared with callers' keys, never sent or shown, so any variable may hold it.
     (re.compile(r"^auth\.static_keys\[\d+\]\.key(_env)?$"), frozenset(), ("",)),
 ]

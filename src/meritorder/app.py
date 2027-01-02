@@ -28,6 +28,7 @@ from . import datapolicy, images, media, rerank, speech, transcription
 from . import capabilities as feature_registry
 from . import ocr as ocr_api
 from .accounts import password_key
+from .store import ConfigLocked
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
 from . import stops
@@ -512,6 +513,10 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.include_router(build_reports_router(gw))
     app.include_router(build_accounts_router(gw))
     app.include_router(build_admin_router(gw))
+    @app.exception_handler(ConfigLocked)
+    async def config_locked(request: Request, e: ConfigLocked):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
     app.include_router(build_trail_router(gw))
     app.include_router(stops.build_router(gw))
     app.include_router(build_console_router(gw))

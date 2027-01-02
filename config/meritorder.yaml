@@ -556,6 +556,10 @@ teams:
     # auto tasks go to level-1 models; grace_share lets those go 10% past the team's and people's budgets.
     # budget_step_down: {at: 0.8, level: 1, grace_share: 0.1}
 
+# Settings for every team at once (docs/guides/access-and-budgets.md#settings-for-every-team):
+# team_defaults: {user_budget_usd_month: 200, max_session_usd: 25}      # a team's own settings win
+# team_rules: {allowed_backends: ["*", "!openrouter*"]}                  # no team can change these
+
 auth:
   static_keys:
     # Development key from the environment. In production, create keys with

@@ -167,8 +167,9 @@ sum by (status, reason) (increase(meritorder_rejected_requests_total{status=~"5.
 
 | | What happens |
 |---|---|
-| First minute | Requests go on: keys are remembered for 60 seconds |
-| After that | Keys people were issued stop working. Gateways report not ready, so the load balancer stops sending to them |
+| First 15 minutes | Keys and sign-ins checked lately go on working (`auth.outage_grace_minutes`). Others get a 503 and try again |
+| After that | Keys people were issued stop working. Static keys go on |
+| Gateways | Stay ready: `/readyz` answers 200 and says `degraded` |
 | Usage rows | Wait in each gateway's memory (10,000 at most) and are written when it's back |
 | Console, reports, alerts, prices | Stop |
 
@@ -184,7 +185,7 @@ sum by (status, reason) (increase(meritorder_rejected_requests_total{status=~"5.
 
 ### Redis is down
 
-Every request fails: budgets, rate limits and sessions live there.
+Every request gets a 503 with `Retry-After`: budgets, rate limits and sessions live there. Kill switches already set hold.
 
 1. Check the service. After a failover the gateways reconnect.
 2. **It won't come back:** make a new, empty one (6.2 or newer, not clustered), put its address in
@@ -201,7 +202,8 @@ has one route, or the alert stays.
 
 1. Console → Backends shows the last error. **401 or 403:** the key expired or lost access. **402:** the account has no
    credit. **429:** you're at the quota. **5xx, timeouts:** look at the provider's status page.
-2. To stop using it at once, set `enabled: false` on the backend in Config → Backends. Gateways follow within seconds.
+2. To stop using it at once: Controls → Stop something → A provider, or `meritorder stop backend <name>`
+   ([kill switches](security.md#kill-switches)).
 3. Everything fails together: suspect your side. An egress rule, proxy or certificate change breaks every provider at
    once ([the list of hosts](deployment.md#proxies-private-certificates-and-egress)).
 
@@ -219,15 +221,20 @@ Requests and hard budgets don't depend on it. Budget alerts, price updates, repo
 
 People who are signed in stay signed in: a console session lasts 12 hours, and keys work until they expire. New sign-ins
 fail. Keep one local admin account with two-factor sign-in for this, and try it twice a year
-([people and sign-in](access-and-budgets.md#signing-in-to-the-console)).
+([emergency access](access-and-budgets.md#emergency-access)).
 
 ### A key leaked
 
-1. Revoke it: console → Keys, or `kubectl -n meritorder exec deploy/mo-meritorder-gateway -- meritorder keys revoke <id>`. Other
-   gateways may accept it for up to a minute more.
-2. See what it did: Reports → Requests, for that person, since the leak.
+1. Revoke it: console → Keys. Every gateway refuses it within seconds. You don't know which key: `meritorder revoke --user
+   <person>` ends all of theirs ([what to do when](security.md#kill-switches)).
+2. See what it did: Reports → Requests, for that person, since the leak, and Reports → Audit trail if the key was an admin's.
 3. A **provider's** key: make a new one there, put it in the secret store, and wait until every pod has it
    ([rotating keys](deployment.md#rotating-keys)). Then revoke the old one at the provider.
+
+### Someone asks "why was I refused?"
+
+Every answer carries `x-meritorder-request-id`. Reports → Refused has the latest refusals by that id, with the reason.
+Reports → Requests finds a request that reached a model (More filters → Request id).
 
 ### Let people work without it
 

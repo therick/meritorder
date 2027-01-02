@@ -172,6 +172,7 @@ What operators notice, and what would make us revisit it.
 | 124 | [Every change leaves a trail, recorded in one place whether or not the endpoint thought of it](124-every-change-leaves-a-trail.md) | Accepted |
 | 125 | [Kill switches are checked in memory and reach every gateway in seconds](125-kill-switches-reach-every-gateway.md) | Accepted |
 | 126 | [Who may sign in, and what keys may do](126-who-may-sign-in-and-what-keys-may-do.md) | Accepted |
+| 127 | [One place for what every team gets](127-one-place-for-what-every-team-gets.md) | Accepted |
 
 ## Evals
 

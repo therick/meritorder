@@ -14,8 +14,10 @@ import math
 import os
 import re
 import shlex
+import typing
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Annotated, Any, Literal
 
 import yaml
@@ -693,6 +695,9 @@ class BackendConfig(BaseModel):
     # plan). It's in no price list and no usage.cost, so it's added to every price here, a route's own ``price:`` too, and
     # to the reported cost: a route that lists the same price but adds a fee isn't as cheap (decision 118).
     purchase_fee_pct: float = Field(default=0.0, ge=0, lt=100)
+    # What your agreement with the provider takes off its list prices. Taken off every price here, a route's own ``price:``
+    # too, so routing, budgets and the ledger count what you pay (decision 127).
+    discount_pct: float = Field(default=0.0, ge=0, lt=100)
     cache_ttl_seconds: int = 300
     timeout_seconds: float = 600.0
     # Streams only: give up on this backend (and try the next one) if it hasn't started answering by then: response
@@ -703,7 +708,7 @@ class BackendConfig(BaseModel):
     @property
     def fee_factor(self) -> float:
         """What a dollar of this backend's prices really costs."""
-        return 1 + self.purchase_fee_pct / 100
+        return (1 + self.purchase_fee_pct / 100) * (1 - self.discount_pct / 100)
 
     def first_byte_timeout(self) -> float | None:
         if self.kind == "self_hosted" and "first_byte_timeout_seconds" not in self.model_fields_set:
@@ -1422,10 +1427,22 @@ class TeamConfig(BaseModel):
     baseline_model: str | None = None
     allowed_models: list[str] = ["*"]
     allowed_backends: list[str] = ["*"]
+    backend_order: list[str] | None = None  # unset uses routing.backend_order
+    # On every request the team makes, for reports and charge-back: {cost_center: "4711"}. A client or a key can't change them.
+    tags: dict[str, str] = {}
     # Judged labels for the learned router: a sample replayed on a stronger model and graded by a judge. Off by default.
     judged_labels: JudgedLabelsConfig = JudgedLabelsConfig()
     # Exploration: a few task starts one level down or up, so the outcome report can say if a level is too high or low.
     exploration: ExplorationConfig = ExplorationConfig()
+
+    @field_validator("tags")
+    @classmethod
+    def _plain_tags(cls, v: dict[str, str]) -> dict[str, str]:
+        """Names as in X-MeritOrder-Tags, and none that the gateway acts on (an eval run's key, a load test's)."""
+        bad = [k for k in v if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", k) or k in ("eval_run", "load_test", "issued_by_lead")]
+        if bad:
+            raise ValueError(f"tags can't be named {', '.join(bad)}")
+        return {k: t.strip()[:200] for k, t in v.items() if t.strip()}
 
     @model_validator(mode="after")
     def _hipaa_keeps_nothing(self) -> "TeamConfig":
@@ -1847,6 +1864,9 @@ class CascadeConfig(BaseModel):
 
 
 class RoutingConfig(BaseModel):
+    # Where a model with several backends goes first, such as [foundry-claude, anthropic, bedrock*]; the rest follow by price.
+    # Empty: the cheapest first, then the fastest. A session stays where its prompt cache is (decision 127).
+    backend_order: list[str] = []
     auto_model: str = "auto"
     # A request naming another version of a configured model (claude-sonnet-4-5 when claude-sonnet serves
     # claude-sonnet-5-5) gets the model's current version, through its aliases; responses say so
@@ -2424,9 +2444,91 @@ def hipaa_transport_problem(s: ServeConfig, base_url: str = "") -> str | None:
     return None
 
 
+TEAM_LAYERS = ("team_defaults", "team_rules")
+
+
+def _under(base: Any, over: Any) -> Any:
+    """``over`` laid on ``base``, section by section; a list or a value replaces the one below it."""
+    if isinstance(base, dict) and isinstance(over, dict):
+        return {**base, **{k: _under(base[k], v) if k in base else v for k, v in over.items()}}
+    return over
+
+
+def _breaks(rules: dict, team: dict, path: str) -> list[str]:
+    """The settings of a team's that say something else than the rules."""
+    out = []
+    for k, v in rules.items():
+        if k in team and isinstance(v, dict) and isinstance(team[k], dict):
+            out += _breaks(v, team[k], f"{path}.{k}")
+        elif k in team and team[k] != v:
+            out.append(f"{path}.{k}")
+    return out
+
+
+def _unknown(model: type[BaseModel], settings: dict, path: str = "") -> list[str]:
+    """Settings the model doesn't have, at any depth: a misspelled rule must not read as one that holds."""
+    out = []
+    for k, v in settings.items():
+        f = model.model_fields.get(k)
+        if f is None:
+            out.append(path + str(k))
+        elif isinstance(v, dict):
+            inner = next((t for t in (f.annotation, *typing.get_args(f.annotation)) if isinstance(t, type) and issubclass(t, BaseModel)), None)
+            out += _unknown(inner, v, f"{path}{k}.") if inner else []
+    return sorted(out)
+
+
+def layer_teams(raw: dict) -> dict | None:
+    """Every team's settings with ``team_defaults`` under them and ``team_rules`` over them (decision 127). Returns what a
+    team that isn't in the configuration gets. A team that sets something the rules fix is an error, not quietly overruled:
+    whoever reads its settings must see what happens."""
+    defaults, rules = (raw.get(k) or {} for k in TEAM_LAYERS)
+    if not defaults and not rules:
+        return None
+    for where, layer in ((TEAM_LAYERS[0], defaults), (TEAM_LAYERS[1], rules)):
+        if not isinstance(layer, dict):
+            raise ValueError(f"{where} holds team settings, such as max_session_usd: 50")
+        if bad := [*(["name"] if "name" in layer else []), *_unknown(TeamConfig, layer)]:
+            raise ValueError(f"{where} has settings teams don't: {', '.join(bad)}")
+    raw.setdefault("teams", [{"name": "default"}])
+    if broken := [p for t in raw["teams"] for p in _breaks(rules, t, f"teams.{t.get('name')}")]:
+        raise ValueError(f"{', '.join(broken)}: fixed for every team by team_rules; take it out of the team's settings")
+    if broken := _breaks(rules, defaults, TEAM_LAYERS[0]):
+        raise ValueError(f"{', '.join(broken)}: also in team_rules, with another value")
+    raw["teams"] = [_under(_under(defaults, t), rules) for t in raw["teams"]]
+    return _under(defaults, rules)
+
+
+def check_upstream_hosts(cfg: "Config") -> None:
+    """MERITORDER_UPSTREAM_HOSTS: the hosts this gateway may send requests (and so its credentials) to, comma-separated, with
+    * for any part. It's in the environment because an admin of the console can't change it there."""
+    allowed = [h.strip().lower() for h in os.environ.get("MERITORDER_UPSTREAM_HOSTS", "").split(",") if h.strip()]
+    if not allowed:
+        return
+    urls = [(f"backends.{b.name}.base_url", b.base_url) for b in cfg.backends if b.enabled and b.base_url]
+    for b in cfg.backends:
+        if b.region and not re.fullmatch(r"[A-Za-z0-9-]+", b.region):  # it becomes part of Google's host name
+            raise ValueError(f"backends.{b.name}.region isn't a region")
+    for b in (b for b in cfg.backends if b.enabled and b.serve):
+        urls += [(f"backends.{b.name}.serve", u) for u in (b.serve.static_url, *b.serve.static_urls, b.serve.kubernetes and b.serve.kubernetes.endpoint) if u]
+    urls += [(f"billing.sources.{s.name}.base_url", s.base_url) for s in cfg.billing.sources if s.enabled and s.base_url]
+    urls += [("auth.oidc.issuer", cfg.auth.oidc.issuer)] if cfg.auth.oidc and cfg.auth.oidc.issuer else []
+    urls += [(f"mcp.servers.{s.name}.url", s.url) for s in cfg.mcp.servers if s.enabled]
+    urls += [("compressor.url", cfg.compressor.url)] if cfg.compressor.url else []
+    urls += [("reporting.clickhouse.url", cfg.reporting.clickhouse.url)] if cfg.reporting.clickhouse else []
+    for where, url in urls:
+        host = (urlsplit(url).hostname or "").lower()
+        if not any(fnmatch.fnmatchcase(host, a) for a in allowed):
+            raise ValueError(f"{where} goes to {host or 'no host'}, which isn't in MERITORDER_UPSTREAM_HOSTS; whoever runs the gateway sets that")
+
+
 class Config(BaseModel):
     backends: list[BackendConfig]
     models: list[ModelConfig]
+    # What every team starts from, and what no team can change: both hold team settings (layer_teams, decision 127).
+    team_defaults: dict[str, Any] = {}
+    team_rules: dict[str, Any] = {}
+    _unlisted_team: dict[str, Any] | None = PrivateAttr(default=None)
     teams: list[TeamConfig] = Field(default_factory=lambda: [TeamConfig(name="default")])
     tiers: dict[str, TierConfig] = Field(default_factory=lambda: dict(DEFAULT_TIERS))  # named routes (decision 72)
     baseline_model: str | None = None
@@ -2524,7 +2626,7 @@ class Config(BaseModel):
         for t in self.teams:
             if t.name == "default":
                 return t
-        return TeamConfig(name=name)
+        return TeamConfig(**{**(self._unlisted_team or {}), "name": name})
 
     def tier(self, name: str | None) -> TierConfig | None:
         """A named route (decision 72), unless a model has that name (a model's own name always wins)."""
@@ -2824,11 +2926,14 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
     raw["models"] = _named(raw.get("models"))
     if "teams" in raw:
         raw["teams"] = _named(raw.get("teams"))
+    unlisted = layer_teams(raw)
     if isinstance(raw.get("billing"), dict):
         raw["billing"] = {**raw["billing"], "sources": _named(raw["billing"].get("sources"))}
     if isinstance(raw.get("mcp"), dict):
         raw["mcp"] = {**raw["mcp"], "servers": _named(raw["mcp"].get("servers"))}
     cfg = Config.model_validate(raw)
+    cfg._unlisted_team = unlisted
+    check_upstream_hosts(cfg)
     _disable_unusable_backends(cfg, quiet)
     cfg.config_dir = str(Path(config_dir).resolve())
     catalog = prices_data if prices_data is not None else load_catalog(Path(config_dir) / cfg.prices_file)
@@ -2838,7 +2943,7 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
     pins = catalog.get("tier_pins")
     cfg.tier_pins = {str(k): str(v) for k, v in pins.items()} if isinstance(pins, dict) else {}
     unpriced = []
-    fees = {b.name: b.fee_factor for b in cfg.backends if b.purchase_fee_pct}
+    fees = {b.name: b.fee_factor for b in cfg.backends if b.fee_factor != 1}
     for m in cfg.models:
         if m.context_window is None:
             m.context_window = contexts.get(m.name)

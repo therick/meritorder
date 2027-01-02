@@ -33,6 +33,7 @@ in shadow mode it's recorded with what it would have picked and changes nothing;
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import math
 import random
@@ -190,6 +191,20 @@ def _usd(x: float) -> str:
     if x <= 0:
         return "$0"
     return f"${x:,.{max(2, 1 - math.floor(math.log10(x)))}f}"
+
+
+def in_order(cands: list[Candidate], order: list[str]) -> tuple[list[Candidate], bool]:
+    """Each model's candidates in the order of ``order`` (backend names, with *), then as they were. Which model comes first
+    doesn't change. Also whether the first one did."""
+    def place(c: Candidate) -> int:
+        return next((i for i, name in enumerate(order) if fnmatch.fnmatchcase(c.backend.name, name)), len(order))
+
+    by_model: dict[str, list[Candidate]] = {}
+    for c in cands:
+        by_model.setdefault(c.model.name, []).append(c)
+    nexts = {name: iter(sorted(group, key=place)) for name, group in by_model.items()}
+    out = [next(nexts[c.model.name]) for c in cands]
+    return out, out[0] is not cands[0]
 
 
 class Router:
@@ -1236,11 +1251,21 @@ class Router:
         if len(cands) > 1 and not batch:
             cands, note = self.rank(cands, priority, not probe and (session is None or not session.backend), now)
             reason += note
+        order = team.backend_order if team.backend_order is not None else r.backend_order
+        if order and len(cands) > 1:
+            cands, moved = in_order(cands, order)
+            current = next((c for c in cands if session and session.backend == c.backend.name and c.model.name == session.model), None)
+            if current is not None and current.model is cands[0].model and current.warm:
+                cands.remove(current)  # its prompt cache is there: moving would pay for it again
+                cands.insert(0, current)
+            elif moved:
+                reason += f"; {cands[0].backend.name} comes first in backend_order"
 
         # Stickiness: only move a session off its current backend if it's clearly cheaper.
         if session and session.backend:
             current = next((c for c in cands if c.backend.name == session.backend and c.model.name == session.model), None)
-            if current is not None and current is not cands[0]:
+            settled = bool(order) and current is not None and current.model is cands[0].model  # backend_order decided above
+            if current is not None and current is not cands[0] and not settled:
                 margin = current.spend * r.switch_margin_pct / 100.0 + r.switch_margin_usd
                 if cands[0].ranked_cost + margin >= current.ranked_cost:
                     cands.remove(current)
