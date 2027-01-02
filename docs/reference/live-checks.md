@@ -260,9 +260,12 @@ passed run. rtk's formats were taken from its source, so note its version.
 
 The console's Microsoft sign-in, group mapping and SCIM passed on 8 Dec. What's left:
 
-1. **Device code.** On the Entra app, turn on "Allow public client flows". Run `uv run meritorder login --gateway $GW`.
+1. **Browser.** Run `uv run meritorder login --gateway $GW`, sign in with Microsoft and allow the computer. **Pass:** it
+   prints "Signed in to", `meritorder token` prints an `mo-app-` token, and a model call with it works. Change
+   `expires_at` in `~/.config/meritorder/sign-in.json` to `0`: `meritorder token` prints a new one without a browser.
+2. **Device code.** On the Entra app, turn on "Allow public client flows". Run `uv run meritorder login --device --gateway $GW`.
    **Pass:** it prints "Logged in as <you> (team <team>)", and the key is saved in `~/.config/meritorder/api_key`.
-2. **Entra token as the bearer.** Get a token whose `aud` is the app's client ID, or `auth.oidc.audience`:
+3. **Entra token as the bearer.** Get a token whose `aud` is the app's client ID, or `auth.oidc.audience`:
 
    ```bash
    az account get-access-token --scope api://<client id>/.default --tenant <tenant id>

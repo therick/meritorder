@@ -24,16 +24,28 @@ The `meritorder` command signs you in and writes each tool's config. Install it 
 uv tool install .            # or run `uv run meritorder ...` inside the clone
 ```
 
+Rolling it out to a company? People don't need the CLI, only one file:
+[the sign-in helper](#the-sign-in-helper-for-company-laptops).
+
 ## Sign in or use a key
 
-People sign in; keys are for machines. Coding tools can't do interactive SSO, so `meritorder login` signs you in once
-and saves a short-lived **virtual key** tied to you. Every tool sends that key like any API key.
+People sign in; keys are for machines. `meritorder login` signs you in and your tools get their credential from it.
 
 ```bash
-meritorder login --gateway https://llm.example.com    # SSO (device code), or email and password
+meritorder login --gateway https://llm.example.com    # opens the browser; email and password where there's no SSO
 meritorder use-key <key> --gateway https://llm.example.com   # a key an admin gave you
-meritorder token                                      # print the saved key
+meritorder token                                      # print a credential that works now
 ```
+
+| Sign-in | When | What's kept on the laptop |
+|---|---|---|
+| Browser | The gateway has SSO in the browser. The default there | A token for an hour, renewed without you for 30 days (`auth.agent_sign_in_days`) |
+| Device code (`--device`) | A computer with no browser, or SSO without a browser sign-in | A 30-day key (`auth.oidc.key_ttl_days`) |
+| Email and password | Local accounts | A 30-day key |
+
+**Every one of these acts as a user, even for an admin**, because a coding agent can read it: text an agent picks up from a
+web page shouldn't be able to change your gateway ([decision 123](../decisions/123-laptops-sign-in-with-short-tokens.md)).
+For admin commands, `meritorder login --admin` saves a key with your own role; sign in again without it afterwards.
 
 ```mermaid
 sequenceDiagram
@@ -42,16 +54,18 @@ sequenceDiagram
     participant IdP as Entra, Google or OIDC
     participant G as Gateway
     U->>CLI: meritorder login
-    CLI->>IdP: Device-code sign-in (or email and password to the gateway)
-    IdP-->>CLI: ID token
-    CLI->>G: POST /auth/exchange
-    G-->>CLI: Virtual key for your user, team and role (30 days)
-    CLI->>CLI: Save to ~/.config/meritorder/api_key (mode 600)
+    CLI->>G: Opens the gateway's sign-in in your browser
+    G->>IdP: Your organization's sign-in
+    IdP-->>G: Who you are
+    U->>G: Allow this computer
+    G-->>CLI: A one-hour token and one to renew it
+    Note over CLI,G: Later, for each tool: a fresh token, no browser
 ```
 
-- **Where the key lives.** `~/.config/meritorder/api_key` (under `$XDG_CONFIG_HOME` when set), mode 600, next to
-  `credentials.json` with the gateway URL. The tools read the file at request time, so logging in again rotates the
-  key without touching their configs.
+- **Where it lives.** `~/.config/meritorder/` (under `$XDG_CONFIG_HOME` when set), readable by you alone: `sign-in.json`
+  after a browser sign-in, `api_key` for a key, and `credentials.json` with the gateway URL. Tools ask for the credential
+  when they need it, so signing in again needs no change to their configs.
+- **Signing out.** `meritorder-signin logout`, or My usage → Tools signed in as you, which also lists your other computers.
 - **Which gateway and key a command uses.** `--gateway` and `--key` first, then `MERITORDER_URL` and
   `MERITORDER_API_KEY` from your shell, then what `meritorder login` saved. These commands never read a `.env` in the
   folder you run them in: a repository you cloned can't choose where your key goes.
@@ -60,6 +74,40 @@ sequenceDiagram
   or an Entra token as the bearer token.
 
 How sign-in, roles and keys work for admins: [Access and budgets](access-and-budgets.md).
+
+### The sign-in helper, for company laptops
+
+`src/meritorder/signin.py` is one file that needs only Python 3.9 or later, so IT can read it, sign it and push it with
+their device management, as `/usr/local/bin/meritorder-signin` for example. Nobody has to install the CLI or run a login
+command: the first time a tool needs a credential, the browser opens, and the person signs in and allows that computer.
+
+```bash
+meritorder-signin token --gateway https://llm.example.com   # what tools run: prints a token, and nothing else
+meritorder-signin login | status | logout                   # the same, by hand
+```
+
+- **Several sessions at once** share one sign-in; only one of them renews it, and the others' tokens keep working.
+- **Someone disabled** is cut off at once on the gateway that handles it, and within a minute on the others. Enabling
+  them again doesn't bring the old sign-in back.
+- **A company certificate authority** the system's Python doesn't know: `MERITORDER_CA_FILE=/path/to/ca.pem`.
+- **Windows** needs Python on the laptop, and the helper hasn't been tried there yet.
+
+**Claude Code for everyone.** This prints a `managed-settings.json` for your device management to push. Managed settings
+win over a person's own:
+
+```bash
+meritorder setup claude-code --managed --gateway https://llm.example.com \
+  --helper "/usr/local/bin/meritorder-signin token --gateway https://llm.example.com"
+```
+
+| System | Where it goes |
+|---|---|
+| macOS | `/Library/Application Support/ClaudeCode/managed-settings.json` |
+| Linux and WSL | `/etc/claude-code/managed-settings.json` |
+| Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
+
+If you also use Claude's server-managed settings, put these there instead: they can take precedence over the file. Leave
+out `forceLoginMethod` and `forceLoginOrgUUID`, which ask for a claude.ai sign-in.
 
 ## Claude Code
 
@@ -74,7 +122,7 @@ the old file as `settings.json.bak`:
 | Setting | Value | Why |
 |---|---|---|
 | `env.ANTHROPIC_BASE_URL` | the gateway | Every request goes to Merit Order |
-| `apiKeyHelper` | `cat ~/.config/meritorder/api_key` | Your key, read at request time |
+| `apiKeyHelper` | `meritorder-signin token`, or `cat ~/.config/meritorder/api_key` with a key | Your credential, read at request time |
 | `model` | `auto` | New sessions let Merit Order choose |
 | `env.CLAUDE_CODE_MAX_CONTEXT_TOKENS` | the gateway's window for that model | Otherwise Claude Code assumes 200,000 for `auto` and compacts early |
 | `env.ANTHROPIC_CUSTOM_MODEL_OPTION`, `…_NAME` | `auto`, "auto (Merit Order)" | Adds `auto` to the `/model` picker |

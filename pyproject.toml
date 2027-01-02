@@ -51,6 +51,7 @@ embedder = [
 
 [project.scripts]
 meritorder = "meritorder.cli:main"
+meritorder-signin = "meritorder.signin:main"
 
 [dependency-groups]
 dev = [

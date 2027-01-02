@@ -327,6 +327,10 @@ class Authenticator:
             principal = await self._apply_user_record(principal)
             self._cache[h] = (principal, min(time.time() + 60, float(claims.get("exp", time.time() + 60))))
             return principal
+        if token.startswith("mo-app-"):
+            principal = await self.by_access_token(token)  # a person's own tools, signed in in the browser (decision 123)
+            if principal:
+                return principal
         try:
             return await self.by_key_hash(h)
         except AuthError as e:
@@ -363,6 +367,8 @@ class Authenticator:
         if not row:
             return None
         now = datetime.now(UTC)
+        if (row.get("revoked_at") or row["expires_at"] <= now) and token.startswith("mo-app-"):
+            raise AuthError(401, "this sign-in has ended; run 'meritorder login' again")
         if row.get("revoked_at") or row["expires_at"] <= now:
             raise AuthError(401, "this agent's sign-in has ended; sign in again (claude mcp login <server>, or /mcp in Claude Code; codex mcp login <server>)")
         if row["access_expires_at"] <= now:
@@ -543,15 +549,16 @@ class Authenticator:
         self.forget_user(principal.user_id)  # the record may have changed: the next request reads it again
         return replace(principal, team=record.get("team") or principal.team, role=record.get("role") or principal.role), email
 
-    async def exchange(self, id_token: str) -> dict:
-        """Trade a verified OIDC token for a short-lived Merit Order key."""
+    async def exchange(self, id_token: str, admin: bool = False) -> dict:
+        """Trade a verified OIDC token for a short-lived Merit Order key. It acts as a user, whatever the person's role,
+        unless they ask for their own (``admin``): coding agents hold this key (decision 123)."""
         if not self.oidc:
             raise AuthError(400, "OIDC is not configured on this gateway")
         claims = await self.oidc.verify(id_token)
         principal, email = await self.sign_in(claims)
         # The key is issued as the record says, so it acts as the person does now; a later change to their record can
         # lower it, never raise it.
-        team, role = principal.team, principal.role
+        team, role = principal.team, principal.role if admin else lower_role(principal.role, "user")
         expires = datetime.now(UTC) + timedelta(days=self.cfg.auth.oidc.key_ttl_days)
         key_id, secret = await self.store.create_key(principal.user_id, team, role, name="oidc login", expires_at=expires)
-        return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": email or principal.user_id, "team": team}
+        return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": email or principal.user_id, "team": team, "role": role}

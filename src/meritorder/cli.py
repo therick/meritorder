@@ -85,6 +85,13 @@ def _gateway(args) -> str:
 
 def _key(args) -> str:
     key = getattr(args, "key", None) or os.environ.get("MERITORDER_API_KEY") or _saved().get("api_key")
+    if not key and _saved().get("sign_in") == "browser":
+        from . import signin
+
+        try:
+            return signin.token(_gateway(args), browser=False)
+        except signin.SignInError as e:
+            raise SystemExit(f"{e}".replace("meritorder-signin login", "meritorder login")) from None
     if not key:
         raise SystemExit("no API key: pass --key, set MERITORDER_API_KEY, or run 'meritorder login'")
     return key
@@ -968,6 +975,9 @@ def cmd_login(args) -> None:
         cfg = c.get(f"{gateway}/auth/config").json()
         oidc = cfg.get("oidc")
         local = (cfg.get("local") or {}).get("enabled", False)
+        own_role = {"admin": True} if getattr(args, "admin", False) else {}
+        if cfg.get("browser_login") and not (own_role or getattr(args, "device", False) or getattr(args, "password", False)):
+            return _browser_login(gateway, args)
         if getattr(args, "password", False) or (not oidc and local):
             return _password_login(c, gateway, args)
         if not oidc:
@@ -997,17 +1007,36 @@ def cmd_login(args) -> None:
                 raise SystemExit(f"login failed: {tok.get('error_description') or err}")
         else:
             raise SystemExit("login timed out")
-        resp = c.post(f"{gateway}/auth/exchange", json={"id_token": tok["id_token"]})
+        resp = c.post(f"{gateway}/auth/exchange", json={"id_token": tok["id_token"], **own_role})
         if resp.status_code != 200:
             raise SystemExit(f"key exchange failed: {resp.status_code} {resp.text}")
         result = resp.json()
     _logged_in(gateway, result)
 
 
+def _browser_login(gateway: str, args) -> None:
+    """Sign in at the gateway's console and approve this computer (decision 123): no key is saved, and a token that
+    renews itself for an hour at a time has the role "user"."""
+    from . import signin
+    from .harness import save_browser_sign_in
+
+    try:
+        gateway = signin.clean_gateway(gateway)
+        signin.login(gateway, browser=not getattr(args, "no_browser", False), port=getattr(args, "port", None) or 0, say=print)
+    except signin.SignInError as e:
+        raise SystemExit(f"login failed: {e}") from None
+    save_browser_sign_in(gateway)
+    print(f"\nSigned in to {gateway}.\n")
+    print("Next: `meritorder setup claude-code`, `meritorder setup codex` or `meritorder setup pi` (again, if you set one up with a key).")
+    print("This sign-in acts as a user. For admin commands, use `meritorder login --admin` or an admin key.")
+
+
 def _logged_in(gateway: str, result: dict) -> None:
     save_key(gateway, result["api_key"], {k: v for k, v in result.items() if k != "api_key"})
     print(f"\nLogged in as {result['user']} (team {result['team']}); key expires {result['expires_at'][:10]}.")
     print(f"Key saved to {KEY_FILE}\n")
+    if result.get("role", "user") != "user":
+        print(f"This key has your role, {result['role']}. Don't give it to a coding agent: run `meritorder login` again when you're done.\n")
     print("Next: `meritorder setup pi`, `meritorder setup claude-code` or `meritorder setup codex`.")
 
 
@@ -1017,10 +1046,11 @@ def _password_login(c: httpx.Client, gateway: str, args) -> None:
 
     email = getattr(args, "email", None) or input("Email address: ").strip()
     password = getpass.getpass("Password: ")
-    resp = c.post(f"{gateway}/auth/exchange", json={"email": email, "password": password})
+    own_role = {"admin": True} if getattr(args, "admin", False) else {}
+    resp = c.post(f"{gateway}/auth/exchange", json={"email": email, "password": password, **own_role})
     if resp.status_code == 401 and resp.headers.get("x-meritorder-two-factor") == "required":  # two-factor is on
         code = input("Code from your authenticator app (or a recovery code): ").strip()
-        resp = c.post(f"{gateway}/auth/exchange", json={"email": email, "password": password, "code": code})
+        resp = c.post(f"{gateway}/auth/exchange", json={"email": email, "password": password, "code": code, **own_role})
     if resp.status_code != 200:
         try:
             detail = resp.json().get("detail")
@@ -1051,6 +1081,8 @@ def _keep_key(args, gateway: str, key: str) -> None:
     """The key file the harnesses read: written the first time, and again when --key names a different key (they'd
     otherwise go on sending the old one)."""
     given = getattr(args, "key", None)
+    if not given and saved().get("sign_in") == "browser":
+        return  # the helper keeps a token fresh; a copy saved here would only go stale
     had = KEY_FILE.read_text().strip() if KEY_FILE.exists() else None
     if had is None or (given and given != had):
         save_key(gateway, key)
@@ -1067,10 +1099,29 @@ def cmd_setup(args) -> None:
         raise SystemExit(str(e)) from None
 
 
+def _managed_settings(args, gateway: str, key: str) -> None:
+    """The managed-settings.json IT pushes to every laptop: the gateway, and the helper that signs each person in."""
+    from .harness import claude_code_settings
+
+    if args.harness != "claude-code":
+        raise SystemExit("--managed is for claude-code")
+    model, window = (None if args.model.lower() in ("", "none", "keep") else args.model), None
+    if model and not model.lower().startswith("claude-"):
+        listed = {m["id"]: m for m in _models(gateway, key)}
+        if model not in listed:
+            raise SystemExit(f"'{model}' isn't a model this gateway serves you; choose one of: {', '.join(sorted(listed))}")
+        window = listed[model].get("context_window")
+    helper = args.helper or f"meritorder-signin token --gateway {gateway}"
+    print(json.dumps(claude_code_settings({}, gateway, helper, model, window), indent=2))
+
+
 def _setup(args) -> None:
     from .harness import claude_config_dir, codex_home, write_claude_code, write_codex, write_pi
 
     gateway, key = _gateway(args), _key(args)
+    if args.managed:
+        return _managed_settings(args, gateway, key)
+    by_browser = not getattr(args, "key", None) and saved().get("sign_in") == "browser"
     if args.harness == "pi":
         models = _models(gateway, key)
         path = write_pi(gateway, models)
@@ -1090,7 +1141,8 @@ def _setup(args) -> None:
         home = Path(args.config_dir).expanduser() if args.config_dir else codex_home()
         path = write_codex(gateway, home / "config.toml", model, window)
         _keep_key(args, gateway, key)
-        print(f"Updated {path}: Codex uses the 'meritorder' provider ({gateway.rstrip('/')}/v1, over WebSocket), key read from {KEY_FILE}.")
+        print(f"Updated {path}: Codex uses the 'meritorder' provider ({gateway.rstrip('/')}/v1, over WebSocket), "
+              + ("signed in with meritorder-signin." if by_browser else f"key read from {KEY_FILE}."))
         if model:
             print(f"Sessions start on '{model}'" + (f", with its {window:,}-token context window." if window else "."))
         if home != codex_home():
@@ -1104,7 +1156,8 @@ def _setup(args) -> None:
     config_dir = Path(args.config_dir).expanduser() if args.config_dir else claude_config_dir()
     path = write_claude_code(gateway, config_dir / "settings.json", model, window)
     _keep_key(args, gateway, key)
-    print(f"Updated {path}: ANTHROPIC_BASE_URL={gateway}, apiKeyHelper reads {KEY_FILE}.")
+    source = "apiKeyHelper runs meritorder-signin" if by_browser else f"apiKeyHelper reads {KEY_FILE}"
+    print(f"Updated {path}: ANTHROPIC_BASE_URL={gateway}, {source}.")
     if model is None:
         print("Claude Code keeps its own model names (claude-sonnet-*, claude-opus-*, ...): each goes to that model.")
     elif window:
@@ -1613,6 +1666,12 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--gateway")
     lg.add_argument("--password", action="store_true", help="sign in with your email address and password even where SSO is set up")
     lg.add_argument("--email", help="your email address (asked for if not given)")
+    lg.add_argument("--device", action="store_true", help="SSO with a code typed in any browser, and a 30-day key saved here "
+                    "(for a computer with no browser)")
+    lg.add_argument("--admin", action="store_true", help="a key with your own role, for admin commands; without it the "
+                    "sign-in acts as a user, so a coding agent never holds admin rights")
+    lg.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening it")
+    lg.add_argument("--port", type=int, help="the local port the browser comes back to (default: a free one)")
     lg.set_defaults(func=cmd_login)
 
     uk = sub.add_parser("use-key", help="save an API key an admin gave you")
@@ -1632,6 +1691,9 @@ def main(argv: list[str] | None = None) -> None:
                     help="claude-code, codex: the model sessions start on (default: auto; 'none' keeps the harness's own)")
     st.add_argument("--config-dir", help="claude-code: the settings folder (default: $CLAUDE_CONFIG_DIR or ~/.claude); "
                     "codex: the folder of config.toml (default: $CODEX_HOME or ~/.codex)")
+    st.add_argument("--managed", action="store_true", help="claude-code: print the managed-settings.json to push to every laptop, and change nothing")
+    st.add_argument("--helper", help="with --managed: the command that prints each person's token "
+                    "(default: meritorder-signin token --gateway <gateway>)")
     st.set_defaults(func=cmd_setup)
 
     ex = sub.add_parser("export", help="export per-request ledger rows (no content) to a file or s3://bucket/key")

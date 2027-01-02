@@ -84,7 +84,7 @@ async def test_a_key_a_lead_minted_stays_a_user_key_when_its_person_becomes_an_a
     r = await client.post("/v1/admin/keys", json={"user": "oid-boss", "role": "user"}, headers=auth(LEAD_KEY))
     assert r.status_code == 201 and r.json()["role"] == "user", r.text
     leads_copy = r.json()["api_key"]
-    r = await client.post("/auth/exchange", json={"id_token": token({"oid": "oid-boss", "groups": ["g-admins"]})})
+    r = await client.post("/auth/exchange", json={"id_token": token({"oid": "oid-boss", "groups": ["g-admins"]}), "admin": True})
     assert r.status_code == 200, r.text
     assert (await durable.store.get_user("oid-boss"))["role"] == "admin"
     durable.authn.forget_user("oid-boss")
@@ -102,7 +102,7 @@ async def test_a_sign_in_key_takes_the_role_an_admin_pinned(idp, oidc_cfg, clien
     durable.authn = Authenticator(durable.cfg, durable.store)
     await durable.store.upsert_user("oid-alice", "eng", "user")
     await durable.store.update_user("oid-alice", role="team_lead")  # pinned: the mappings say user
-    r = await client.post("/auth/exchange", json={"id_token": token()})
+    r = await client.post("/auth/exchange", json={"id_token": token(), "admin": True})
     assert r.status_code == 200
     assert (await durable.authn.authenticate(auth(r.json()["api_key"]))).role == "team_lead"
 

@@ -414,6 +414,12 @@ class ConfigConflict(Exception):
         self.base, self.current = base, current
 
 
+def _as_found(grant: dict, access_hash: str) -> dict:
+    if grant["access_hash"] != access_hash:
+        grant["access_expires_at"] = grant["prev_access_expires_at"]
+    return grant
+
+
 class MemoryStore(MemoryBatches, MemoryStored):
     kind = "memory"
 
@@ -655,24 +661,30 @@ class MemoryStore(MemoryBatches, MemoryStored):
         self.__dict__.setdefault("grants", {})[gid] = {
             "id": gid, "user_id": user_id, "team": team, "role": role, "client_id": client_id, "client_name": client_name,
             "access_hash": access_hash, "refresh_hash": refresh_hash, "access_expires_at": access_expires_at, "expires_at": expires_at,
-            "created_at": datetime.now(UTC), "last_used_at": None, "revoked_at": None}
+            "created_at": datetime.now(UTC), "last_used_at": None, "revoked_at": None, "prev_access_hash": None,
+            "prev_access_expires_at": None}
         return gid
 
     async def find_grant(self, access_hash: str) -> dict | None:
+        """The sign-in with this access token: its current one, or the one before it (``access_expires_at`` is then that
+        token's own)."""
         for g in self.__dict__.setdefault("grants", {}).values():
-            if g["access_hash"] == access_hash:
+            if access_hash in (g["access_hash"], g["prev_access_hash"]):
                 g["last_used_at"] = datetime.now(UTC)
-                return dict(g)
+                return _as_found(dict(g), access_hash)
         return None
 
     async def refresh_grant(self, refresh_hash: str, access_hash: str, new_refresh_hash: str, access_expires_at: datetime,
-                            client_id: str | None = None) -> dict | None:
+                            client_id: str | None = None, keep_previous: bool = False) -> dict | None:
         """Replaces a live sign-in's tokens if ``refresh_hash`` is its current refresh token (and, when ``client_id`` is
-        given, it was issued to that client: a refused call must not spend the token); the row as it is now."""
+        given, it was issued to that client: a refused call must not spend the token); the row as it is now.
+        ``keep_previous``: the access token this replaces works until it would have expired."""
         now = datetime.now(UTC)
         for g in self.__dict__.setdefault("grants", {}).values():
             if g["refresh_hash"] == refresh_hash and g["revoked_at"] is None and g["expires_at"] > now \
                     and client_id in (None, g["client_id"]):
+                g.update(prev_access_hash=g["access_hash"] if keep_previous else None,
+                         prev_access_expires_at=g["access_expires_at"] if keep_previous else None)
                 g.update(access_hash=access_hash, refresh_hash=new_refresh_hash, access_expires_at=min(access_expires_at, g["expires_at"]),
                          last_used_at=now)
                 return dict(g)
@@ -1800,11 +1812,19 @@ CREATE TABLE IF NOT EXISTS load_tests (
 CREATE INDEX IF NOT EXISTS load_tests_created ON load_tests (created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS load_tests_one_active ON load_tests ((true)) WHERE status IN ('queued', 'running', 'cancelling');
 """
+# A sign-in that reaches models (decision 123) is shared by every session on a laptop, so the access token a refresh
+# replaces works until it would have expired.
+SCHEMA_V33 = """
+ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_access_hash text;
+ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_access_expires_at timestamptz;
+CREATE INDEX IF NOT EXISTS oauth_grants_prev ON oauth_grants (prev_access_hash) WHERE prev_access_hash IS NOT NULL;
+"""
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
-              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32)]
+              (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32),
+              (33, SCHEMA_V33)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
 LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
@@ -2199,19 +2219,22 @@ class PostgresStore(PostgresBatches, PostgresStored):
 
     async def find_grant(self, access_hash: str) -> dict | None:
         async with self.pool.acquire() as c:
-            row = await c.fetchrow("SELECT * FROM oauth_grants WHERE access_hash=$1", access_hash)
+            row = await c.fetchrow("SELECT * FROM oauth_grants WHERE access_hash=$1 OR prev_access_hash=$1", access_hash)
             if row:
                 await c.execute("""UPDATE oauth_grants SET last_used_at=now()
                                    WHERE id=$1 AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')""", row["id"])
-        return dict(row) if row else None
+        return _as_found(dict(row), access_hash) if row else None
 
-    async def refresh_grant(self, refresh_hash, access_hash, new_refresh_hash, access_expires_at, client_id=None) -> dict | None:
+    async def refresh_grant(self, refresh_hash, access_hash, new_refresh_hash, access_expires_at, client_id=None,
+                            keep_previous=False) -> dict | None:
         async with self.pool.acquire() as c:
             row = await c.fetchrow("""UPDATE oauth_grants SET access_hash=$2, refresh_hash=$3, access_expires_at=least($4, expires_at),
-                                                             last_used_at=now()
+                                                             last_used_at=now(),
+                                                             prev_access_hash=CASE WHEN $6 THEN access_hash END,
+                                                             prev_access_expires_at=CASE WHEN $6 THEN access_expires_at END
                                       WHERE refresh_hash=$1 AND revoked_at IS NULL AND expires_at > now()
                                         AND ($5::text IS NULL OR client_id=$5) RETURNING *""",
-                                   refresh_hash, access_hash, new_refresh_hash, access_expires_at, client_id)
+                                   refresh_hash, access_hash, new_refresh_hash, access_expires_at, client_id, keep_previous)
         return dict(row) if row else None
 
     async def list_grants(self, user_id: str) -> list[dict]:

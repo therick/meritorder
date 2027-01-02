@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import stat
+import sys
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "meritorder"
@@ -33,7 +35,8 @@ def write_private(path: Path, text: str, mode: int = 0o600) -> None:
     one that was there with a wider mode is narrowed before the text goes in."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
-        os.fchmod(fd, mode)
+        if hasattr(os, "fchmod"):  # not on Windows before Python 3.13, where the folder's own permissions decide
+            os.fchmod(fd, mode)
         os.write(fd, text.encode())
     finally:
         os.close(fd)
@@ -70,8 +73,20 @@ def _json_object(path: Path) -> dict:
     return data
 
 
-def key_command() -> str:
-    return f"!cat {shlex.quote(str(KEY_FILE))}"
+def helper_argv(gateway: str) -> list[str]:
+    """The command that prints the credential a tool should send: the saved key, or after a browser sign-in
+    (`meritorder login`, decision 123) the helper that keeps a short-lived token fresh."""
+    if saved().get("sign_in") == "browser":
+        beside = Path(sys.executable).with_name("meritorder-signin")
+        return [str(beside) if beside.exists() else shutil.which("meritorder-signin") or "meritorder-signin",
+                "token", "--gateway", gateway.rstrip("/")]
+    return ["cat", str(KEY_FILE)]
+
+
+def save_browser_sign_in(gateway: str) -> None:
+    """Which gateway, and that its credential comes from the helper: no key is kept."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    write_private(CREDENTIALS, json.dumps({"gateway": gateway, "sign_in": "browser"}, indent=2))
 
 
 def pi_provider(gateway: str, models: list[dict]) -> dict:
@@ -92,7 +107,7 @@ def pi_provider(gateway: str, models: list[dict]) -> dict:
         "name": "Merit Order",
         "baseUrl": f"{gateway.rstrip('/')}/v1",
         "api": "openai-completions",
-        "apiKey": key_command(),
+        "apiKey": "!" + shlex.join(helper_argv(gateway)),
         "authHeader": True,
         "compat": {
             # Send pi's session id as x-session-id: Merit Order keeps each session on the
@@ -209,8 +224,8 @@ def codex_config(gateway: str, existing: str = "", model: str | None = "auto", c
         "supports_websockets = true",
         "",
         f"[model_providers.{CODEX_PROVIDER}.auth]",
-        f"command = {q('cat')}",
-        f"args = [{q(str(KEY_FILE))}]",
+        f"command = {q(helper_argv(gateway)[0])}",
+        f"args = [{', '.join(q(a) for a in helper_argv(gateway)[1:])}]",
     ]
     while top and not top[-1].strip():
         top.pop()
@@ -273,12 +288,20 @@ def write_claude_code(gateway: str, settings_path: Path | None = None, model: st
     data = _json_object(path)
     if path.exists():
         backup(path, ".json.bak")
+    claude_code_settings(data, gateway, shlex.join(helper_argv(gateway)), model, context_tokens)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    return path
+
+
+def claude_code_settings(data: dict, gateway: str, helper: str, model: str | None, context_tokens: int | None) -> dict:
+    """Merit Order's entries in Claude Code settings: a person's own, or the managed settings IT pushes."""
     env = data.setdefault("env", {})
     env["ANTHROPIC_BASE_URL"] = gateway.rstrip("/")
     # Behind a custom URL Claude Code leaves out its request-class header unless asked: Merit Order uses it to give
     # side requests and compaction summaries a lower level (routing.request_class_levels).
     env["CLAUDE_CODE_GATEWAY_HINT_HEADERS"] = "1"
-    data["apiKeyHelper"] = f"cat {shlex.quote(str(KEY_FILE))}"
+    data["apiKeyHelper"] = helper
     if model:
         data["model"] = model
         if model.lower().startswith("claude-"):
@@ -292,6 +315,4 @@ def write_claude_code(gateway: str, settings_path: Path | None = None, model: st
                 env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(int(context_tokens))
             else:
                 env.pop("CLAUDE_CODE_MAX_CONTEXT_TOKENS", None)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n")
-    return path
+    return data

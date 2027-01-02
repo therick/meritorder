@@ -167,6 +167,7 @@ What operators notice, and what would make us revisit it.
 | 116 | [Whether compression helps is measured by holding sessions out at random](116-compression-measured-by-a-holdout.md) | Accepted |
 | 121 | [A long result is cut only when that takes out at least a quarter of it](121-only-cut-what-saves-a-quarter.md) | Accepted |
 | 122 | [A cheap model picks which lines of long output to keep, and never rewrites them](122-a-cheap-model-picks-the-lines.md) | Accepted |
+| 123 | [Laptops sign in through the gateway's console and hold an hour's token with a user's rights](123-laptops-sign-in-with-short-tokens.md) | Accepted |
 
 ## Evals
 

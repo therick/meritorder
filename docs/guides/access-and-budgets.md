@@ -15,7 +15,7 @@ get a 401.
 | Client | How it authenticates |
 |---|---|
 | People in the console | Their account: a password kept here, or SSO ([below](#signing-in-to-the-console)) |
-| People with agents (Claude Code, Codex, pi) | `meritorder login`, which saves a short-lived virtual key |
+| People with agents (Claude Code, Codex, pi) | `meritorder login` or the sign-in helper: a one-hour token that renews itself, or a 30-day key. Either acts as a user |
 | Services and apps | A key from `meritorder keys create`, or an Entra token as the bearer token |
 | Local dev and quickstart | `MERITORDER_DEV_KEY`, a static admin key from the environment, until the first admin account exists |
 
@@ -31,7 +31,7 @@ People sign in to the console as themselves and get a session. Keys are for harn
 
 | | Small team, no identity provider | Organization with Entra or Google |
 |---|---|---|
-| How people sign in | Email address and a password kept here; `meritorder login` asks for them | "Sign in with Microsoft / Google / your organization"; `meritorder login` uses device code |
+| How people sign in | Email address and a password kept here; `meritorder login` asks for them | "Sign in with Microsoft / Google / your organization"; `meritorder login` opens the same sign-in (or `--device` for a code) |
 | How they join | An invite link from an admin or team lead (People → Invite someone) | The first time they sign in, or when SCIM provisions them |
 | Forgotten password | An admin's or lead's reset link (People → Password link) | Their identity provider |
 | Leaving | Disable them on the People page | Disable or remove them in the identity provider (with SCIM, at once) |
@@ -139,7 +139,7 @@ One Entra application does sign-in and SCIM:
 4. If users can't consent to apps in your tenant, **Grant admin consent** for Microsoft Graph's `openid`, `profile`,
    `email` and `offline_access`, or people see "Need admin approval".
 5. For the console button, register the redirect URI ([SSO in the browser](#sso-in-the-browser)). For
-   `meritorder login`, turn on Authentication → "Allow public client flows".
+   `meritorder login --device`, turn on Authentication → "Allow public client flows". The browser sign-in doesn't need it.
 
 Then map group object IDs to teams and roles in `auth.oidc` (`team_from_groups`, `role_from_groups`). A person's
 record is keyed by their object ID (`oid`); the email shown is `preferred_username`, since Entra sends no `email` for
@@ -233,7 +233,7 @@ Setup:
    [Google Groups](#google-groups) example. A key with `@` in the middle is one address; `@example.com` or
    `example.com` is a domain. Matching ignores case and applies only to an `email` the token marks verified.
 
-5. People run `meritorder login`, open `https://www.google.com/device` and enter the code.
+5. People run `meritorder login --device`, open `https://www.google.com/device` and enter the code.
 
 **Refusals.** An account outside `hosted_domains` gets 403 "sign-in is limited to accounts in example.com"; an
 unverified address gets 403 "this account's email address isn't verified". Both apply to a Google ID token sent

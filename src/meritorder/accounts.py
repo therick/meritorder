@@ -725,12 +725,15 @@ async def password_sign_in(gateway, request: Request, email: str, password: str,
     return user, cap
 
 
-async def password_key(gateway, request: Request, email: str, password: str, code: str | None = None) -> dict:
+async def password_key(gateway, request: Request, email: str, password: str, code: str | None = None, admin: bool = False) -> dict:
     """`meritorder login` on a gateway with local accounts: the password signs in, and the person gets a short-lived key
-    (``auth.oidc.key_ttl_days``, or 30 days) for their harnesses, as with SSO's device login."""
+    (``auth.oidc.key_ttl_days``, or 30 days) for their harnesses, as with SSO's device login: one that acts as a user, unless
+    they ask for their own role (``admin``)."""
     user, cap = await password_sign_in(gateway, request, email, password, code)
     role = lower_role(user["role"], cap) if cap else user["role"]
+    role = role if admin else lower_role(role, "user")
     days = gateway.cfg.auth.oidc.key_ttl_days if gateway.cfg.auth.oidc else 30
     expires = datetime.now(UTC) + timedelta(days=days)
     key_id, secret = await gateway.store.create_key(user["id"], user["team"], role, name="password login", expires_at=expires)
-    return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": user.get("email") or user["id"], "team": user["team"]}
+    return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": user.get("email") or user["id"], "team": user["team"],
+            "role": role}

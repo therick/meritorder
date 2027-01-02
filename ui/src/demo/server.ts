@@ -278,7 +278,7 @@ function csv(rows: Json[]): string {
 
 type Route = [string, RegExp, (m: RegExpMatchArray, q: Params, body: Json) => Answer];
 
-let demoAgents = [{ id: "agt_demo01", client: "Claude Code (github)", created_at: new Date(Date.now() - 6 * 864e5).toISOString(),
+let demoAgents = [{ id: "agt_demo01", client: "Claude Code (github)", scope: "mcp", created_at: new Date(Date.now() - 6 * 864e5).toISOString(),
   last_used_at: new Date(Date.now() - 2 * 36e5).toISOString(), expires_at: new Date(Date.now() + 24 * 864e5).toISOString() }];
 
 const routes: Route[] = [

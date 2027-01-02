@@ -20,6 +20,10 @@ each use, and the sign-in ends ``auth.agent_sign_in_days`` after it was approved
 sign-in acts as its person: their record's team, and the lower of its role and the role they had when they approved it.
 Disabling the person, changing their password or two-factor, or signing them out everywhere ends it.
 
+A program that registers with the scope ``models`` (`meritorder login`, decision 123) gets a sign-in for the whole API
+instead: ``mo-app-…`` tokens that work like the person's own key, always with the role ``user``, so a laptop never holds
+admin rights. The scope is in the client_id, and the token's prefix says which kind it is.
+
 Redirect URIs must be loopback (http://localhost, 127.0.0.1 or [::1], any port, RFC 8252): the code then only ever
 reaches a program on the person's own computer. Claude Code and Codex both listen there.
 """
@@ -51,6 +55,8 @@ ACCESS_SECONDS = 3600
 REQUEST_SECONDS = 600  # an authorization request waiting for the person, and a code waiting for the agent
 CLIENT_PREFIX = "mcp-client."
 SCOPE = "mcp"
+MODELS = "models"  # a person's own tools: the API as them, with the role "user"
+PREFIXES = {SCOPE: (ACCESS_PREFIX, REFRESH_PREFIX), MODELS: ("mo-app-", "mo-appr-")}
 LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
 SIGNED_IN_BY = {"password", "sso"}  # console sessions that may approve an agent (not one opened with a key)
 
@@ -78,10 +84,20 @@ def redirect_matches(registered: list[str], given: str) -> bool:
     return is_loopback(given) and any(_without_port(r) == _without_port(given) for r in registered)
 
 
-def client_id_for(name: str, redirect_uris: list[str]) -> str:
+def scope_of(client_id: str) -> str:
+    return (parse_client(client_id) or {}).get("scope", SCOPE)
+
+
+def new_tokens(scope: str) -> tuple[str, str]:
+    access, refresh = PREFIXES[scope]
+    return access + secrets.token_urlsafe(32), refresh + secrets.token_urlsafe(32)
+
+
+def client_id_for(name: str, redirect_uris: list[str], scope: str = SCOPE) -> str:
     """A registration is kept in the client_id itself, so registering stores nothing. It's not a secret and needs no
     signature: what it holds (a name, loopback URIs) is only what the agent said, and is checked on each use."""
-    return CLIENT_PREFIX + _b64url(json.dumps({"n": name, "r": redirect_uris}, separators=(",", ":")).encode())
+    d = {"n": name, "r": redirect_uris} | ({"s": scope} if scope != SCOPE else {})
+    return CLIENT_PREFIX + _b64url(json.dumps(d, separators=(",", ":")).encode())
 
 
 def parse_client(client_id: str) -> dict | None:
@@ -95,7 +111,10 @@ def parse_client(client_id: str) -> dict | None:
     if not isinstance(d, dict) or not isinstance(d.get("n"), str) or not isinstance(d.get("r"), list):
         return None
     uris = [u for u in d["r"] if isinstance(u, str) and is_loopback(u)]
-    return {"name": d["n"][:100] or "An agent", "redirect_uris": uris} if uris else None
+    scope = d.get("s", SCOPE)
+    if not uris or scope not in PREFIXES:
+        return None
+    return {"name": d["n"][:100] or "An agent", "redirect_uris": uris, "scope": scope}
 
 
 def public_base(request: Request) -> str:
@@ -164,7 +183,7 @@ def build_oauth_router(gateway) -> APIRouter:
                 "registration_endpoint": f"{base}/oauth/register", "revocation_endpoint": f"{base}/oauth/revoke",
                 "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                 "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"],
-                "revocation_endpoint_auth_methods_supported": ["none"], "scopes_supported": [SCOPE],
+                "revocation_endpoint_auth_methods_supported": ["none"], "scopes_supported": list(PREFIXES),
                 "authorization_response_iss_parameter_supported": True}
 
     # ------------------------------------------------------------------ registration
@@ -188,10 +207,12 @@ def build_oauth_router(gateway) -> APIRouter:
         if not isinstance(grants, list) or "authorization_code" not in grants or set(grants) - {"authorization_code", "refresh_token"}:
             return _oauth_error("invalid_client_metadata", "grant_types may be authorization_code and refresh_token")
         name = str(body.get("client_name") or "An agent").strip()[:100] or "An agent"
-        cid = client_id_for(name, uris)
+        # Only "models" alone asks for the API: an MCP agent that names every scope it reads about still gets MCP's.
+        scope = MODELS if str(body.get("scope") or "").split() == [MODELS] else SCOPE
+        cid = client_id_for(name, uris, scope)
         return JSONResponse({"client_id": cid, "client_id_issued_at": int(datetime.now(UTC).timestamp()), "client_name": name,
                              "redirect_uris": uris, "grant_types": ["authorization_code", "refresh_token"],
-                             "response_types": ["code"], "token_endpoint_auth_method": "none", "scope": SCOPE},
+                             "response_types": ["code"], "token_endpoint_auth_method": "none", "scope": scope},
                             status_code=201, headers={"cache-control": "no-store"})
 
     # ------------------------------------------------------------------ authorization
@@ -250,7 +271,7 @@ def build_oauth_router(gateway) -> APIRouter:
         p = await signed_in(request)
         _, req = await pending(body.id)
         u = urlsplit(req["redirect_uri"])
-        return {"client": req["name"], "returns_to": f"{u.hostname}:{u.port}" if u.port else u.hostname, "user": p.user_id,
+        return {"client": req["name"], "scope": scope_of(req["client_id"]), "returns_to": f"{u.hostname}:{u.port}" if u.port else u.hostname, "user": p.user_id,
                 "team": p.team, "days": days()}
 
     @router.post("/auth/oauth/decide")
@@ -264,21 +285,21 @@ def build_oauth_router(gateway) -> APIRouter:
         await gateway.state.set_json(key, {"used": True}, ttl=REQUEST_SECONDS)
         base = public_base(request)
         if not body.allow:
-            log.info("%s denied an MCP sign-in for %s", p.user_id, req["name"])
+            log.info("%s denied a sign-in (%s) for %s", p.user_id, scope_of(req["client_id"]), req["name"])
             return {"redirect": _with_query(req["redirect_uri"], {"error": "access_denied", "error_description": "the person denied it",
                                                                   "state": req.get("state"), "iss": base})}
         code = secrets.token_urlsafe(32)
         await gateway.state.set_json(f"oauth-code:{hash_key(code)}", {
-            "user_id": p.user_id, "team": p.team, "role": p.role, "client_id": req["client_id"], "name": req["name"],
+            "user_id": p.user_id, "team": p.team, "role": "user" if scope_of(req["client_id"]) == MODELS else p.role, "client_id": req["client_id"], "name": req["name"],
             "redirect_uri": req["redirect_uri"], "challenge": req["challenge"]}, ttl=REQUEST_SECONDS)
-        log.info("%s approved an MCP sign-in for %s", p.user_id, req["name"])
+        log.info("%s approved a sign-in (%s) for %s", p.user_id, scope_of(req["client_id"]), req["name"])
         return {"redirect": _with_query(req["redirect_uri"], {"code": code, "state": req.get("state"), "iss": base})}
 
     # ------------------------------------------------------------------ tokens
 
-    def tokens(access: str, refresh: str) -> JSONResponse:
+    def tokens(access: str, refresh: str, scope: str) -> JSONResponse:
         return JSONResponse({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh,
-                             "scope": SCOPE}, headers={"cache-control": "no-store", "pragma": "no-cache"})
+                             "scope": scope}, headers={"cache-control": "no-store", "pragma": "no-cache"})
 
     @router.post("/oauth/token", include_in_schema=False)
     async def token(request: Request):
@@ -304,33 +325,40 @@ def build_oauth_router(gateway) -> APIRouter:
             user = await gateway.store.get_user(got["user_id"])
             if user and user.get("disabled_at"):
                 return _oauth_error("invalid_grant", "this account is disabled")
-            access, refresh = ACCESS_PREFIX + secrets.token_urlsafe(32), REFRESH_PREFIX + secrets.token_urlsafe(32)
+            scope = scope_of(got["client_id"])
+            access, refresh = new_tokens(scope)
             now = datetime.now(UTC)
             await gateway.store.create_grant(
                 user_id=got["user_id"], team=got["team"], role=got["role"], client_id=got["client_id"], client_name=got["name"],
                 access_hash=hash_key(access), refresh_hash=hash_key(refresh), access_expires_at=now + timedelta(seconds=ACCESS_SECONDS),
                 expires_at=now + timedelta(days=days()))
-            return tokens(access, refresh)
+            return tokens(access, refresh, scope)
         if grant == "refresh_token":
             refresh = f.get("refresh_token") or ""
-            access, new_refresh = ACCESS_PREFIX + secrets.token_urlsafe(32), REFRESH_PREFIX + secrets.token_urlsafe(32)
+            scope = MODELS if refresh.startswith(PREFIXES[MODELS][1]) else SCOPE
+            access, new_refresh = new_tokens(scope)
             # The client is checked in the same statement that rotates: a call naming another client is refused without
             # spending the refresh token (the agent it belongs to can still use it).
             row = await gateway.store.refresh_grant(hash_key(refresh), hash_key(access), hash_key(new_refresh),
                                                     datetime.now(UTC) + timedelta(seconds=ACCESS_SECONDS),
-                                                    client_id=f.get("client_id") or None) if refresh else None
+                                                    client_id=f.get("client_id") or None,
+                                                    keep_previous=scope == MODELS) if refresh else None
             if not row:
                 return _oauth_error("invalid_grant", "this sign-in has ended, or the refresh token was issued to another client; "
                                                      "sign in again")
             gateway.authn.forget(f"oauth:{row['id']}")
-            return tokens(access, new_refresh)
+            user = await gateway.store.get_user(row["user_id"])
+            if user and user.get("disabled_at"):  # ended for good: enabling them again doesn't bring it back
+                await gateway.store.revoke_grant(row["id"], row["user_id"])
+                return _oauth_error("invalid_grant", "this account is disabled")
+            return tokens(access, new_refresh, scope)
         return _oauth_error("unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
 
     @router.post("/oauth/revoke", include_in_schema=False)
     async def revoke(request: Request):
         form = await request.form()
         tok = str(form.get("token") or "")
-        if tok.startswith((ACCESS_PREFIX, REFRESH_PREFIX)):
+        if tok.startswith(tuple(p for pair in PREFIXES.values() for p in pair)):
             gid = await gateway.store.revoke_grant_by_token(hash_key(tok))
             if gid:
                 gateway.authn.forget(f"oauth:{gid}")
@@ -346,7 +374,7 @@ def build_oauth_router(gateway) -> APIRouter:
             raise HTTPException(e.status, e.message)
         now = datetime.now(UTC)
         rows = [g for g in await gateway.store.list_grants(p.user_id) if not g.get("revoked_at") and g["expires_at"] > now]
-        return {"agents": [{"id": g["id"], "client": g["client_name"], "created_at": g["created_at"].isoformat(),
+        return {"agents": [{"id": g["id"], "client": g["client_name"], "scope": scope_of(g["client_id"]), "created_at": g["created_at"].isoformat(),
                             "last_used_at": g["last_used_at"].isoformat() if g.get("last_used_at") else None,
                             "expires_at": g["expires_at"].isoformat()} for g in sorted(rows, key=lambda g: g["created_at"], reverse=True)],
                 "days": days()}

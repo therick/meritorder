@@ -823,10 +823,10 @@ export const auth = {
   agentDecide: (id: string, allow: boolean) => post<{ redirect: string }>("/auth/oauth/decide", { id, allow }),
 };
 
-/** An agent asking to sign in to the MCP gateway as you. */
-export type AgentRequest = { client: string; returns_to: string; user: string; team: string; days: number };
-/** An agent signed in to the MCP gateway as you (GET /v1/me/agents). */
-export type AgentSignIn = { id: string; client: string; created_at: string; last_used_at: string | null; expires_at: string };
+/** A tool asking to sign in as you: to MCP servers, or to the whole API as a user. */
+export type AgentRequest = { client: string; scope: "mcp" | "models"; returns_to: string; user: string; team: string; days: number };
+/** A tool signed in as you (GET /v1/me/agents). */
+export type AgentSignIn = { id: string; client: string; scope: "mcp" | "models"; created_at: string; last_used_at: string | null; expires_at: string };
 
 export class Api {
   /** `key`: only the demo passes one. The console itself is signed in by its session cookie. */
