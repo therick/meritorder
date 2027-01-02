@@ -75,8 +75,9 @@ SDKs are in [Connect your tools](docs/guides/connect-your-tools.md).
 | Routing | Levels from the work, benchmark scores, cheapest route for the session, expected total cost, failover, learned router (opt-in) |
 | GPUs | Break-even controller; vLLM on SkyPilot, Kubernetes (KServe or llm-d) or static servers; replica affinity |
 | Savings | Prompt caching, sticky sessions, cache-safe compression, batch prices, reasoning effort by level, response cache |
-| Identity | Local accounts or SSO (Entra, Google, OIDC), SCIM, virtual keys, roles |
+| Identity | Local accounts or SSO (Entra, Google, OIDC), SCIM, one-hour sign-ins for laptops, virtual keys, roles |
 | Spend | Budgets, rate limits, per-session and per-request caps, GPU caps, all on the console's Controls page |
+| Running it for a company | Kill switches, an audit trail, settings for every team, cost centers, an [eight-step rollout guide](docs/guides/enterprise-rollout.md) |
 | Reporting | Ledger with savings by cause, bill checks, CSV/Parquet export, Prometheus, OpenTelemetry, ClickHouse |
 | Security | Secret scanning, input normalization, risky tool calls held back, moderation, audit, MCP gateway: opt-in, shadow first |
 | Deployment | Docker Compose, Helm chart, signed multi-arch images |
@@ -87,7 +88,7 @@ SDKs are in [Connect your tools](docs/guides/connect-your-tools.md).
 > **Pre-production: version 0.1.0.** Everything above is built and tested in CI, but most of it only against mocks
 > of each provider's API. Checked live so far: OpenRouter, Anthropic and OpenAI, Claude Code sessions, the Compose
 > stack, GPUs on a local kind cluster, and one SkyPilot replica on Lambda. Set an organization budget before you send
-> real traffic. Details: [what's verified](docs/reference/status.md). Version 0.2.0 comes once the live checks pass
+> real traffic. It's ready for a pilot with a few people, not for a whole company. Details: [what's verified](docs/reference/status.md). Version 0.2.0 comes once the live checks pass
 > ([ROADMAP.md](ROADMAP.md)).
 
 ## Development

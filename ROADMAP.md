@@ -91,6 +91,18 @@ Treat 0.1.0 as pre-production: try it on the mock backends first, and set an org
 - [ ] Load against Redis and Postgres over a real network.
 - [ ] ClickHouse at hundreds of millions of rows, on ClickHouse Cloud and replicated clusters.
 
+## Next: a pilot
+
+What a company needs for a pilot is built ([Roll out to a company](docs/guides/enterprise-rollout.md)). Still to try, and
+what comes before everyone uses it:
+
+- [ ] The Helm chart on a real AKS cluster, with a restore and a rollback.
+- [ ] The sign-in helper on Windows, and pushed by a device manager.
+- [ ] Department and cost center from a real Entra tenant.
+- [ ] The worker and the reports at a whole company's volume.
+- [ ] An outside security review.
+- [ ] Postgres and Redis sign-in with Entra or IAM.
+
 ## Next: request security
 
 Every layer is built, opt-in per team, and starts in shadow mode. What's left is running them on real traffic, and
