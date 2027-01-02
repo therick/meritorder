@@ -1097,6 +1097,7 @@ def _password_login(c: httpx.Client, gateway: str, args) -> None:
 
 
 def _admin_call(args, method: str, path: str, body: dict | None = None) -> dict:
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # the output is the answer, and may be piped
     r = httpx.request(method, f"{_gateway(args)}{path}", json=body, headers={"authorization": f"Bearer {_key(args)}"}, timeout=30)
     if r.status_code >= 400:
         try:
