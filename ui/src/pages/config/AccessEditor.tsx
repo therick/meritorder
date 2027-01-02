@@ -142,7 +142,7 @@ export function AccessEditor({ draft, setDraft, teamNames }: { draft: Doc; setDr
             </Group>
           ))}
         </Stack>
-        {keys.some((k) => k.role === "admin") && <Alert mt="sm" color="gray" variant="light">Keep at least one admin key, or you can lock yourself out of this page.</Alert>}
+        {keys.some((k) => k.role === "admin") && <Alert mt="sm" color="gray" variant="light">An admin key here never expires. Once an admin can sign in with an account, remove it. Check that first, or you lock yourself out of this page.</Alert>}
       </Paper>
     </Stack>
   );

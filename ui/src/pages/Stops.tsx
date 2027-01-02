@@ -61,7 +61,7 @@ function RevokeForm({ api, onDone }: { api: Api; onDone: () => void }) {
         onChange={(v) => { setWho((v ?? "user") as typeof who); setSure(false); }} allowDeselect={false} />
       {who !== "everyone" && <TextInput label={who === "user" ? "Their id or email address" : "Team"} value={name} onChange={(e) => setName(e.currentTarget.value)} data-autofocus />}
       <Text size="sm" c="dimmed">Every key, console session and laptop sign-in ends, services' keys too. People can sign in again; to keep someone out, disable them on the
-        People page. Your own stays.</Text>
+        People page. The key or session you are using now stays; your others end too.</Text>
       {who === "everyone" && <Checkbox checked={sure} onChange={(e) => setSure(e.currentTarget.checked)} label="Yes, sign everyone out and end every service's key" />}
       <Group justify="flex-end"><Button color="red" loading={busy} disabled={who === "everyone" ? !sure : !name.trim()} onClick={() => void go()}>End them</Button></Group>
     </Stack>
@@ -94,7 +94,7 @@ export function StopsPanel({ api }: { api: Api }) {
                   <Table.Td>{s.kind === "all" ? "Everything" : <>{s.kind === "user" ? <Person id={s.name} /> : s.name}<Text size="xs" c="dimmed">{s.kind.replace("_", " ")}</Text></>}</Table.Td>
                   <Table.Td><Person id={s.by} /></Table.Td>
                   <Table.Td>{new Date(s.at * 1000).toLocaleString()}</Table.Td>
-                  <Table.Td>{s.until ? new Date(s.until * 1000).toLocaleString() : "Lifted"}</Table.Td>
+                  <Table.Td>{s.until ? new Date(s.until * 1000).toLocaleString() : "Someone lifts it"}</Table.Td>
                   <Table.Td>{s.reason ?? "–"}</Table.Td>
                   <Table.Td ta="right"><Button size="compact-xs" variant="default" onClick={() => void resume(s.kind, s.name)}>Let it run again</Button></Table.Td>
                 </Table.Tr>

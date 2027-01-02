@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { ApiError, auth } from "../api";
 import { BrandMark, Icon } from "../components/icons";
 import { QrCode } from "../components/QrCode";
-import { SourceFooter } from "../components/SourceFooter";
+import { SourceFooter, useHelpPage } from "../components/SourceFooter";
 import { useData } from "../hooks";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -47,6 +47,7 @@ export function SignIn({ onSignedIn, notice, intro }: { onSignedIn: () => void; 
   const [needCode, setNeedCode] = useState(false);  // the gateway asked for an authenticator code (two-factor)
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const help = useHelpPage();
   const useKey = withKey || (!local && !sso);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,7 +73,8 @@ export function SignIn({ onSignedIn, notice, intro }: { onSignedIn: () => void; 
     <Frame title="Sign in to the console" intro={intro ?? "The control panel for your organization's LLM traffic."}
       footer={<Text size="xs" c="dimmed" ta="center">{useKey
         ? <>Run <Code>meritorder token</Code> to print your key, or <Code>meritorder login</Code> to get one.</>
-        : "No account yet? Ask your Merit Order admin for an invite link."}</Text>}>
+        : sso && !local ? null : "No account yet? Ask your Merit Order admin for an invite link."}
+        {help && <> New here? <Anchor size="xs" href={help}>How to get started</Anchor></>}</Text>}>
       {sso && !withKey && (
         <>
           <Button component="a" href={sso.start} fullWidth variant="default" leftSection={<Icon name="ok" size={16} />}>

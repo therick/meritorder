@@ -1,6 +1,6 @@
 # Decisions
 
-Each file records one architecture decision: what we chose, why, what we turned down, and what operators feel as a result. Decisions keep their numbers forever; a later one that changes an earlier one says so in both files' status.
+Each file records one architecture decision: what we chose, why, what we turned down, and what operators feel as a result. Decisions keep their numbers forever; when a later one changes an earlier one, the earlier file's status links to it.
 
 To add one, copy the template below into `NNN-short-slug.md` (up to six words from the title) and add a row here. Use the next free number when you open the pull request, and renumber at merge if someone took it first.
 
@@ -27,6 +27,8 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
+| 129 | [The gateway serves the page its users need, readable without signing in](129-a-help-page-on-the-gateway.md) | Accepted |
+| 128 | [Known keys work through a Postgres outage; without Redis requests get a 503](128-what-runs-while-a-store-is-away.md) | Accepted |
 | 1 | [Python for the core](001-python-for-the-core.md) | Accepted |
 | 2 | [Our own backend adapters; no LiteLLM dependency](002-own-backend-adapters-no-litellm.md) | Accepted |
 | 3 | [No Envoy](003-no-envoy.md) | Amended by [42](042-gpus-on-your-own-kubernetes.md) |
@@ -40,7 +42,7 @@ What operators notice, and what would make us revisit it.
 | 36 | [Gemini's native API behind Chat Completions; thought signatures ride on the tool calls](036-gemini-native-api-behind-chat-completions.md) | Accepted |
 | 45 | [Provider batch APIs: each request routed at batch prices, results read back from the providers](045-provider-batch-apis.md) | Amended by [49](049-batch-fills-running-gpu-headroom.md), [108](108-batch-jobs-found-by-tag.md) |
 | 54 | [The Responses API over WebSocket: chained on the connection from memory, HTTP upstream; compaction written by the gateway](054-responses-api-over-websocket.md) | Accepted |
-| 57 | [Codex CLI's tools on every backend: custom tools as one-string functions, hosted tools left out where there's no equivalent](057-codex-tools-on-every-backend.md) | Accepted |
+| 57 | [Codex CLI's tools on every backend: custom tools as one-string functions, hosted tools left out where there's no equivalent](057-codex-tools-on-every-backend.md) | Amended by [104](104-extra-billed-items-need-price.md) |
 | 88 | [Every endpoint is provider-neutral: one contract, declared capabilities](088-provider-neutral-endpoint-contracts.md) | Accepted |
 | 105 | [The commands a person runs against a gateway read no `.env` from the folder they're run in](105-client-commands-read-no-dotenv.md) | Accepted |
 | 108 | [A batch job the provider may have made is looked up by its tag, never submitted again](108-batch-jobs-found-by-tag.md) | Accepted |
@@ -82,6 +84,8 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
+| 122 | [A cheap model picks which lines of long output to keep, and never rewrites them](122-a-cheap-model-picks-the-lines.md) | Accepted |
+| 121 | [A long result is cut only when that takes out at least a quarter of it](121-only-cut-what-saves-a-quarter.md) | Accepted |
 | 5 | [The harness owns the conversation; no content stored](005-harness-owns-the-conversation.md) | Amended by [51](051-responses-api-stored-mode.md) |
 | 13 | [Opt-in response cache may store responses](013-opt-in-response-cache.md) | Accepted |
 | 16 | [Deterministic, rule-based compression first](016-rule-based-compression-first.md) | Accepted |
@@ -91,7 +95,7 @@ What operators notice, and what would make us revisit it.
 | 119 | [Claude's cache lasts an hour only where that's expected to be cheaper](119-the-cheaper-cache-lifetime.md) | Amended by [120](120-an-hours-marker-rewrites-the-cache.md) |
 | 120 | [Moving a warm 5-minute Claude cache to an hour is priced as a full rewrite](120-an-hours-marker-rewrites-the-cache.md) | Accepted |
 | 51 | [The Responses API's stored mode: opt-in per team, the gateway holds the conversation, sealed, for a retention the operator sets](051-responses-api-stored-mode.md) | Amended by [54](054-responses-api-over-websocket.md), [111](111-hipaa-routing-and-team-policy.md) |
-| 53 | [Claude's 1-hour cache from a session's second turn, priced at its own write price](053-claude-one-hour-cache.md) | Amended by [60](060-one-hour-cache-credited-for-pauses.md) |
+| 53 | [Claude's 1-hour cache from a session's second turn, priced at its own write price](053-claude-one-hour-cache.md) | Amended by [60](060-one-hour-cache-credited-for-pauses.md), [120](120-an-hours-marker-rewrites-the-cache.md) |
 | 60 | [The 1-hour cache credited with the pauses it bridges, from each team's observed pauses](060-one-hour-cache-credited-for-pauses.md) | Accepted |
 
 ## GPUs
@@ -116,7 +120,10 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
-| 8 | [Generic OIDC, Entra first](008-generic-oidc-entra-first.md) | Accepted |
+| 127 | [One place for what every team gets](127-one-place-for-what-every-team-gets.md) | Accepted |
+| 126 | [Who may sign in, and what keys may do](126-who-may-sign-in-and-what-keys-may-do.md) | Accepted |
+| 123 | [Laptops sign in through the gateway's console and hold an hour's token with a user's rights](123-laptops-sign-in-with-short-tokens.md) | Accepted |
+| 8 | [Generic OIDC, Entra first](008-generic-oidc-entra-first.md) | Amended by [123](123-laptops-sign-in-with-short-tokens.md) |
 | 19 | [The IdP owns identity; Merit Order owns teams; user records decide team and role](019-idp-owns-identity-teams-ours.md) | Amended by [65](065-record-lowers-key-role-allowed-secrets.md) |
 | 21 | [Every cost is visible next to the switch that controls it](021-every-cost-next-to-its-switch.md) | Accepted |
 | 37 | [Google sign-in: a Workspace domain is required, and email lists stand in for groups](037-google-sign-in-requires-workspace-domain.md) | Amended by [48](048-google-groups-via-cloud-identity.md) |
@@ -141,6 +148,8 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
+| 125 | [Kill switches are checked in memory and reach every gateway in seconds](125-kill-switches-reach-every-gateway.md) | Accepted |
+| 124 | [Every change leaves a trail, recorded in one place whether or not the endpoint thought of it](124-every-change-leaves-a-trail.md) | Accepted |
 | 71 | [Request screening starts in shadow, with fixed rules on what agents do, not a detector](071-screening-starts-in-shadow.md) | Amended by [79](079-secret-redaction-in-requests.md), [80](080-risky-tool-calls-held-back.md) |
 | 75 | [An MCP gateway: servers registered once, reached with a Merit Order key, tools pinned](075-mcp-gateway-with-pinned-tools.md) | Amended by [85](085-agents-sign-in-with-oauth.md), [90](090-mcp-gateway-rewrites-every-answer.md) |
 | 76 | [What agents bring, limited in their model requests](076-what-agents-bring-limited.md) | Accepted |
@@ -159,20 +168,12 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
-| 128 | [Known keys work through a Postgres outage; without Redis requests get a 503](128-what-runs-while-a-store-is-away.md) | Accepted |
 | 47 | [ClickHouse holds a copy of the ledger for large reports; Postgres stays the record](047-clickhouse-copy-of-the-ledger.md) | Accepted |
 | 70 | [Attribution is tags: Claude Code's agent labels recorded as tags, 32 tags a request, and a capabilities answer for services](070-attribution-is-tags.md) | Amended by [72](072-tiers-route-listing-data-policy.md) |
 | 78 | [Work types for reports: each task labeled once, by rules or a local embedding model](078-work-types-for-reports.md) | Accepted |
 | 115 | [A replicated ClickHouse cluster: majority writes, and reads that see them](115-clickhouse-replicated-cluster.md) | Accepted |
 | 100 | [Late ledger rows say which hour to recompute; the rollup remembers where it stopped](100-late-ledger-rows-mark-hours.md) | Accepted |
 | 116 | [Whether compression helps is measured by holding sessions out at random](116-compression-measured-by-a-holdout.md) | Accepted |
-| 121 | [A long result is cut only when that takes out at least a quarter of it](121-only-cut-what-saves-a-quarter.md) | Accepted |
-| 122 | [A cheap model picks which lines of long output to keep, and never rewrites them](122-a-cheap-model-picks-the-lines.md) | Accepted |
-| 123 | [Laptops sign in through the gateway's console and hold an hour's token with a user's rights](123-laptops-sign-in-with-short-tokens.md) | Accepted |
-| 124 | [Every change leaves a trail, recorded in one place whether or not the endpoint thought of it](124-every-change-leaves-a-trail.md) | Accepted |
-| 125 | [Kill switches are checked in memory and reach every gateway in seconds](125-kill-switches-reach-every-gateway.md) | Accepted |
-| 126 | [Who may sign in, and what keys may do](126-who-may-sign-in-and-what-keys-may-do.md) | Accepted |
-| 127 | [One place for what every team gets](127-one-place-for-what-every-team-gets.md) | Accepted |
 
 ## Evals
 

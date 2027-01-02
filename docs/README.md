@@ -22,8 +22,11 @@ New here? Run the [Quickstart](quickstart.md), then read [Concepts](concepts.md)
 | [Speech and HIPAA](guides/speech-and-hipaa.md) | Medical and dental visit transcription end to end, on HIPAA-eligible backends |
 | [Access and budgets](guides/access-and-budgets.md) | Sign-in, people and teams, keys, roles, budgets and safeguards |
 | [Security](guides/security.md) | Data policy, request screening, moderation, audit, the MCP gateway |
+| [Set up on one server](guides/setup-one-server.md) | Six steps, each with a check: HTTPS, sign-in, a limit, a first answer |
+| [Set up on Azure](guides/setup-azure.md) | Eight steps on AKS with Entra, Foundry and Key Vault; not yet tried on a real cluster |
 | [Deployment](guides/deployment.md) | Docker Compose or Kubernetes, configuration, secrets, scaling |
 | [Roll out to a company](guides/enterprise-rollout.md) | Eight steps, from terms and sign-in to a pilot and then everyone, with a gate after each |
+| [The help page for your people](guides/help-page.md) | The page on your gateway to send around, as a link or a PDF |
 | [Operations](guides/operations.md) | Alerts, backup and restore, upgrades and rollback, what to do when something fails |
 | [Reporting](guides/reporting.md) | Spend and savings by user, team, project and day; bills; exports |
 | [Evals](guides/evals.md) | Model quality from benchmarks or your own graded tasks |
@@ -42,6 +45,8 @@ Outside docs/: [README](../README.md), [ROADMAP](../ROADMAP.md), [CONTRIBUTING](
 | If you want to… | Go to |
 |---|---|
 | Try it on your laptop | [Quickstart](quickstart.md) |
+| Set it up for real, step by step | [On one server](guides/setup-one-server.md), [on Azure](guides/setup-azure.md) |
+| Send people something to read | [The help page](guides/help-page.md) |
 | Roll it out to a company | [Roll out to a company](guides/enterprise-rollout.md) |
 | Point Claude Code, Codex or pi at it | [Connect your tools](guides/connect-your-tools.md) |
 | Know why a request went where it did | [Concepts](concepts.md), then [How it decides](reference/how-it-decides.md) |
@@ -54,7 +59,7 @@ Outside docs/: [README](../README.md), [ROADMAP](../ROADMAP.md), [CONTRIBUTING](
 | Decide whether to adopt it | [Feature sheet](feature-sheet.md), [Status](reference/status.md) |
 
 > [!NOTE]
-> **Pre-production: version 0.1.0.** Most of Merit Order is tested only against mocks of each provider's API.
+> **Pre-production: version 0.1.1.** Most of Merit Order is tested only against mocks of each provider's API.
 > [Status](reference/status.md) lists what has been checked live; 0.2.0 comes once the rest is
 > ([ROADMAP](../ROADMAP.md#020-the-live-checks)).
 

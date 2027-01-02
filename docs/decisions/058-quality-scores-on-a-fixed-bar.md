@@ -8,7 +8,7 @@ with each release (`tests/test_quality_drift.py`). Cost per success drifted the 
 
 ## Decision
 `quality.scale: absolute` is the default: score = 5 × chance ÷ `quality.anchor`, clamped to 1–5. Default anchors are
-Claude Fable 5.2's chances on 12 November 2026 (0.6994 coding, 0.7685 general), so no score changed on the day.
+Claude Fable 5.2's chances on November 12, 2026 (0.6994 coding, 0.7685 general), so no score changed on the day.
 `apply_chances` reads a 5 as the anchor. Configs that set `best` or `range` keep them. Scores stored on another scale or
 anchor are recomputed at config load (`config.live_section`).
 

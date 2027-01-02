@@ -14,12 +14,16 @@ reproduce. Leave real API keys and prompts out of the report.
 
 ## Supported versions
 
-Merit Order is at 0.0.x. Fixes go into the latest release and `main`; older releases
+Merit Order is at 0.1.x. Fixes go into the latest release and `main`; older releases
 don't get backports yet.
 
 Merit Order is licensed under the AGPL-3.0 and comes with no warranty (sections 15 and
 16 of the [license](LICENSE)). Fixes are published as source in this repository under
 the same license, along with new images.
+
+## What isn't done yet
+
+Nobody outside the project has reviewed its security, and nobody has run it in production.
 
 ## What we do
 

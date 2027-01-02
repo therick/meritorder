@@ -7,7 +7,7 @@ Merit Order is a few processes around Postgres and Redis. Gateways answer reques
 
 ## The processes
 
-Every process is the same `meritorder` command on the same image (the compressor has its own). The gateway, worker and
+Every process is the same `meritorder` command on the same image (the compressor, and a controller that uses SkyPilot, have their own). The gateway, worker and
 controller follow the configuration stored in Postgres, so a change saved on the console reaches all of them.
 
 | Process | Command | Needs | How many |
@@ -47,10 +47,10 @@ step sees one shape. [Request flow](request-flow.md) follows one request through
 |---|---|---|
 | **Harness** | The conversation, history, compaction (except Responses clients in stored mode) | Which backend serves it |
 | **Gateway** | Auth, policy, routing, prompt shaping, metering; splitting batches and joining their results; stored Responses chains in a team's opt-in stored mode | Conversation content otherwise. The only exceptions, all sealed: the opt-in response cache, batch uploads and GPU batch work, stored responses |
-| **Redis** (6.2+) | Sessions, spend and rate-limit counters, GPU state and controls, in-flight counts, backend results for the console, alerts, the live feed, compression decisions, replica cache notes, Google groups, response cache | Anything that must survive a flush (counters reseed from the ledger) |
-| **Postgres** | People, keys, SCIM groups, config versions, GPU controls, prices and scores, token calibration, the ledger (monthly partitions) and rollups, bills, GPU cost and activity, eval runs, learned-router features (hashed) and models, batches, stored responses (AES-GCM) | Hot-path lookups (cached in process or Redis) |
+| **Redis** (6.2+) | Sessions, spend and rate-limit counters, GPU state and controls, in-flight counts, backend results for the console, alerts, the live feed, compression decisions, replica cache notes, Google groups, response cache, a copy of the kill switches | Anything that must survive a flush (counters reseed from the ledger) |
+| **Postgres** | People, keys, SCIM groups, config versions, GPU controls, prices and scores, token calibration, the ledger (monthly partitions) and rollups, bills, GPU cost and activity, eval runs, learned-router features (hashed) and models, batches, stored responses (AES-GCM), sign-ins, kill switches, the audit trail, MCP tool pins and calls, work labels, load tests | Hot-path lookups (cached in process or Redis) |
 | **ClickHouse** (optional) | A copy of the ledger and its hourly rollup for long-range reports | The record: Postgres has every row first; budgets read Postgres |
-| **Worker** | Rollups, partitions, alerts, digests, prices (15 min), quality scores (daily), bills (6 h), eval runs, learned-router training, batch jobs and GPU batch work, response retention and re-sealing, the ClickHouse copy (30 s) | Requests |
+| **Worker** | Rollups, partitions, alerts, digests, prices (15 min), quality scores (daily), bills (6 h), eval runs, learned-router training, batch jobs and GPU batch work, load tests, spend-counter checks, MCP call log cleanup, response retention and re-sealing, the ClickHouse copy (30 s) | Requests |
 | **Capacity controller** | Which models run on GPUs and how many replicas, admin controls, GPU safeguards, GPU cost | Per-request routing |
 | **Compressor** | Running LLMLingua-2 on tool results (`POST /v1/compress`) | Which results to compress; the gateway decides and keeps the cuts in Redis |
 | **Embedder** | Model2Vec embeddings behind OpenAI's embeddings API | Which model a request gets |
@@ -58,7 +58,7 @@ step sees one shape. [Request flow](request-flow.md) follows one request through
 | **KServe or llm-d** | Running the vLLM pods asked for; llm-d's picker sends a request to the pod with most of the prompt cached | How many to run, prices |
 | **vLLM / SGLang** | Inference, continuous batching, prefix cache | Anything else |
 | **API providers** | Inference, their prompt caches, batch jobs | Which of them gets a request |
-| **Web console** | Watching and controlling everything, at `/ui/` | Anything the APIs can't do: it's built only on them |
+| **Web console** | Watching and controlling everything, at `/ui/`; the [help page](../guides/help-page.md) for users is at `/help` | Anything the APIs can't do: it's built only on them |
 
 ## Why it's split this way
 

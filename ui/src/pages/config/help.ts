@@ -303,6 +303,15 @@ export const ACCESS = {
 } as const;
 
 /** reporting.clickhouse (ClickHouseConfig in config.py; docs/guides/reporting.md, "Storage and scale"). */
+export const HELP_PAGE = {
+  company: "Shown in the title: \"AI tools at Acme\". Blank: \"Your AI tools\".",
+  contact: "An email address, a link starting with https://, or a few words such as `#ai-help on Slack`. It's shown wherever the page says to ask someone.",
+  laptops: "Choose `IT has set up Claude Code for them` once the sign-in helper and the managed settings are on everyone's laptop. The page then only says to open Claude Code and sign in. Codex and pi keep their setup steps.",
+  tools: "Only these are shown. Leave out tools you don't support.",
+  note: "Shown near the top, as plain text. For example: what the tools may be used for, or a link to your own policy.",
+  install: "The command that installs `meritorder` on a laptop. Blank: from the source link in the console's footer, with uv. Set it if you have your own package or mirror.",
+};
+
 export const REPORTING = {
   section: "Where the ledger lives and which store answers reports. Postgres holds every request and always answers budgets and the request list. With ClickHouse set up, the worker copies each new request there, and reports over more than 7 days and tag breakdowns read the copy once it covers their range. If ClickHouse is down or behind, Postgres answers.",
   url: "ClickHouse's HTTP interface: `http://clickhouse:8123`, or `https://<host>:8443` for ClickHouse Cloud. The shipped config reads `MERITORDER_CLICKHOUSE_URL`; while it's empty, ClickHouse is off.",

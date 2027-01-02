@@ -44,6 +44,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .auth import AuthError, Principal, bearer_token, public_base
 from .oauth import resource_metadata_url
+from .redact import PRIVATE_KEY
 from .screening import BIDI, INVISIBLE, SECRETS, TAG_CHARS
 
 log = logging.getLogger("meritorder.mcp")
@@ -111,7 +112,8 @@ def redact(value: Any) -> tuple[Any, set[str]]:
 
     def walk(v: Any) -> Any:
         if isinstance(v, str):
-            for name, rx in SECRETS:
+            # A private key's whole block first: SECRETS finds its first line, and the key is in the ones after it.
+            for name, rx in (("private_key", PRIVATE_KEY), *SECRETS):
                 if rx.search(v):
                     found.add(name)
                     v = rx.sub(f"[key removed by Merit Order: {name}]", v)

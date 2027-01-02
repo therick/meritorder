@@ -226,10 +226,13 @@ services:
     ports:
       - "443:443"
       - "80:80"
+    volumes:
+      - caddy-data:/data   # the certificate: asking for a new one too often gets refused for days
     depends_on: [gateway]
 
 volumes:
   pgdata: {}
+  caddy-data: {}
   hf-cache: {}
   chdata: {}
   sky-state: {}  # the controller's ~/.sky, when its SkyPilot volumes are uncommented

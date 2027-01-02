@@ -24,6 +24,7 @@ tool wrote. Inside a tool call's input every string is the model's or the user's
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import math
 import re
@@ -32,11 +33,13 @@ from typing import Any
 
 from .screening import B64, SECRETS, decoded
 
+URL_SAFE = str.maketrans("-_", "+/")
 MAX_STRING = 4_000_000  # a string longer than this isn't scanned (an inlined file of that size is data, not a prompt)
 
+PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]{0,20000}?(?:-----END (?:[A-Z]+ )*PRIVATE KEY-----|\Z)")  # all of it
 # (kind, pattern, group): the group to replace, 0 for the whole match.
 PATTERNS: list[tuple[str, re.Pattern, int]] = [
-    ("private_key", re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]{0,20000}?(?:-----END (?:[A-Z]+ )*PRIVATE KEY-----|\Z)"), 0),
+    ("private_key", PRIVATE_KEY, 0),
     *[(kind, rx, 0) for kind, rx in SECRETS if kind != "private_key"],
     ("db_url", re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s:/@]{1,128}:([^\s@/]{3,256})@"), 1),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), 0),
@@ -48,6 +51,7 @@ ASSIGNED = re.compile(r"(?i)(?<![a-z0-9])(?:password|passwd|pwd|secret|api[_-]?k
                       r"client[_-]?secret|secret[_-]?key|private[_-]?key)(?![a-z0-9])[\"']?\s*[:=]\s*[\"']?([^\s\"',;`]{12,256})")
 PLACEHOLDER = re.compile(r"(?i)x{4,}|\*{3,}|<[^>]*>|\$\{|\{\{|example|changeme|your[_-]|placeholder|redacted|dummy|"
                          r"^(?:true|false|null|none)$|^[a-z_]+$|^\.\.\.|os\.environ|getenv|process\.env|\(")
+BASIC_AUTH = re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/_-]{8,4096}={0,2})")
 MARKER = re.compile(r"\[REDACTED:[a-z_]+:[0-9a-f]{8}\]")
 SKIP_BLOCKS = {"thinking", "redacted_thinking", "image", "input_image", "input_file", "reasoning"}
 OPAQUE_SOURCES = {"base64", "file", "url"}  # a document's source that isn't text in the request: data, or a reference
@@ -107,6 +111,10 @@ TRIGGERS = {"private_key": ("-----BEGIN",), "anthropic": ("sk-ant-",), "openai":
 ASSIGNED_TRIGGERS = ("pass", "pwd", "secret", "key", "token")
 
 
+def _has_secret(text: str) -> bool:
+    return any(any(t in text for t in TRIGGERS[kind]) and rx.search(text) for kind, rx, _ in PATTERNS)
+
+
 def _redact(text: str, found: Counter | None) -> str:
     for kind, rx, group in PATTERNS:
         if not any(t in text for t in TRIGGERS.get(kind, ("",))) or rx.search(text) is None:
@@ -124,11 +132,11 @@ def _redact(text: str, found: Counter | None) -> str:
 
         text = rx.sub(swap, text)
     if len(text) >= 24 and B64.search(text):
-        # A secret base64-encoded (a Kubernetes Secret's data, a basic-auth header): the whole run becomes the marker.
+        # A secret base64-encoded (a Kubernetes Secret's data): the whole run becomes the marker.
 
         def encoded(m: re.Match) -> str:
             inner = decoded(m.group(0))
-            if inner and any(rx.search(inner[0]) for _, rx in SECRETS) or inner and ASSIGNED.search(inner[0]) and _real_assignment(inner[0]):
+            if inner and _has_secret(inner[0]) or inner and ASSIGNED.search(inner[0]) and _real_assignment(inner[0]):
                 if found is not None:
                     found["encoded_secret"] += 1
                 return marker("encoded_secret", m.group(0))
@@ -136,6 +144,20 @@ def _redact(text: str, found: Counter | None) -> str:
 
         text = B64.sub(encoded, text)
     low = text.lower()
+    if "basic" in low:  # a basic-auth header: user:password, base64-encoded
+
+        def basic(m: re.Match) -> str:
+            try:
+                inner = base64.b64decode(m.group(1).translate(URL_SAFE) + "==").decode()
+            except ValueError:
+                return m.group(0)
+            if not re.fullmatch(r"[^\s:]*:[^\s]+", inner):
+                return m.group(0)
+            if found is not None:
+                found["basic_auth"] += 1
+            return m.group(0)[: m.start(1) - m.start()] + marker("basic_auth", m.group(1))
+
+        text = BASIC_AUTH.sub(basic, text)
     if any(t in low for t in ASSIGNED_TRIGGERS) and ASSIGNED.search(text):
 
         def assigned(m: re.Match) -> str:

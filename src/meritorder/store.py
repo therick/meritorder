@@ -744,6 +744,7 @@ class MemoryStore(MemoryBatches, MemoryStored):
         for g in self.__dict__.setdefault("grants", {}).values():
             if g["refresh_hash"] == refresh_hash and g["revoked_at"] is None and g["expires_at"] > now \
                     and client_id in (None, g["client_id"]):
+                g.update(prev_refresh_hash=refresh_hash)
                 g.update(prev_access_hash=g["access_hash"] if keep_previous else None,
                          prev_access_expires_at=g["access_expires_at"] if keep_previous else None)
                 g.update(access_hash=access_hash, refresh_hash=new_refresh_hash, access_expires_at=min(access_expires_at, g["expires_at"]),
@@ -760,6 +761,14 @@ class MemoryStore(MemoryBatches, MemoryStored):
             g["revoked_at"] = datetime.now(UTC)
             return True
         return False
+
+    async def revoke_reused_grant(self, refresh_hash: str) -> str | None:
+        """Ends the sign-in whose last refresh token, already replaced, is presented again."""
+        for g in self.__dict__.setdefault("grants", {}).values():
+            if g.get("prev_refresh_hash") == refresh_hash and g["revoked_at"] is None:
+                g["revoked_at"] = datetime.now(UTC)
+                return g["id"]
+        return None
 
     async def revoke_grant_by_token(self, token_hash: str) -> str | None:
         for g in self.__dict__.setdefault("grants", {}).values():
@@ -1912,6 +1921,11 @@ DROP TRIGGER IF EXISTS audit_events_keep ON audit_events;
 CREATE TRIGGER audit_events_keep BEFORE UPDATE OR DELETE ON audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_keep();
 """
 # What the directory says about someone for charge-back: department, cost_center (scim.py).
+# The refresh token before the current one: presented again, it ends the sign-in (oauth.py).
+SCHEMA_V37 = """
+ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_refresh_hash text;
+CREATE INDEX IF NOT EXISTS oauth_grants_prev_refresh ON oauth_grants (prev_refresh_hash) WHERE prev_refresh_hash IS NOT NULL;
+"""
 SCHEMA_V36 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS attributes jsonb;"
 # Who disabled someone: an admin's id, or "scim". For people disabled earlier that isn't known, so the directory doesn't enable
 # them by itself: an admin does, once.
@@ -1925,7 +1939,7 @@ MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
               (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32),
-              (33, SCHEMA_V33), (34, SCHEMA_V34), (35, SCHEMA_V35), (36, SCHEMA_V36)]
+              (33, SCHEMA_V33), (34, SCHEMA_V34), (35, SCHEMA_V35), (36, SCHEMA_V36), (37, SCHEMA_V37)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
 LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
@@ -2381,7 +2395,7 @@ class PostgresStore(PostgresBatches, PostgresStored):
                             keep_previous=False) -> dict | None:
         async with self.pool.acquire() as c:
             row = await c.fetchrow("""UPDATE oauth_grants SET access_hash=$2, refresh_hash=$3, access_expires_at=least($4, expires_at),
-                                                             last_used_at=now(),
+                                                             last_used_at=now(), prev_refresh_hash=refresh_hash,
                                                              prev_access_hash=CASE WHEN $6 THEN access_hash END,
                                                              prev_access_expires_at=CASE WHEN $6 THEN access_expires_at END
                                       WHERE refresh_hash=$1 AND revoked_at IS NULL AND expires_at > now()
@@ -2399,6 +2413,11 @@ class PostgresStore(PostgresBatches, PostgresStored):
             res = await c.execute("UPDATE oauth_grants SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
                                   grant_id, user_id)
         return res.endswith("1")
+
+    async def revoke_reused_grant(self, refresh_hash: str) -> str | None:
+        async with self.pool.acquire() as c:
+            return await c.fetchval("UPDATE oauth_grants SET revoked_at=now() WHERE prev_refresh_hash=$1 AND revoked_at IS NULL RETURNING id",
+                                    refresh_hash)
 
     async def revoke_grant_by_token(self, token_hash: str) -> str | None:
         async with self.pool.acquire() as c:

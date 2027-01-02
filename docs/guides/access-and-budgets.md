@@ -17,7 +17,7 @@ get a 401.
 | People in the console | Their account: a password kept here, or SSO ([below](#signing-in-to-the-console)) |
 | People with agents (Claude Code, Codex, pi) | `meritorder login` or the sign-in helper: a one-hour token that renews itself, or a 30-day key. Either acts as a user |
 | Services and apps | A key from `meritorder keys create`, or an Entra token as the bearer token |
-| Local dev and quickstart | `MERITORDER_DEV_KEY`, a static admin key from the environment, until the first admin account exists |
+| Local dev and quickstart | `MERITORDER_DEV_KEY`, a static admin key from the environment; remove it once an admin has an account |
 
 **Getting a key into your tools.** `meritorder login`, `meritorder setup claude-code`, `setup pi` and the Codex setup
 are covered in [Connect your tools](connect-your-tools.md).
@@ -27,7 +27,7 @@ are covered in [Connect your tools](connect-your-tools.md).
 People sign in to the console as themselves and get a session. Keys are for harnesses, CI and services
 ([decision 69](../decisions/069-people-sign-in-with-accounts.md)).
 
-![Sign-in flow: an identity provider or a local password signs people in to the console, which gives a 12-hour session, and to meritorder login, which saves a 30-day key for agents. Services use keys an admin creates.](../img/access-sign-in.svg)
+![Sign-in flow: an identity provider or a local password signs people in to the console, which gives a 12-hour session, and to meritorder login, which gives agents a one-hour token that renews itself, or a 30-day key. Services use keys an admin creates.](../img/access-sign-in.svg)
 
 | | Small team, no identity provider | Organization with Entra or Google |
 |---|---|---|
@@ -73,8 +73,9 @@ password gets a reset link. A password is checked against `auth.local.min_passwo
   the identity provider or revoking their key is enough.
 - **Sessions** are a random token in an `HttpOnly`, `SameSite=Strict` cookie (`__Host-mo_session`, `Secure`, over
   HTTPS; `mo_session` over plain HTTP). The gateway keeps only its hash. A session lasts `auth.session_hours` (12) and
-  follows the person's record within a minute. A password change ends your other sessions; a reset link ends all of
-  them and revokes the keys `meritorder login` got with the old password.
+  follows the person's record within seconds (a minute at most if Redis is away). A password change ends your other
+  sessions, a reset link all of them. Both also end laptop and agent sign-ins, and the keys `meritorder login` got with the old
+  password.
 - **Keys in the console.** "Sign in with an API key instead" opens a session tied to the key; revoking the key ends it.
 - **Cross-site requests.** A cookie request that changes something must carry the `x-meritorder-console` header and,
   when the browser sends `Origin`, come from the gateway's own address (behind a renaming proxy, set
@@ -125,7 +126,7 @@ six-digit code from an authenticator app, on the console and in `meritorder logi
 | `auth.local.only` | everyone | The only addresses that may have a password ([Emergency access](#emergency-access)) |
 | `auth.local.require_two_factor` | `false` | A password alone acts as a user; the person's own role needs two-factor |
 | `auth.session_hours` | `12` | How long a console sign-in lasts |
-| `auth.agent_sign_in_days` | `30` | How long an agent's sign-in to the MCP gateway lasts ([Security](security.md)) |
+| `auth.agent_sign_in_days` | `30` | How long a laptop's sign-in, or an agent's to the MCP gateway, lasts ([Security](security.md)) |
 | `auth.oidc.browser` | `true` | The console's SSO button |
 | `auth.oidc.browser_client_id` | `client_id` | The client the browser signs in with (Google: the Web application client) |
 | `auth.oidc.browser_client_secret_env` | | Variable holding that client's secret (`MERITORDER_OIDC_BROWSER_CLIENT_SECRET` in the shipped config) |
@@ -142,8 +143,14 @@ auth:
     require_two_factor: true          # without it, a password acts as a user, not an admin
 ```
 
-Create it with `meritorder accounts create break.glass@example.com --role admin`, sign in, turn on two-factor, and keep the
-password and recovery codes in your vault. Then remove the static admin key. Every sign-in is in the
+1. Create it: `meritorder accounts create break.glass@example.com --role admin`.
+2. Sign in, turn on two-factor, and keep the password and recovery codes in your vault.
+3. Sign out, and sign in again with a code. **Check that you see the Config page.**
+4. Only then remove the static admin key.
+
+In a terminal, use `meritorder login --password --admin`: without `--password` it asks the provider that is down.
+
+Every sign-in is in the
 [audit trail](security.md#audit-trail).
 
 ## Limits on keys
@@ -151,7 +158,7 @@ password and recovery codes in your vault. Then remove the static admin key. Eve
 ```yaml
 auth:
   keys:
-    max_days: 90              # no new key lasts longer, or for ever
+    max_days: 90              # no new key lasts longer, or forever
     allow_admin_role: false   # admins sign in (meritorder login --admin) instead of holding a key
     known_people_only: true   # only for people who have signed in or come from your directory
 ```
@@ -160,6 +167,8 @@ These bind admins on the Keys page and the admin API. Keys that exist already ke
 
 **Changing a key** without an outage: **Replace** on the Keys page (or `POST /v1/admin/keys/{id}/rotate`) makes a new key with the
 same person, role, label and length, and lets the old one work for another 24 hours.
+
+**A laptop's renewal token used twice** ends that sign-in, since two machines then hold it. Sign in again.
 
 `meritorder login` ends the key this computer got the last time.
 
@@ -176,7 +185,8 @@ One Entra application does sign-in and SCIM:
 4. If users can't consent to apps in your tenant, **Grant admin consent** for Microsoft Graph's `openid`, `profile`,
    `email` and `offline_access`, or people see "Need admin approval".
 5. For the console button, register the redirect URI ([SSO in the browser](#sso-in-the-browser)). For
-   `meritorder login --device`, turn on Authentication → "Allow public client flows". The browser sign-in doesn't need it.
+   `meritorder login --device` and `meritorder login --admin`, turn on Authentication → "Allow public client flows". The browser
+   sign-in doesn't need it.
 
 **Who may come in.** By default, everyone in your tenant can sign in. Close that in one of these ways:
 
@@ -198,16 +208,17 @@ Signing keys are fetched when a token names an unknown key, at most once every 3
 hour.
 
 **Group overage.** Someone in more than 200 groups gets a token without `groups`. The gateway doesn't call Microsoft
-Graph, so they get the email mappings and `default_team`, and a warning is logged. Send only "Groups assigned to the
+Graph, so they get `default_team` (with `required_groups`, a 403), and a warning is logged. Send only "Groups assigned to the
 application" in Token configuration, or provision them with SCIM.
 
 ### SCIM provisioning
 
 With `MERITORDER_SCIM_TOKEN` set, Entra pushes people and group changes to `/scim/v2` as they happen. Group changes
 recompute team and role with the sign-in mappings (an admin's pin still wins). Anyone deactivated or removed in Entra
-is disabled at once: their keys stop within a minute (spend history stays), their console sessions and agents'
+is disabled at once: their keys stop within seconds (spend history stays), their console sessions and agents'
 sign-ins end, and their stored responses are deleted. `active` works both ways: if Entra sends them as active again,
-they're enabled, unless an admin here disabled them. Then only an admin can enable them.
+they're enabled and their unexpired keys work again, unless an admin here disabled them. That ends their keys for good, and only an
+admin can enable them.
 
 **Changing the secret:** put the new one in `MERITORDER_SCIM_TOKEN` and the old one in `MERITORDER_SCIM_TOKEN_PREVIOUS`, restart,
 give Entra the new one, then remove the old.
@@ -252,7 +263,7 @@ Disable the leftover nickname records on the People page.
 
 ## Signing in with Google
 
-Google uses the same `meritorder login` (device code) and `/auth/exchange` as Entra. What differs:
+Google uses the same `meritorder login` (in the browser once the Web client is set, else a device code) and `/auth/exchange` as Entra. What differs:
 
 | | Entra | Google |
 |---|---|---|
@@ -284,7 +295,7 @@ Setup:
    [Google Groups](#google-groups) example. A key with `@` in the middle is one address; `@example.com` or
    `example.com` is a domain. Matching ignores case and applies only to an `email` the token marks verified.
 
-5. People run `meritorder login --device`, open `https://www.google.com/device` and enter the code.
+5. People run `meritorder login`, or with `--device` open `https://www.google.com/device` and enter the code.
 
 **Refusals.** An account outside `hosted_domains` gets 403 "sign-in is limited to accounts in example.com"; an
 unverified address gets 403 "this account's email address isn't verified". Both apply to a Google ID token sent
@@ -377,7 +388,7 @@ works). Keys and tokens are never logged or stored.
 | admin | Everything, except other people's stored responses | Everything |
 
 **A key never outranks its person.** A key acts as the lower of the role it was issued with and the role on the
-person's record (user < team lead < finance < admin). Moving, demoting or disabling someone applies within a minute on
+person's record (user < team lead < finance < admin). Moving, demoting or disabling someone applies within seconds on
 every gateway, to keys they already have and to static keys. Promotion applies only to keys issued afterwards. The
 Keys page shows what each key acts as.
 
@@ -414,8 +425,8 @@ configuration may read only what the operator allows. The YAML file on disk is t
 
 | Field | May read |
 |---|---|
-| A backend's or bill source's `auth.value_env`, or `${NAME}` in its `auth.value` | A shipped provider key variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `AZURE_OPENAI_API_KEY`, `AZURE_FOUNDRY_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `MINIMAX_API_KEY`, `ANTHROPIC_ADMIN_KEY`, `OPENAI_ADMIN_KEY`, `AZURE_EXPORT_SAS`), or any `MERITORDER_BACKEND_<NAME>` |
-| The gateway's own secret fields | Only their own variable: `reporting.clickhouse.auth` `MERITORDER_CLICKHOUSE_PASSWORD`, `compressor.api_key_env` `MERITORDER_COMPRESSOR_KEY`, `auth.oidc.google_groups.credentials_env` `MERITORDER_GOOGLE_GROUPS_CREDENTIALS`, `auth.oidc.public_client_secret` `MERITORDER_OIDC_CLIENT_SECRET`, `batches.key_env` `MERITORDER_BATCH_KEY` (and `_PREVIOUS`), `response_store.key_env` `MERITORDER_RESPONSES_KEY` (and `_OLD_KEYS`). A static key's `key_env` may name any variable |
+| A backend's or bill source's `auth.value_env`, or `${NAME}` in its `auth.value` | A shipped provider key variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `AZURE_OPENAI_API_KEY`, `AZURE_FOUNDRY_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `MINIMAX_API_KEY`, `ANTHROPIC_ADMIN_KEY`, `OPENAI_ADMIN_KEY`, `AZURE_EXPORT_SAS`, `COHERE_API_KEY`, `VOYAGE_API_KEY`, `JINA_API_KEY`, `DEEPGRAM_API_KEY`, `MERITORDER_EMBEDDER_KEY`), or any `MERITORDER_BACKEND_<NAME>` |
+| The gateway's own secret fields | Only their own variable: `reporting.clickhouse.auth` `MERITORDER_CLICKHOUSE_PASSWORD`, `compressor.api_key_env` `MERITORDER_COMPRESSOR_KEY`, `auth.oidc.google_groups.credentials_env` `MERITORDER_GOOGLE_GROUPS_CREDENTIALS`, `auth.oidc.public_client_secret` `MERITORDER_OIDC_CLIENT_SECRET` (Google only), `auth.oidc.browser_client_secret_env` `MERITORDER_OIDC_BROWSER_CLIENT_SECRET`, a tool server's `auth.value_env` `MERITORDER_MCP_<NAME>`, `alert_webhook_env` `MERITORDER_TEAM_WEBHOOK_<NAME>`, `batches.key_env` `MERITORDER_BATCH_KEY` (and `_PREVIOUS`), `response_store.key_env` `MERITORDER_RESPONSES_KEY` (and `_OLD_KEYS`). A static key's `key_env` may name any variable |
 | Any `*_file` field | A file inside `MERITORDER_SECRETS_DIR` (default `/run/secrets/meritorder`), named for a variable the field may read; `..` refused, symlinks resolved |
 | `${NAME}` anywhere else | Only the variables the shipped config uses there (`AZURE_OPENAI_ENDPOINT`, `AWS_REGION`, `MERITORDER_ORG_BUDGET_USD`, …) |
 
@@ -423,8 +434,8 @@ Anything else (`MERITORDER_DATABASE_URL`, `MERITORDER_SCIM_TOKEN`, `MERITORDER_A
 refused with a message saying what the field may read. To allow more, set `MERITORDER_CONFIG_SECRET_ENVS` (secret
 fields) or `MERITORDER_CONFIG_ENVS` (`${NAME}` elsewhere) on the gateways: comma-separated, a trailing `*` for a
 prefix. Restoring an old version applies the same rules. A `*_env` or `*_file` field must hold a plain name or path
-(`${NAME}` inside one is refused), and a file is checked again each time it's read. Literal secrets are refused for
-backends and bill sources.
+(`${NAME}` inside one is refused), and a file is checked again each time it's read. Literal secrets are refused
+everywhere.
 
 ## Where budgets and limits are set
 
@@ -486,15 +497,23 @@ Edit these on Config → YAML.
 meritorder login --admin
 meritorder config export gateway.yaml     # no secrets in it, only the names of their variables
 meritorder config diff gateway.yaml       # the file against what runs now
-meritorder config apply gateway.yaml --comment "Cap sessions at $25"
+meritorder config apply gateway.yaml --comment 'Cap sessions at $25'
 ```
 
 To allow changes only through the file, set `MERITORDER_CONFIG_SOURCE=file` on every process. The gateways then ignore saved
 versions, and the console can't save. People, keys, limits on a person and kill switches still work.
 
-`MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com` limits which hosts backends, tool servers, bill
-sources, the sign-in provider, the compressor and ClickHouse may be on. A configuration that names another is refused.
-Buckets for batch files go in the same list, as `s3://my-bucket` or `gs://my-bucket`.
+`MERITORDER_UPSTREAM_HOSTS` limits which hosts backends, tool servers, bill sources, the sign-in provider, the compressor and
+ClickHouse may be on. List every one you use, sign-in too:
+
+```bash
+MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com,*.openai.azure.com,login.microsoftonline.com
+```
+
+Buckets for batch files and cost exports go in the same list, as `s3://my-bucket` or `gs://my-bucket`; Azure storage by its
+host, `<account>.blob.core.windows.net`. A configuration that names
+anything else is refused, and the gateway doesn't start with one: the error lists every host that's missing. Turn off the
+backends you don't use (`enabled: false`), or they count too.
 
 ## Budgets
 
@@ -679,7 +698,7 @@ unless another priced route exists. The worker raises a daily critical alert per
 by GPU time; mock backends need a `price:` (the shipped mocks have one).
 
 **Output tokens include thinking.** Some OpenAI-format providers leave reasoning out of `completion_tokens` (Vertex's
-OpenAI-compatible endpoint, measured 8 December 2026: `completion_tokens: 6`, `reasoning_tokens: 187`,
+OpenAI-compatible endpoint, measured December 8, 2026: `completion_tokens: 6`, `reasoning_tokens: 187`,
 `prompt_tokens: 49`, `total_tokens: 242`). So for every Chat Completions reply the gateway compares `total_tokens` with
 `prompt_tokens + completion_tokens` and counts what's left as output ([decision 106](../decisions/106-output-tokens-from-total.md)):
 

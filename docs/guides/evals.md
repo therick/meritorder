@@ -19,7 +19,7 @@ flowchart LR
 
 > [!WARNING]
 > **Evals spend real money.** Every run shows its estimate first, asks you to confirm, and stops starting tasks at a
-> spending cap. One model's run of the `codebase` suite is estimated at $10 to $587. See [Cost](#cost).
+> spending cap. One model's run of the `codebase` suite is estimated at $3 to $588. See [Cost](#cost).
 
 ## Quality scores from published benchmarks
 
@@ -53,7 +53,7 @@ MirrorCode), which predict the evidence benchmarks less well than the index does
 models).
 
 **Scales.** `absolute` (default): a 5 is a fixed chance, the **anchor** (0.6994 for coding and 0.7685 for general, what
-Claude Fable 5.2 solved on 12 November 2026); others score in proportion, so a new model changes nobody else's score
+Claude Fable 5.2 solved on November 12, 2026); others score in proportion, so a new model changes nobody else's score
 (decision 58). `best`: the best model scores 5, the rest in proportion. `range`: the weakest scores 1, the best 5.
 Scores never go below 1. A harder reference spreads models further apart: against Remote Labor Index, Opus 5.5 would
 score 2.8 and level-3 work would go only to Fable.
@@ -237,7 +237,7 @@ graded.
 Beside each score: **median time** (and p90), **turns / tools** per task, **output** tokens, **per solve** (cost ÷
 tasks passed) and **cut off** replies.
 
-The built-in suites can't yet separate the strongest models on coding: on 11 November 2026, Opus 5.5 and Sonnet 5.5
+The built-in suites can't yet separate the strongest models on coding: on November 11, 2026, Opus 5.5 and Sonnet 5.5
 passed 15 of 15 hard coding tasks, Haiku 5.5 14 and Fable 5.2 13, all within each other's ranges. That's why routing
 uses published benchmarks by default. Your evals are best at catching a model that does much worse on your work.
 Measured scores on real models are not yet a verified result ([status](../reference/status.md)).
@@ -290,5 +290,5 @@ tokens). Reasoning models often write far more, so treat it as a guide. At $40 p
 128,000 is $5.12.
 
 The `codebase` suite is by far the dearest: a big task runs 60–90 turns and reaches 300,000 tokens of context. One
-model's run of the suite is estimated at about $10 (DeepSeek V4.1 Flash), $19 (Haiku), $84 (Sonnet), $96 (GPT-6.1
-Sol), $168 (Opus), $303 (Fable) and $587 (GPT-6 Astra).
+model's run of the suite is estimated at about $3 (DeepSeek V4.1 Flash), $19 (Haiku), $84 (Sonnet), $96 (GPT-6.1
+Sol), $168 (Opus), $303 (Fable) and $588 (GPT-6 Astra).

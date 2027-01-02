@@ -240,7 +240,7 @@ backends:
       regions: [us-east-1, us-east-2]       # the spot math moves a preempted replica between these
       use_spot: true
       on_demand_fallback: true              # on-demand when spot doesn't pay and on-demand does
-      image: vllm/vllm-openai:v0.32.0       # a torchcodec that loads (see above); pin what you've tested
+      image: vllm/vllm-openai:v0.32.0       # a torchcodec that loads (see below); pin what you've tested
       ssh_tunnel: always                    # audio never crosses the internet in plain HTTP
       disk_size_gb: 100
       cold_start_minutes: 8

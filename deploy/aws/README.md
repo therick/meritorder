@@ -64,9 +64,8 @@ gh variable set DEMO_BUCKET          --repo therick/meritorder --body <BucketNam
 gh variable set DEMO_DISTRIBUTION_ID --repo therick/meritorder --body <DistributionId>
 ```
 
-The role already trusts pushes to `main` of `therick/meritorder` by name. Once the repository exists, add its
-immutable subject (`repo:therick@<owner id>/meritorder@<repo id>:ref:refs/heads/main`) to `GitHubSubjects` if it
-sends that form.
+The role trusts pushes to `main` of `therick/meritorder` in both of GitHub's subject forms. For a fork, put its own in
+`GitHubSubjects`.
 
 ## Deploying by hand
 
@@ -75,11 +74,11 @@ What the pipeline does, from a checkout:
 ```bash
 uv run python scripts/build_demo_data.py
 cd ui && npm ci && npm run build:demo
-B=<BucketName>; D=<DistributionId>; P="--profile meritorder-admin"
-aws s3 sync dist-demo/assets s3://$B/assets --cache-control "public, max-age=31536000, immutable" $P
-aws s3 sync dist-demo s3://$B --exclude "assets/*" --exclude ".nojekyll" --cache-control "no-cache" --delete $P
-aws s3 sync dist-demo/assets s3://$B/assets --cache-control "public, max-age=31536000, immutable" --delete $P
-aws cloudfront create-invalidation --distribution-id $D --paths "/*" $P
+B=<BucketName>; D=<DistributionId>; export AWS_PROFILE=meritorder-admin
+aws s3 sync dist-demo/assets s3://$B/assets --cache-control "public, max-age=31536000, immutable"
+aws s3 sync dist-demo s3://$B --exclude "assets/*" --exclude ".nojekyll" --cache-control "no-cache" --delete
+aws s3 sync dist-demo/assets s3://$B/assets --cache-control "public, max-age=31536000, immutable" --delete
+aws cloudfront create-invalidation --distribution-id $D --paths "/*"
 DEMO_URL=https://dev.meritorder.dev/ npm run e2e:demo     # the smoke test against the live site
 ```
 

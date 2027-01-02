@@ -5,7 +5,7 @@
 
 ## Context
 `auto` compares prices on every request, and prices change without notice (OpenRouter's overnight; Gemini 4 Carbon and
-Argon double on 1 December 2026). Typed prices are right only on the day they're typed.
+Argon double on December 1, 2026). Typed prices are right only on the day they're typed.
 
 ## Decision
 The worker refreshes prices every `prices_refresh_minutes` (15): OpenRouter routes from OpenRouter's catalog, direct

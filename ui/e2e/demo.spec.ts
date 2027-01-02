@@ -214,7 +214,7 @@ test("the audit trail filters by kind, and a refused request is found by its id"
   await page.goto("./#reports/audit");
   await expect(page.getByText("teams.platform.budget_usd_month: 4000 → 5000")).toBeVisible();
   await page.getByRole("combobox", { name: "Kind of event" }).click();
-  await page.getByRole("option", { name: "Keys" }).click();
+  await page.getByRole("option", { name: "Keys", exact: true }).click();
   await expect(page.getByText("key.create")).toBeVisible();
   await expect(page.getByText("config.save")).toHaveCount(0);
   await page.goto("./#reports/refused");

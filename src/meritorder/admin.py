@@ -27,7 +27,7 @@ from .evals.runner import BUILTIN as BUILTIN_SUITES
 from .evals.runner import DEFAULT_SUITE
 from .evals.runner import MIN_HARD
 from .live_prices import HOLD_SECONDS
-from .store import ANY_VERSION, ConfigConflict
+from .store import ANY_VERSION, ConfigConflict, file_decides
 
 log = logging.getLogger("meritorder.admin")
 
@@ -818,7 +818,7 @@ def build_router(gateway) -> APIRouter:
         await principal(request, "admin")
         raw, source, version = await _current_raw()
         return {"source": source, "version": version, "yaml": to_yaml(raw), "document": raw, "summary": summarize(gateway.cfg),
-                "storage": gateway.store.kind}
+                "storage": gateway.store.kind, "locked": file_decides()}
 
     @router.post("/config/validate")
     async def config_validate(request: Request, body: ConfigText):

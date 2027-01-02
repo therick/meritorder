@@ -2336,6 +2336,37 @@ class ConsoleConfig(BaseModel):
         return v
 
 
+HELP_TOOLS = ("claude-code", "codex", "pi", "other")
+
+
+class HelpConfig(BaseModel):
+    """The page for the people who use the gateway (GET /help, help_page.py, decision 129). Anyone who can reach the gateway
+    can read it without signing in, so it holds only what's written here: plain text, no names, models or budgets."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    company: str = Field(default="", max_length=80)  # "Acme": the title reads "AI tools at Acme"
+    contact: str = Field(default="", max_length=200)  # who to ask: an email address, an https:// link, or words ("#ai-help on Slack")
+    note: str = Field(default="", max_length=2000)  # a few lines of your own, near the top
+    # managed: IT has put the sign-in helper and the settings on everyone's laptop, so the page only says to open the tool.
+    laptops: Literal["self", "managed"] = "self"
+    tools: list[Literal["claude-code", "codex", "pi", "other"]] = list(HELP_TOOLS)  # type: ignore[assignment]
+    install: str = Field(default="", max_length=500)  # the command that installs the CLI; empty: from console.source_url
+
+    @field_validator("company", "contact", "note", "install", mode="before")
+    @classmethod
+    def _trimmed(cls, v):
+        return v.strip() if isinstance(v, str) else "" if v is None else v
+
+    @field_validator("tools")
+    @classmethod
+    def _some_tool(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("help.tools must name at least one tool; to turn the page off, set help.enabled: false")
+        return [t for t in HELP_TOOLS if t in v]
+
+
 class McpAuth(BaseModel):
     """How the gateway signs in to an MCP server. The caller's Merit Order key is never sent on.
 
@@ -2519,12 +2550,18 @@ def check_upstream_hosts(cfg: "Config") -> None:
     # Batch files hold prompts, so the buckets they go to are named too, as s3://bucket or gs://bucket.
     buckets = [(f"backends.{b.name}.batch.bucket", b.batch.bucket) for b in cfg.backends if b.enabled and b.batch and b.batch.bucket]
     buckets += [("batches.storage.bucket", cfg.batches.storage.bucket)] if cfg.batches.storage.bucket else []
+    # Cost exports too: a storage account gets the source's SAS token, a bucket its requests signed with the cloud's credentials.
+    buckets += [(f"billing.sources.{s.name}.export", s.export) for s in cfg.billing.sources if s.enabled and s.export and "://" in s.export]
+    refused = {}
     for where, url in urls + buckets:
         host = (urlsplit(url).hostname or "").lower()
         if host and urlsplit(url).scheme in ("s3", "gs"):
             host = f"{urlsplit(url).scheme}://{host}"
         if not any(fnmatch.fnmatchcase(host, a) for a in allowed):
-            raise ValueError(f"{where} goes to {host or 'no host'}, which isn't in MERITORDER_UPSTREAM_HOSTS; whoever runs the gateway sets that")
+            refused.setdefault(host or "no host", where)
+    if refused:  # all of them at once: whoever writes the list shouldn't find them one start at a time
+        raise ValueError("not in MERITORDER_UPSTREAM_HOSTS, which whoever runs the gateway sets: "
+                         + "; ".join(f"{host} ({where})" for host, where in refused.items()))
 
 
 class Config(BaseModel):
@@ -2554,6 +2591,7 @@ class Config(BaseModel):
     realtime: RealtimeConfig = RealtimeConfig()  # live speech to text sessions (realtime.py)
     classification: ClassificationConfig = ClassificationConfig()  # work types for reports (decision 78)
     console: ConsoleConfig = ConsoleConfig()  # the source link the console and GET /about show
+    help: HelpConfig = HelpConfig()  # the page for the people who use the gateway: GET /help
     # Only for models whose output limit isn't known (max_output_tokens unset and not in prices.json): what to
     # send to Anthropic-format backends, which require a limit, when the client doesn't set one.
     default_max_tokens: int = Field(default=16000, ge=1)

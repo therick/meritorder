@@ -1,6 +1,6 @@
 # 008. Generic OIDC, Entra first
 
-**Status:** Accepted\
+**Status:** Amended by [123](123-laptops-sign-in-with-short-tokens.md)\
 **Related:** [037](037-google-sign-in-requires-workspace-domain.md)
 
 ## Context

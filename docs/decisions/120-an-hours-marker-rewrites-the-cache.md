@@ -5,7 +5,7 @@
 
 ## Context
 The gateway asked for 5 minutes on a session's first turn and an hour from its second, assuming the second read what the
-first wrote. It doesn't. Measured on 30 December 2026 with 6,300-token prompts on Bedrock (Sonnet 5.6, Haiku 5.5, Opus
+first wrote. It doesn't. Measured on December 30, 2026 with 6,300-token prompts on Bedrock (Sonnet 5.6, Haiku 5.5, Opus
 5.5), and on Anthropic and Vertex AI through OpenRouter (Haiku 5.5): every turn that went from a 5-minute marker to an
 hour's read nothing and wrote the whole prompt again, at 2x input. Going from an hour to 5 minutes read the cache as
 usual (Bedrock and Anthropic). A 35,000-token Sonnet session's second turn cost $0.142.

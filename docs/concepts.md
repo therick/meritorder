@@ -26,7 +26,7 @@ instant and free.
 | Coding with simple wording only (write tests, rename, typo, lint, docstring, bump a version) | coding 2 |
 | Coding with hard wording (race condition, security, performance, migration, multi-file, flaky) | +1 per sign, +2 at most |
 | Coding with the hardest wording (architecture, "design a…", system design, codebase-wide refactor) | coding 5 |
-| A new prompt saying the last answer was wrong ("that's wrong", "still not working", "revert") | +1 |
+| Coding, and the new prompt says the last answer was wrong ("that's wrong", "still not working", "revert") | +1 |
 
 Levels stop at 5. Where the lists overlap, the hardest wins.
 
@@ -78,7 +78,7 @@ published benchmarks.
 
 **What a score means.** By default (source `epoch`), a score is the model's chance of solving a task as hard as
 **FrontierSWE**, a set of real, hard software-engineering tasks. A 5 is the **anchor**: what the best model, Claude
-Fable 5.2, solved when the scale was fixed (69.9% for coding, 76.9% for general work, 12 November 2026). Every model
+Fable 5.2, solved when the scale was fixed (69.9% for coding, 76.9% for general work, November 12, 2026). Every model
 scores 5 × its chance ÷ the anchor, between 1 and 5. One that solves 60% as many such tasks scores 3.
 
 | Model | Chance on a FrontierSWE-hard task (coding) | Coding score | General score |
@@ -99,7 +99,7 @@ scores 5 × its chance ÷ the anchor, between 1 and 5. One that solves 60% as ma
 \* Estimated from general ability: no coding results published yet.
 † Set by hand (`quality_override`). Epoch's refit put it at 2.9, which would send ordinary coding to GPT-6.1 Terra at
 about ten times the price; our own coding evals had it pass 14 of 15 hard tasks.
-‡ Read on 30 December 2026. Sonnet 5.5, which it replaced in the shipped routes, had 54.8%, 3.9 and 3.5.
+‡ Read on December 30, 2026. Sonnet 5.5, which it replaced in the shipped routes, had 54.8%, 3.9 and 3.5.
 
 **Why a fixed bar.** If the best model were always 5, each stronger release would lower every other score though none
 got worse, and the same work would move to dearer models. With a fixed bar, a new model scores 5 if it beats the
@@ -163,7 +163,7 @@ write price    = the input price where the provider caches on its own (OpenAI, G
 expected turns = the turns so far, kept between 3 and 30
 ```
 
-The four Claude backends in the shipped config (Anthropic, Bedrock, Vertex AI, Foundry) can keep their cache for
+The five Claude backends in the shipped config (Anthropic, two for Bedrock, Vertex AI, Foundry) can keep their cache for
 an hour in place of 5 minutes, and do in long sessions where that's cheaper. The router expects a pause of 5 to 60 minutes on the share of later turns your sessions have
 shown (one turn in ten with little data), and adds that share of a rebuild to routes whose cache lasts under an hour
 (decision 60). A new coding session at level 3, 30,000 tokens in:
@@ -173,14 +173,14 @@ shown (one turn in ten with little data), and adds that share of a rebuild to ro
 | **Claude Haiku 5.5 (Anthropic, Bedrock, Vertex, Foundry)** | 3.0 | $0.0032 | $0.0008, then $0.0012 | **$0.0064** |
 | Claude Haiku 5.5 (OpenRouter) | 3.0 | $0.0034 | $0.0009, then $0.0012 | $0.0067 |
 | GPT-6.1 Terra (Azure, OpenAI) | 4.2 | $0.027 | $0.006, then $0.009 | $0.051 |
-| Gemini 4 Argon (Vertex, OpenRouter) | 3.4 | $0.053 | $0.013, then $0.018 | $0.102 |
+| Gemini 4 Argon (Vertex, Gemini API) | 3.4 | $0.053 | $0.013, then $0.018 | $0.102 |
 
 A level-4 agent task ("fix the race condition"), 80,000 tokens in:
 
 | Model (route) | Score | Rebuild | Per turn | 3 turns |
 |---|---|---|---|---|
 | **GPT-6.1 Terra (Azure, OpenAI)** | 4.2 | $0.074 | $0.009, then $0.016 | **$0.116** |
-| Gemini 4 Carbon (Vertex, OpenRouter) | 4.4 | $0.148 | $0.018, then $0.033 | $0.231 |
+| Gemini 4 Carbon (Vertex, Gemini API) | 4.4 | $0.148 | $0.018, then $0.033 | $0.231 |
 | Claude Opus 5.5 (Anthropic, Bedrock, Vertex, Foundry) | 4.1 | $0.374 | $0.038, then $0.075 | $0.562 |
 | Claude Opus 5.5 (OpenRouter) | 4.1 | $0.395 | $0.040, then $0.079 | $0.593 |
 
@@ -212,10 +212,10 @@ and a correction the whole amount (decision 67). So easy work goes to the cheape
 with the threshold.
 
 - **Expected total cost, level 3:** the 30,000-token task puts $0.11 at stake. Claude Haiku tries for $0.0064 with a
-  70% chance (~$0.055 with a redo); GPT-6.1 Terra for $0.051 with 82% (~$0.07). Haiku goes first. A level-5 task at
-  90,000 tokens goes to Gemini 4 Carbon ($0.26 a try, 62%) rather than Claude Fable ($1.07, 70%).
-- **Cost per success, level 3:** DeepSeek V4.1 Flash (coding 2.4, a 62% chance) costs $0.0018 a try and
-  $0.0018 + 38% × $0.0091 = $0.0053 per success, against Claude Haiku's $0.0064 ÷ 70% = $0.0091. DeepSeek wins.
+  70% chance (~$0.04 to finish); GPT-6.1 Terra for $0.051 with 82% (~$0.07). Haiku goes first. A level-5 task at
+  90,000 tokens goes to Gemini 4 Carbon ($0.26 a try, 62%, at its launch price, which ended November 30, 2026) rather than Claude Fable ($1.22, 70%).
+- **Cost per success, level 3:** DeepSeek V4.1 Flash (coding 2.4, a 62% chance) costs $0.0019 a try and
+  $0.0019 + 38% × $0.0091 = $0.0054 per success, against Claude Haiku's $0.0064 ÷ 70% = $0.0091. DeepSeek wins.
 - **The cascade** (opt-in, `routing.cascade.max_escalations: 1`): inside a task, failing tests or "that's wrong" lower
   the model's chance, and the task moves to a stronger model when continuing would cost more. On Haiku, a failed run
   and "that's wrong" take it from 70% to 24%: continuing (~$1.00) loses to escalating to Terra (~$0.28).
@@ -343,6 +343,8 @@ window. Claude Code sends Claude model names unless it's set to `auto`, which `m
 | Expected turns and tokens per turn | Config → Routing → Automatic routing | `routing.min_expected_turns`, `max_expected_turns`, `est_new_tokens_per_turn`, `est_output_tokens` |
 | How long a backend's cache counts as warm | Config → Backends | `backends.*.cache_ttl_seconds` |
 | Cost or speed; how often a new session checks another route's speed | Config → Routing → Cost or speed; Config → Teams | `routing.priority`, `priority_premium_pct`, `speed_check_every`; team `priority` |
+| Which provider goes first at the same price | Config → Routing → Cost or speed; Config → Teams | `routing.backend_order`; team `backend_order` |
+| Settings for every team | Config → Teams | `team_defaults`, `team_rules` |
 | Refusal fallback; substituting a named model | Config → Teams | team `refusal_fallback`, `substitute_unavailable` |
 | Threshold, cost per success or expected cost; lowest chance | Config → Routing; Config → Teams | `routing.model_choice`, `min_success_chance`; team `model_choice` |
 | A failure's cost to a person; fitted layer; escalations | Config → Routing → Expected total cost; Controls | `routing.human_cost_usd`, `success.mode`, `cascade`; team `human_cost_usd` |

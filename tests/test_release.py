@@ -51,7 +51,7 @@ async def test_about_says_where_the_source_is_without_a_key(client, gateway):
     r = await client.get("/about")
     assert r.status_code == 200
     assert r.json() == {"name": "Merit Order", "version": __version__, "license": "AGPL-3.0-only",
-                        "source_url": SOURCE_URL, "third_party_notices": "/ui/third-party-notices.txt"}
+                        "source_url": SOURCE_URL, "third_party_notices": "/ui/third-party-notices.txt", "help": "/help"}
     gateway.cfg.console = ConsoleConfig(source_url="https://git.example.com/our/meritorder")  # a changed version's own source
     assert (await client.get("/about")).json()["source_url"] == "https://git.example.com/our/meritorder"
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" width="880" height="440" role="img" aria-labelledby="cb-title cb-desc">
   <title id="cb-title">Why moving a session costs a cache rebuild</title>
-  <desc id="cb-desc">A session with a 120,000-token prefix is warm on one backend, where each turn reads the prefix from cache for about $0.012. Every other region, provider or GPU replica has its own cache and is cold: the first turn there writes the whole prefix again, about $0.46 at Claude Sonnet 5.6's 1-hour write price. So the router moves a session only when the saving beats that rebuild plus the switch margin.</desc>
+  <desc id="cb-desc">A session with a 120,000-token prefix is warm on one backend, where each turn reads the prefix from cache for about $0.012. Every other region, provider or GPU replica has its own cache and is cold: the first turn there writes the whole prefix again, up to about $0.46 at Claude Sonnet 5.6's 1-hour write price. So the router moves a session only when the saving beats that rebuild plus the switch margin.</desc>
   <style>
     .bg{fill:#FFFFFF}
     .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}
@@ -63,7 +63,7 @@
 
   <rect class="card-accent" x="536" y="104" width="304" height="64" rx="10"/>
   <text class="t-accent" x="560" y="132">Bedrock us-east-1 · Claude</text>
-  <text class="t-muted" x="560" y="154">warm: reads at a tenth of input</text>
+  <text class="t-muted" x="560" y="154">warm: reads at a twentieth of input</text>
 
   <rect class="card" x="536" y="184" width="304" height="64" rx="10"/>
   <text class="t-strong" x="560" y="212">Bedrock us-west-2 · Claude</text>
@@ -83,6 +83,6 @@
   <path class="line-muted" d="M240 264 H424 V216 H534" marker-end="url(#arrow)"/>
   <path class="line-muted" d="M424 264 V296 H534" marker-end="url(#arrow)"/>
   <path class="line-muted" d="M424 296 V376 H534" marker-end="url(#arrow)"/>
-  <text class="t-warn" x="408" y="332" text-anchor="end">move: $0.46 once</text>
+  <text class="t-warn" x="408" y="332" text-anchor="end">move: up to $0.46 once</text>
   <text class="t-muted" x="408" y="352" text-anchor="end">to rewrite the cache</text>
 </svg>

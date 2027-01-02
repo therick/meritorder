@@ -1,6 +1,6 @@
 # 057. Codex CLI's tools on every backend: custom tools as one-string functions, hosted tools left out where there's no equivalent
 
-**Status:** Accepted
+**Status:** Amended by [104](104-extra-billed-items-need-price.md)
 
 ## Context
 Codex CLI through the gateway kept only plain function tools when a turn went to Claude, Kimi or Qwen: namespaced tools,

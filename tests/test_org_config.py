@@ -166,17 +166,17 @@ def test_requests_go_only_to_listed_hosts(monkeypatch):
     evil = {**TEST_CONFIG["backends"], "anthropic": {"format": "anthropic", "base_url": "https://api.anthropic.com.evil.example/v1", "auth": {"value_env": "X"}}}
     built(backends=evil)
     monkeypatch.setenv("MERITORDER_UPSTREAM_HOSTS", "api.anthropic.com, *.openai.azure.com")
-    with pytest.raises(ValueError, match="evil.example, which isn't in MERITORDER_UPSTREAM_HOSTS"):
+    with pytest.raises(ValueError, match="not in MERITORDER_UPSTREAM_HOSTS.*evil.example"):
         built(backends=evil)
     good = {**evil, "anthropic": {**evil["anthropic"], "base_url": "https://api.anthropic.com"}}
     built(backends=good)
-    with pytest.raises(ValueError, match="mcp.servers.x.url goes to tools.example"):
+    with pytest.raises(ValueError, match="tools.example \\(mcp.servers.x.url\\)"):
         built(backends=good, mcp={"servers": {"x": {"url": "https://tools.example/mcp"}}})
     for where, changes in {
         "billing.sources.a.base_url": {"billing": {"sources": {"a": {"type": "anthropic", "base_url": "https://bills.example", "auth": {"value_env": "X"}}}}},
         "auth.oidc.issuer": {"auth__oidc": {"issuer": "https://login.example/v2.0", "client_id": "x"}},
     }.items():
-        with pytest.raises(ValueError, match=f"{where} goes to"):
+        with pytest.raises(ValueError, match=where):
             built(backends=good, **changes)
     with pytest.raises(ValueError, match="region isn't a region"):
         built(backends={**good, "v": {"format": "anthropic", "flavor": "vertex", "project": "p", "region": "evil.example/#"}})

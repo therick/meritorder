@@ -3,14 +3,17 @@
 No dates: a version ships when its checks pass. What's built is in the [README](README.md#whats-in-the-box); what's
 been checked live is in [Status](docs/reference/status.md).
 
-## 0.1.0 (now)
+## 0.1.1 (now)
 
-Features are frozen until the live checks below pass. 0.1.0 adds batch adoption, structured output, the code
+0.1.1 adds what a company pilot needs: browser sign-in for laptops, kill switches, an audit trail, settings for every team, a help
+page and setup guides. 0.1.0 added batch adoption, structured output, the code
 interpreter, HIPAA-eligible routing, GPUs for speech to text on a schedule and on spot, and live transcription
 ([CHANGELOG](CHANGELOG.md)). Everything is built and tested in CI, most of it only against mocks. Checked live so far:
 
 - OpenRouter, Anthropic and OpenAI: smoke test (incl. the Responses API), `auto` routing, prompt caching in real
   sessions, OpenRouter's recorded cost against its bill.
+- Mistral, Azure OpenAI, Gemini on Vertex AI, Foundry and Claude on Bedrock: smoke test. Entra sign-in, groups and SCIM. The
+  media endpoints.
 - Claude Code sessions on Claude Sonnet 5.5, GPT-5.6 Terra and Kimi K3.1.
 - The Docker Compose stack from a fresh clone, with the gpu and clickhouse profiles.
 - GPUs on a local kind cluster (KServe and llm-d's InferencePool) with a stand-in vLLM.
@@ -19,7 +22,7 @@ interpreter, HIPAA-eligible routing, GPUs for speech to text on a schedule and o
 - Model-based compression on the published LLMLingua-2 models, on a laptop's CPU and GPU.
 - ClickHouse and Postgres reports at 20M rows, ClickHouse at 60M.
 
-Treat 0.1.0 as pre-production: try it on the mock backends first, and set an organization budget (Controls, or
+Treat 0.1.1 as pre-production: try it on the mock backends first, and set an organization budget (Controls, or
 `MERITORDER_ORG_BUDGET_USD` in `.env`) before real traffic.
 
 ## 0.2.0: the live checks
@@ -28,11 +31,12 @@ Treat 0.1.0 as pre-production: try it on the mock backends first, and set an org
 [Live checks](docs/reference/live-checks.md).
 
 **Providers**
-- [ ] `scripts/smoke_providers.py` (plain, streaming, tool calls, embeddings, both formats) on Bedrock, Claude on
+- [ ] `scripts/smoke_providers.py` (plain, streaming, tool calls, embeddings, both formats) on Claude on
   Vertex AI, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax. Passed: Mistral, Azure OpenAI and Gemini on
   Vertex AI (19 Nov); Foundry (3 Dec); Anthropic, Foundry, Mistral, OpenAI, OpenRouter, Gemini on Vertex AI and Azure's
-  embeddings again after the audit fixes (7 Dec). Bedrock is blocked: the account's applied Claude quota is 0, and a
-  support case asks AWS to restore the default.
+  embeddings again after the audit fixes (7 Dec). Bedrock (29 and 30 Dec: Opus 5.5, Sonnet 5.5
+  and 5.6, Haiku 5.5). Left there: Fable 5.2 and Opus 5.6, which need data retention turned on in the account, and an error in the
+  middle of a stream.
 - [x] The media endpoints (7 Dec): speech to text on GPT Transcribe and Voxtral, text to speech on Voxtral, images on GPT
   Image, Nano Banana and FLUX (and in a chat), rerank on OpenRouter, OCR on Mistral and Gemini; `provider_options`
   naming a standard field refused.
@@ -64,7 +68,7 @@ Treat 0.1.0 as pre-production: try it on the mock backends first, and set an org
 
 **Sign-in**
 - [x] Entra sign-in, group mapping and SCIM from a real tenant (8 Dec).
-- [ ] `meritorder login` (device code) and Entra tokens as bearer tokens on a real tenant.
+- [ ] `meritorder login` (browser and device code) and Entra tokens as bearer tokens on a real tenant.
 - [ ] Google Workspace sign-in and Google Groups (Groups Reader service account, Business and Enterprise) from a real
   domain.
 

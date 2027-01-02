@@ -8,11 +8,12 @@ api:       # what tools and services call with a key, the MCP gateway included
            /v1/files, /v1/batches, /v1/audio, /v1/realtime, /v1/images, /v1/ocr, /v1/rerank, /v2/rerank, /v1/mcp, /mcp,
            /v1/reports/me]   # the caller's own usage (`meritorder usage`)
   exact: [/about, /healthz, /readyz]
-signIn:    # `meritorder login`, agents' sign-in to the MCP gateway, and the console's pages, where people approve them
-  prefix: [/auth, /oauth, /.well-known, /ui, /v1/me, /v1/reports/me]
+signIn:    # `meritorder login`, agents' sign-in to the MCP gateway, the console's pages, where people approve them, and the
+           # help page for the people who use the gateway
+  prefix: [/auth, /oauth, /.well-known, /ui, /help, /v1/me, /v1/reports/me]
   exact: [/about]
 console:   # the whole console: signIn, and the admin and reporting APIs behind it
-  prefix: [/auth, /oauth, /.well-known, /ui, /v1/me, /v1/admin, /v1/console, /v1/reports, /v1/models,
+  prefix: [/auth, /oauth, /.well-known, /ui, /help, /v1/me, /v1/admin, /v1/console, /v1/reports, /v1/models,
            /v1/batches, /v1/messages/batches]
   exact: [/, /about, /openapi.json]
 scim:      # your identity provider's provisioning

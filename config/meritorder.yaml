@@ -540,6 +540,15 @@ compressor:
 console:
   source_url: ${MERITORDER_SOURCE_URL:-https://github.com/therick/meritorder}
 
+# The page to send to the people who use this gateway: <gateway>/help, readable without signing in (docs/guides/help-page.md).
+# help:
+#   company: Acme
+#   contact: ai-help@example.com    # or an https:// link, or words: "#ai-help on Slack"
+#   note: Company code only.
+#   laptops: managed                # IT has set up Claude Code on everyone's laptop; default self
+#   tools: [claude-code, codex, pi, other]
+#   enabled: true
+
 teams:
   default:
     budget_usd_month: 5000

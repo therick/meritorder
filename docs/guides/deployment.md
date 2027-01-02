@@ -5,7 +5,8 @@ move to the chart when you need several gateways, rolling upgrades and managed P
 
 ![One machine running Docker Compose: harnesses call the gateway, which shares Postgres and Redis with the worker, and calls API backends and GPUs](../img/deployment-single-vm.svg)
 
-To try it on your laptop in five minutes, follow the [quickstart](../quickstart.md). This page is for operators.
+To try it on your laptop in five minutes, follow the [quickstart](../quickstart.md). For one recommended path with a check at
+each step: [one server](setup-one-server.md) or [Azure](setup-azure.md). This page is the reference for operators.
 
 ## Two ways to run it
 
@@ -33,10 +34,10 @@ One image runs every process; the command picks which. Two variants add heavy ex
 controller, `-compressor` adds torch and llmlingua. Compose builds all three from the repo (`meritorder:dev`,
 `meritorder:gpu`, `meritorder:compressor`; `MERITORDER_IMAGE` renames them).
 
-**Published images.** The release workflow runs on a pushed `v*` tag. Tag `v0.1.0` publishes
-`ghcr.io/therick/meritorder:0.1.0`, `:0.1.0-gpu` and `:0.1.0-compressor`, and moves `:latest`, `:latest-gpu` and
-`:latest-compressor`. The chart's default tag is its `appVersion`, `0.1.0`. Until the first tag is pushed, no images are
-published: build them yourself (Compose does) and push them to your own registry for Kubernetes.
+**Published images.** The release workflow runs on a pushed `v*` tag. Tag `v0.1.1` publishes
+`ghcr.io/therick/meritorder:0.1.1`, `:0.1.1-gpu` and `:0.1.1-compressor`, and moves `:latest`, `:latest-gpu` and
+`:latest-compressor`. The chart's default tag is its `appVersion`, `0.1.1`. Compose builds its images from your
+checkout instead.
 
 | Service | Command | Required? |
 |---|---|---|
@@ -78,8 +79,11 @@ until the process restarts.
 Both load a model and serve it to the gateways; neither gets provider keys or the database address.
 
 ```bash
-docker compose --profile compressor up -d     # then in .env: MERITORDER_COMPRESSOR_URL=http://compressor:8090
-docker compose --profile embedder up -d       # then in .env: MERITORDER_EMBEDDER=true
+# first in .env: MERITORDER_COMPRESSOR_KEY=<random>, MERITORDER_COMPRESSOR_URL=http://compressor:8090
+docker compose --profile compressor up -d
+# first in .env: MERITORDER_EMBEDDER_KEY=<random>, MERITORDER_EMBEDDER=true
+docker compose --profile embedder up -d
+docker compose up -d gateway worker           # they read .env when they start
 ```
 
 | Variable | What it does |
@@ -134,7 +138,7 @@ not yet checked: see [status](../reference/status.md).
 
 **On AWS**, [`deploy/aws/production`](../../deploy/aws/production/README.md) is Terraform for all of it: EKS in Auto
 Mode, RDS for PostgreSQL, ElastiCache for Valkey, Secrets Manager through External Secrets, Pod Identity for Bedrock, an
-ALB with ACM and Route 53, and the chart. About $410–470 a month at idle. It's a draft that no one has applied yet.
+ALB with ACM and Route 53, and the chart. About $410–540 a month at idle. It's a draft that no one has applied yet.
 
 **On Azure**, there's a [values file and a section below](#azure-aks), and no Terraform.
 
@@ -146,13 +150,13 @@ Running it once it's up (alerts, backups, upgrades, what to do when something fa
 
 > [!WARNING]
 > **Not yet run on a real AKS cluster.** The chart renders and validates with this file. The Azure facts are from
-> Microsoft's documentation, read on 2 January 2027. Try it in a test subscription first.
+> Microsoft's documentation, read on January 2, 2027. Try it in a test subscription first.
 
 | Piece | Choose | Why |
 |---|---|---|
 | **Postgres** | Azure Database for PostgreSQL, flexible server, zone-redundant, General Purpose or larger | [A failover takes 60 to 120 seconds](https://learn.microsoft.com/en-us/azure/postgresql/high-availability/concepts-high-availability), sometimes longer, and loses nothing. Keys used lately go on working for 15 minutes |
 | **Backups** | 35 days | [The default is 7](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore) |
-| **Redis** | Azure Managed Redis with the **Non-clustered** policy, 25 GB or smaller, high availability on, persistence off | Merit Order needs commands that [clustered policies refuse](https://learn.microsoft.com/en-us/azure/redis/architecture), and `OSSCluster` is the default. Azure Cache for Redis Basic, Standard and Premium [retire on 30 September 2028](https://learn.microsoft.com/en-us/azure/azure-cache-for-redis/retirement-faq) |
+| **Redis** | Azure Managed Redis with the **Non-clustered** policy, 25 GB or smaller, high availability on, persistence off | Merit Order needs commands that [clustered policies refuse](https://learn.microsoft.com/en-us/azure/redis/architecture), and `OSSCluster` is the default. Azure Cache for Redis Basic, Standard and Premium [retire on September 30, 2028](https://learn.microsoft.com/en-us/azure/azure-cache-for-redis/retirement-faq) |
 | **Ingress** | The application routing add-on's Gateway API, or Application Gateway for Containers | The add-on's NGINX had [support until November 2026](https://learn.microsoft.com/en-us/azure/aks/app-routing) |
 | **Secrets** | Key Vault through External Secrets Operator | [Example](#cloud-secret-stores) |
 
@@ -615,7 +619,7 @@ networkPolicy:
 public authorities and yours in one file. It replaces the image's list, so yours alone would break every provider.
 
 ```bash
-docker run --rm --entrypoint cat ghcr.io/therick/meritorder:0.1.0 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt
+docker run --rm --entrypoint cat ghcr.io/therick/meritorder:0.1.1 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt
 cat corp-root.pem >> ca-bundle.crt
 kubectl -n meritorder create configmap corp-ca --from-file=ca-bundle.crt
 ```
@@ -881,7 +885,7 @@ env: {GOOGLE_CLOUD_PROJECT: my-project}
 
 | Value | Default | Notes |
 |---|---|---|
-| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`, `""` | Empty tag: the chart's `appVersion`, `0.1.0` |
+| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`, `""` | Empty tag: the chart's `appVersion`, `0.1.1` |
 | `image.digest`, `controller.imageDigest`, `compressor.imageDigest` | `""` | Pin the exact image ([verifying](#verifying-an-image)). Each variant has its own |
 | `imagePullSecrets`, `priorityClassName` | `[]`, `""` | For every pod |
 | `nodeSelector`, `tolerations`, `affinity` | `{}`, `[]`, `{}` | For every pod; `gateway`, `worker` and `controller` can each have their own, and their own `priorityClassName` |
@@ -941,8 +945,8 @@ npm run e2e:demo                                     # every page and tab, no co
 `deploy/aws/demo-site.yaml` is one CloudFormation stack (`meritorder-demo-site`, us-east-1) with no servers: a private
 S3 bucket behind CloudFront (Origin Access Control), an ACM certificate, DNS aliases, strict security headers and CSP
 (`tests/test_demo_site.py` keeps it equal to `vite preview`'s), and a GitHub OIDC deploy role that trusts only pushes to
-`main`. `.github/workflows/demo.yml` rebuilds the data, tests and deploys on pushes to `main`, monthly on the 1st, and
-by hand; PRs build and test only. Setup, the role and the repository variables: [deploy/aws/README.md](../../deploy/aws/README.md).
+`main`. `.github/workflows/demo.yml` rebuilds the data, tests and deploys on pushes to `main` that change the
+console, code or config, monthly on the 4th, and by hand; PRs build and test only. Setup, the role and the repository variables: [deploy/aws/README.md](../../deploy/aws/README.md).
 
 **Cost:** about **$0.50 a month** (the Route 53 zone). CloudFront's free tier covers 1 TB and 10 million requests a
 month: over a million 0.7 MB visits. Past it, about $0.085 per GB and $0.01 per 10,000 HTTPS requests (North America and
@@ -964,7 +968,7 @@ A gateway holds every provider credential an organization has, so the repo keeps
 
 | Area | Policy |
 |---|---|
-| **Dependencies** | A small core (FastAPI, uvicorn, httpx, pydantic, PyYAML, redis, asyncpg, PyJWT + cryptography, botocore) plus opt-in extras. SkyPilot lives only in the `-gpu` image, in its own environment. ClickHouse and Kubernetes are reached over plain HTTP, with no client library. New dependencies need a written justification |
+| **Dependencies** | A small core (FastAPI, uvicorn, httpx, pydantic, PyYAML, redis, asyncpg, PyJWT + cryptography, botocore, websockets, python-multipart, tinytag, uvloop, httptools) plus opt-in extras. SkyPilot lives only in the `-gpu` image, in its own environment. ClickHouse and Kubernetes are reached over plain HTTP, with no client library. New dependencies need a written justification |
 | **Lockfile** | `uv.lock` with hashes. `exclude-newer` in `pyproject.toml` is a fixed cutoff a few days back, bumped deliberately |
 | **Updates** | Renovate waits 7 days. `pip-audit` (pinned, `uvx pip-audit==2.10.1`) and `npm audit` in CI. npm dependencies pinned exactly, install scripts off |
 | **Releases** | `.github/workflows/release.yml`, on a `v*` tag: three images for linux/amd64 and arm64 on `ghcr.io/therick/meritorder` (`<version>`, `<version>-gpu`, `<version>-compressor`, and their `latest`). Each carries an SBOM and provenance (`provenance: mode=max`) and is signed keyless with cosign. The workflow verifies what it published and fails otherwise. No chart or PyPI package is published |
@@ -978,7 +982,7 @@ Check that this repository's release workflow built and signed an image from a `
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2 and Docker Buildx:
 
 ```bash
-IMAGE=ghcr.io/therick/meritorder:0.1.0      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
+IMAGE=ghcr.io/therick/meritorder:0.1.1      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
 cosign verify "$IMAGE" \
   --certificate-identity-regexp '^https://github.com/therick/meritorder/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com

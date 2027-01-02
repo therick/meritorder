@@ -1,7 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2027-01-02)
 
+**Upgrading from 0.1.0** runs migrations 32 to 37 (`meritorder migrate`; Compose and the chart do it for you).
+
+- **A help page for the people who use it,** at `/help` on your gateway: how to start with Claude Code, Codex or pi, what is
+  recorded, what each message means and who to ask. It needs no sign-in and saves as a PDF. Add your company's name and
+  contact under Config → Help page ([guide](docs/guides/help-page.md),
+  [decision 129](docs/decisions/129-a-help-page-on-the-gateway.md)).
+- **Setup guides** for [one server](docs/guides/setup-one-server.md) and [Azure](docs/guides/setup-azure.md), with a check after
+  every step. The Azure one hasn't been tried on a real cluster.
+- **Security fixes from the last audit.** `GET /auth/config` gives out a client secret only for Google, where it's public by design:
+  **if you put Entra's secret in `MERITORDER_OIDC_CLIENT_SECRET`, move it to `MERITORDER_OIDC_BROWSER_CLIENT_SECRET` and make a
+  new one.** Cost exports follow `MERITORDER_UPSTREAM_HOSTS`, password checks with a key are limited, and a laptop's renewal
+  token used twice ends that sign-in.
+- **Fixed: a private key in a tool result** lost only its first line with `mcp.secrets: block`; now all of it goes. Secret redaction also
+  finds database URLs, tokens and basic-auth passwords that are base64-encoded.
+- **Kill switches take an email address** and refuse names nobody has, as does `meritorder revoke`. A stop also holds for the
+  gateway's own requests, and survives a gateway lost while Redis is away.
 - **Laptops sign in through the browser.** Where the gateway has SSO, `meritorder login` opens the gateway's own sign-in, and
   the laptop holds a one-hour token that renews itself for 30 days. `meritorder-signin` is the same in one file with nothing to
   install, for IT to push to everyone, and `meritorder setup claude-code --managed` prints the Claude Code settings to go with
@@ -91,7 +107,7 @@
   - **Microsoft Foundry needs a `claude-sonnet-5-6` deployment, and Bedrock the model's agreement accepted** in the AWS
     account. Until then those routes are skipped.
 - Claude through Amazon Bedrock's `bedrock-runtime` endpoint (`flavor: bedrock-runtime`, the shipped `bedrock-runtime`
-  backend): Sonnet, Haiku and Fable, which `bedrock-mantle` doesn't serve, and Opus 5.6 and Sonnet 5.6 once you route to
+  backend): Sonnet, Haiku and Fable, which `bedrock-mantle` doesn't serve, and Opus 5.6 once you route to
   them ([deployment guide](docs/guides/deployment.md#claude-on-bedrock)). Checked live with
   Sonnet 5.5, Sonnet 5.6 and Haiku 5.5. A model AWS hasn't opened to the account, whose agreement isn't accepted, or that needs its data retention turned on (Fable
   5.2, Opus 5.6), is skipped alone, on both Bedrock backends. `MERITORDER_BEDROCK=false` turns off both Bedrock backends.

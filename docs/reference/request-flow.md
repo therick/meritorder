@@ -53,7 +53,7 @@ limited:
 |---|---|---|
 | `routing.stream_commit_seconds` | 10 | After this long with no content, the gateway commits: the client gets the headers, what came so far and a keepalive. Later failures can't fail over; they're reported in the stream in the client's format and recorded. `null` waits for content |
 | `routing.stream_keepalive_seconds` | 15 | Whenever the client has had nothing for this long, it gets a keepalive: an SSE comment (`: keepalive`), or `ping` on `/v1/messages` once the message started. Counted from the last bytes the client got. `null` sends none |
-| `first_byte_timeout_seconds` (per backend) | 120 | A backend that answers `200` and then sends nothing is given up on |
+| `first_byte_timeout_seconds` (per backend) | 120; off for self-hosted | A backend that answers `200` and then sends nothing is given up on |
 
 A refusal after the commit is passed on, not retried. Time to first token counts to the first content, not the commit
 ([decision 91](../decisions/091-stream-committed-after-short-wait.md)).
@@ -100,6 +100,7 @@ x-meritorder-max-tokens-source: model         #   and where it came from
 x-meritorder-failed-over: openai/gpt-6.1-terra 429   # only when a source failed first
 x-meritorder-refused-by: claude-opus          # only when a model refused and another answered
 x-meritorder-substituted-for: qwen3-coder     # only when a named model couldn't run (opt-in)
+x-meritorder-upgraded-from: claude-sonnet-4-5 # only when the current version of that model answered
 x-meritorder-queued: 1                        # only when it waited in a full GPU deployment's queue
 x-meritorder-dropped-tools: web_search        # hosted or server tools this backend went without
 ```
@@ -287,7 +288,7 @@ its own, splits the batch across providers and GPUs, and joins the results.
 |---|---|
 | OpenAI SDK (Batch API) | `POST/GET /v1/files`, `GET /v1/files/{id}`, `GET /v1/files/{id}/content`, `DELETE /v1/files/{id}`; `POST/GET /v1/batches`, `GET /v1/batches/{id}`, `POST /v1/batches/{id}/cancel`. Lines call `/v1/chat/completions`, `/v1/responses` or `/v1/embeddings` |
 | Anthropic SDK (Message Batches) | `POST/GET /v1/messages/batches`, `GET .../{id}`, `POST .../{id}/cancel`, `GET .../{id}/results`, `DELETE .../{id}` |
-| CLI | `meritorder batch submit FILE [--endpoint URL] [--watch]`, `watch ID`, `list`, `results ID [--out FILE] [--errors-only]`, `cancel ID`, `storage` (admins) |
+| CLI | `meritorder batch submit FILE [--endpoint URL] [--watch]`, `watch ID`, `list`, `results ID [--out FILE] [--errors-only]`, `cancel ID`, `job ID --adopt BATCH_ID` or `--fail`, `storage` (admins) |
 
 ```python
 from openai import OpenAI
@@ -495,7 +496,7 @@ Reports → Batches lists every batch; Reports → Bills matches the providers' 
 
 <details><summary>What still needs a real account to confirm</summary>
 
-Every provider call is tested against fakes shaped like the providers' references (read 13 November 2026). Unconfirmed:
+Every provider call is tested against fakes shaped like the providers' references (read November 13, 2026). Unconfirmed:
 Anthropic's results content type; OpenAI's `batch_cancelled` lines and list order; Azure's v1 `endpoint` spelling,
 `expires_after.*` fields, Responses lines and timestamps; Moonshot's `24h` window, file limits, deletion and `metadata`;
 Mistral's failed lines, job deletion and `created_after`; xAI's discounted models and expiry; OpenRouter's batch variant

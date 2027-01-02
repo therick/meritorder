@@ -70,7 +70,7 @@ ACTIONS = {
     ("POST", "/auth/invite/accept"): "account.link_used",
 }
 # Matched on the path, not the route: a request refused before routing (no key at all) still has a name.
-_NAMED = [(m, re.compile(re.sub(r"\{\w+\}", "([^/]+)", path) + "$"), name) for (m, path), name in ACTIONS.items()]
+_NAMED = [(m, re.compile(re.sub(r"\{\w+\}", "([^/]+)", path.replace("{name}", "(.+)")) + "$"), name) for (m, path), name in ACTIONS.items()]
 SIGN_INS = {"sign_in.console", "sign_in.key"}
 FAILED_SIGN_INS = 10  # from one address, or for one account, within FAILED_WINDOW: an alert
 FAILED_WINDOW = 600
@@ -138,7 +138,7 @@ def add(key: str, item: Any) -> None:
 
 # A setting that may hold a secret itself, not the name of its variable or file (value_env, key_file).
 _SECRET = re.compile(r"\.(value|key|api_key|[a-z_]*(secret|password|token))$|headers\.[^.]+$", re.I)
-_URL_PASSWORD = re.compile(r"://[^/@\s]+@")
+_URL_PASSWORD = re.compile(r"://([^/@\s]+@|\S*\?)")  # or a query string, which is where some servers take a token
 
 
 def changes(before: Any, after: Any, limit: int = 60) -> list[dict]:
@@ -237,6 +237,15 @@ class RequestContext:
 
     def __init__(self, app, gateway):
         self.app, self.gateway = app, gateway
+        self.second, self.count = 0, 0
+
+    def kept(self, c: Context, status: int) -> bool:
+        """Whether to record it. Events are kept for good, so callers nobody knows get only so many a second refused ones."""
+        if c.principal is not None or status < 400:
+            return True
+        now = int(time.time())
+        self.second, self.count = now, (self.count + 1 if now == self.second else 1)
+        return self.count <= REFUSED_PER_SECOND
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
@@ -271,7 +280,7 @@ class RequestContext:
                         await asyncio.shield(self.gateway.announcements.send(self.gateway.state))
                     except Exception as e:  # noqa: BLE001 (stops.follow sends it again)
                         log.warning("couldn't tell the other gateways about a changed credential yet: %s", type(e).__name__)
-                if watched and status not in (404, 405) or c.action:
+                if (watched and status not in (404, 405) or c.action) and self.kept(c, status):
                     event = event_of(c, status)
                     await asyncio.shield(record(self.gateway, event))
             finally:

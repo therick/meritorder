@@ -588,7 +588,9 @@ export type Skip = { why: string; status: number; seconds_left: number; capacity
 export type AttentionItem = { level: "critical" | "warning" | "info"; title: string; detail: string; page?: string | null; ts?: string };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Doc = Record<string, any>;
-export type ConfigSource = { source: "file" | "database"; version: number | null; yaml: string; document: Doc; storage: string; summary: ConfigSummary };
+export type ConfigSource = { source: "file" | "database"; version: number | null; yaml: string; document: Doc; storage: string; summary: ConfigSummary;
+  /** MERITORDER_CONFIG_SOURCE=file: the configuration is the file, and nothing can be saved here. */
+  locked?: boolean };
 export type Validation = { ok: boolean; error?: string; summary?: ConfigSummary; document?: Doc; yaml?: string };
 export type Person = { id: string; email: string | null; display_name: string | null; team: string; role: string; managed: "idp" | "local";
   disabled: boolean; active_keys: number; last_seen: string | null; spend_month: number; requests_month: number;
