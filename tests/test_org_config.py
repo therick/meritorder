@@ -123,6 +123,7 @@ async def test_charge_back_tags_come_from_the_team_and_the_directory(client, gat
     r = await chat(client, key, **{"x-meritorder-tags": "cost_center=9999,unit=me,story=S-1"})
     assert r.status_code == 200
     await chat(client, TEST_KEY)
+    await gateway.drain()
     rows = {x["user_id"]: {k: v for k, v in x["tags"].items() if k not in ("task", "work", "work_by")} for x in (await client.get("/v1/reports/requests", headers=auth(ADMIN_KEY))).json()["rows"]}
     assert rows["oid-pat"] == {"cost_center": "0815", "unit": "retail", "department": "Design", "app": "x", "story": "S-1"}
     assert rows["alice"] == {"cost_center": "4711", "unit": "retail"}
@@ -140,6 +141,7 @@ async def test_charge_back_tags_come_from_the_team_and_the_directory(client, gat
 async def test_one_request_by_the_id_its_caller_got(client, gateway):
     rid = (await chat(client)).headers["x-meritorder-request-id"]
     await chat(client)
+    await gateway.drain()
     rows = (await client.get("/v1/reports/requests", params={"id": rid}, headers=auth(ADMIN_KEY))).json()["rows"]
     assert [r["id"] for r in rows] == [rid]
     assert (await client.get("/v1/reports/requests", params={"id": str(uuid.uuid4())}, headers=auth(ADMIN_KEY))).json()["rows"] == []
