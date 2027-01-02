@@ -168,7 +168,7 @@ jobs:
           if grep -E 'path: (/v1/admin|/v1/console|/metrics|/)$' rendered-hosts.yaml; then exit 1; fi
           awk '/name: mo-meritorder-scim$/,/^---/' rendered-hosts.yaml > scim-only.yaml
           test "$(grep -c 'path: ' scim-only.yaml)" = 1 && grep -q 'path: /scim/v2' scim-only.yaml
-          grep -q 'meritorder:0.1.0-gpu@sha256:bb' rendered-hosts.yaml && test "$(grep -c 'mountPath: /etc/meritorder/ca' rendered-hosts.yaml)" = 6
+          grep -q 'meritorder:0.1.1-gpu@sha256:bb' rendered-hosts.yaml && test "$(grep -c 'mountPath: /etc/meritorder/ca' rendered-hosts.yaml)" = 6
           # No pod but the controller gets the cluster's API token.
           test "$(grep -c 'kind: Deployment\|kind: Job' rendered-hosts.yaml)" = 6 && test "$(grep -c 'automountServiceAccountToken: false' rendered-hosts.yaml)" = 5
           # /metrics isn't put behind an ingress without a token, and a path group that doesn't exist is refused.

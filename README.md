@@ -87,11 +87,10 @@ SDKs are in [Connect your tools](docs/guides/connect-your-tools.md).
 ## Status
 
 > [!WARNING]
-> **Pre-production: version 0.1.0.** Everything above is built and tested in CI, but most of it only against mocks
+> **Pre-production: version 0.1.1.** Everything above is built and tested in CI, but most of it only against mocks
 > of each provider's API. Checked live so far: OpenRouter, Anthropic, OpenAI, Mistral, Foundry, Azure OpenAI, Gemini on Vertex AI and Claude on Bedrock, Entra sign-in,
 > Claude Code sessions, the Compose stack, GPUs on a local kind cluster, and one SkyPilot replica on Lambda. Set an organization budget before you send
-> real traffic. It's ready for a pilot with a few people, not for a whole company. This page describes `main`; what the 0.1.0 images
-> don't have yet is under [Unreleased](CHANGELOG.md#unreleased). Details: [what's verified](docs/reference/status.md). Version 0.2.0 comes once the live checks pass
+> real traffic. It's ready for a pilot with a few people, not for a whole company. Details: [what's verified](docs/reference/status.md). Version 0.2.0 comes once the live checks pass
 > ([ROADMAP.md](ROADMAP.md)).
 
 ## Development

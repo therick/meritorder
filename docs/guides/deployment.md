@@ -34,11 +34,10 @@ One image runs every process; the command picks which. Two variants add heavy ex
 controller, `-compressor` adds torch and llmlingua. Compose builds all three from the repo (`meritorder:dev`,
 `meritorder:gpu`, `meritorder:compressor`; `MERITORDER_IMAGE` renames them).
 
-**Published images.** The release workflow runs on a pushed `v*` tag. Tag `v0.1.0` published
-`ghcr.io/therick/meritorder:0.1.0`, `:0.1.0-gpu` and `:0.1.0-compressor`, and moved `:latest`, `:latest-gpu` and
-`:latest-compressor`. The chart's default tag is its `appVersion`, `0.1.0`. 0.1.0 is a pre-release and lacks what
-the [changelog](../../CHANGELOG.md#unreleased) lists as unreleased, parts of this page included. For those, build from `main`
-(Compose does) and push to your own registry for Kubernetes.
+**Published images.** The release workflow runs on a pushed `v*` tag. Tag `v0.1.1` publishes
+`ghcr.io/therick/meritorder:0.1.1`, `:0.1.1-gpu` and `:0.1.1-compressor`, and moves `:latest`, `:latest-gpu` and
+`:latest-compressor`. The chart's default tag is its `appVersion`, `0.1.1`. Compose builds its images from your
+checkout instead.
 
 | Service | Command | Required? |
 |---|---|---|
@@ -620,7 +619,7 @@ networkPolicy:
 public authorities and yours in one file. It replaces the image's list, so yours alone would break every provider.
 
 ```bash
-docker run --rm --entrypoint cat ghcr.io/therick/meritorder:0.1.0 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt
+docker run --rm --entrypoint cat ghcr.io/therick/meritorder:0.1.1 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt
 cat corp-root.pem >> ca-bundle.crt
 kubectl -n meritorder create configmap corp-ca --from-file=ca-bundle.crt
 ```
@@ -886,7 +885,7 @@ env: {GOOGLE_CLOUD_PROJECT: my-project}
 
 | Value | Default | Notes |
 |---|---|---|
-| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`, `""` | Empty tag: the chart's `appVersion`, `0.1.0`. That image lacks unreleased features this chart has values for |
+| `image.repository`, `image.tag` | `ghcr.io/therick/meritorder`, `""` | Empty tag: the chart's `appVersion`, `0.1.1` |
 | `image.digest`, `controller.imageDigest`, `compressor.imageDigest` | `""` | Pin the exact image ([verifying](#verifying-an-image)). Each variant has its own |
 | `imagePullSecrets`, `priorityClassName` | `[]`, `""` | For every pod |
 | `nodeSelector`, `tolerations`, `affinity` | `{}`, `[]`, `{}` | For every pod; `gateway`, `worker` and `controller` can each have their own, and their own `priorityClassName` |
@@ -983,7 +982,7 @@ Check that this repository's release workflow built and signed an image from a `
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2 and Docker Buildx:
 
 ```bash
-IMAGE=ghcr.io/therick/meritorder:0.1.0      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
+IMAGE=ghcr.io/therick/meritorder:0.1.1      # or -gpu, -compressor; better, the digest (…@sha256:…) you deploy
 cosign verify "$IMAGE" \
   --certificate-identity-regexp '^https://github.com/therick/meritorder/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com

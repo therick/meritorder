@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2027-01-02)
 
 **Upgrading from 0.1.0** runs migrations 32 to 37 (`meritorder migrate`; Compose and the chart do it for you).
 

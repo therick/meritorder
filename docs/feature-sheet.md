@@ -7,9 +7,8 @@ work that can wait to batch prices or idle GPUs, starts and stops your GPUs at b
 with what it cost, what it would have cost without Merit Order, and why.
 
 > [!WARNING]
-> **Pre-production: version 0.1.0.** Everything below is built and tested in CI, but most of it only against mocks of
-> each provider's API ([Honest limits](#honest-limits)). What the 0.1.0 images don't
-> have yet is under [Unreleased](../CHANGELOG.md#unreleased). Don't send it real traffic without an organization budget set.
+> **Pre-production: version 0.1.1.** Everything below is built and tested in CI, but most of it only against mocks of
+> each provider's API ([Honest limits](#honest-limits)). Don't send it real traffic without an organization budget set.
 
 Numbers come from the shipped configuration (`config/meritorder.yaml`), its price list (`config/prices.json`,
 November 12, 2026) and the worked examples in [Concepts](concepts.md). Where a number is an illustration rather than a
@@ -273,7 +272,7 @@ savings split by cause, and costs checked against several providers' bills (Lite
 - **A hosted service.** OpenRouter and Cloudflare run at very large scale, with nothing to deploy. Merit Order is
   something you operate: Postgres, Redis, a worker, and optionally a GPU controller.
 - **Maturity and production use.** LiteLLM, Kong, Portkey and OpenRouter are used in production by many organizations.
-  Merit Order is 0.1.0, and most of it has been tested only against mocks.
+  Merit Order is 0.1.1, and most of it has been tested only against mocks.
 - **Provider breadth.** LiteLLM covers over 100 providers and OpenRouter hundreds of models. Merit Order has 14
   provider APIs plus any OpenAI-compatible server.
 - **Enterprise features.** Kong and Portkey (now part of Palo Alto Networks) have broader guardrail catalogs and API
@@ -283,7 +282,7 @@ savings split by cause, and costs checked against several providers' bills (Lite
 
 ## Honest limits
 
-Merit Order is 0.1.0. About 4,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
+Merit Order is 0.1.1. About 4,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behavior is tested against mocks written
 from the providers' docs.
 

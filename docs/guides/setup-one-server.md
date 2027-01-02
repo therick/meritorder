@@ -10,7 +10,7 @@ it (`llm.example.com` below), ports 80 and 443 open, and a key from one provider
 ## 1. Get it and write the settings
 
 ```bash
-git clone https://github.com/therick/meritorder && cd meritorder
+git clone --branch v0.1.1 https://github.com/therick/meritorder && cd meritorder
 cp .env.example .env && chmod 600 .env
 openssl rand -hex 24       # for MERITORDER_DEV_KEY
 openssl rand -base64 32    # for MERITORDER_AUTH_KEY
@@ -91,7 +91,7 @@ Run the second line every night, and keep the files and a copy of `.env` on anot
 
 | To | Do |
 |---|---|
-| Update | Make a backup, then `git pull && docker compose --profile tls up -d --build` |
+| Update | Make a backup, read the [changelog](../../CHANGELOG.md), then `git fetch --tags && git checkout v<new version> && docker compose --profile tls up -d --build` |
 | Set limits | [Budgets](access-and-budgets.md#budgets), for the organization, a team or a person |
 | Stop something at once | **Controls → Stop something** ([kill switches](security.md#kill-switches)) |
 | Find out what went wrong | `docker compose logs --since 10m gateway`, and [Operations](operations.md#when-something-fails) |

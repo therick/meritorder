@@ -3,9 +3,10 @@
 No dates: a version ships when its checks pass. What's built is in the [README](README.md#whats-in-the-box); what's
 been checked live is in [Status](docs/reference/status.md).
 
-## 0.1.0 (now)
+## 0.1.1 (now)
 
-0.1.0 is the latest release; `main` has more that isn't released yet ([Unreleased](CHANGELOG.md#unreleased)). 0.1.0 adds batch adoption, structured output, the code
+0.1.1 adds what a company pilot needs: browser sign-in for laptops, kill switches, an audit trail, settings for every team, a help
+page and setup guides. 0.1.0 added batch adoption, structured output, the code
 interpreter, HIPAA-eligible routing, GPUs for speech to text on a schedule and on spot, and live transcription
 ([CHANGELOG](CHANGELOG.md)). Everything is built and tested in CI, most of it only against mocks. Checked live so far:
 
@@ -21,7 +22,7 @@ interpreter, HIPAA-eligible routing, GPUs for speech to text on a schedule and o
 - Model-based compression on the published LLMLingua-2 models, on a laptop's CPU and GPU.
 - ClickHouse and Postgres reports at 20M rows, ClickHouse at 60M.
 
-Treat 0.1.0 as pre-production: try it on the mock backends first, and set an organization budget (Controls, or
+Treat 0.1.1 as pre-production: try it on the mock backends first, and set an organization budget (Controls, or
 `MERITORDER_ORG_BUDGET_USD` in `.env`) before real traffic.
 
 ## 0.2.0: the live checks

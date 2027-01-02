@@ -8,8 +8,8 @@ after it. Then go on with [Roll out to a company](enterprise-rollout.md), which 
 > subscription, and expect to adjust something.
 
 **You need:** rights to create resources and role assignments in one resource group, someone who can create an Entra
-application, two DNS names (`llm.corp.example.com` inside, `llm-scim.example.com` on the internet), and `az`, `kubectl`,
-`helm` and Docker. In Foundry, deploy the Claude models you want and **ask for quota now**: it can take days.
+application, two DNS names (`llm.corp.example.com` inside, `llm-scim.example.com` on the internet), and `az`, `kubectl` and
+`helm`. In Foundry, deploy the Claude models you want and **ask for quota now**: it can take days.
 
 ## 1. Create the services
 
@@ -30,19 +30,16 @@ names at them.
 
 **Check:** `kubectl get nodes` lists your nodes as `Ready`, and `kubectl -n gateways get gateway` shows both as programmed.
 
-## 2. Build the image
-
-The published image, 0.1.0, lacks features this guide uses, such as the help page and sign-in through the browser. Until the next
-release, build it from `main`:
+## 2. Get the chart and the image
 
 ```bash
-git clone https://github.com/therick/meritorder && cd meritorder
-TAG=main-$(git rev-parse --short HEAD); echo $TAG
-az acr login --name <registry>
-docker buildx build --platform linux/amd64 -t <registry>.azurecr.io/meritorder:$TAG --push .
+git clone --branch v0.1.1 https://github.com/therick/meritorder && cd meritorder
+az acr import --name <registry> --source ghcr.io/therick/meritorder:0.1.1 --image meritorder:0.1.1
 ```
 
-**Check:** `az acr repository show-tags --name <registry> --repository meritorder` lists that tag.
+The second line copies the image into your registry. It's signed: [check that first](deployment.md#verifying-an-image).
+
+**Check:** `az acr repository show-tags --name <registry> --repository meritorder` lists `0.1.1`.
 
 ## 3. Create the Entra application
 
@@ -96,7 +93,7 @@ az role assignment create --role "Cognitive Services User" --scope <the Foundry 
 1. Copy `deploy/azure/values.yaml` to `values.yaml` and fill in everything in `<angle brackets>`, with your own host names.
    Without the Prometheus Operator on the cluster, set `metrics.serviceMonitor` and `metrics.prometheusRule.enabled` to `false`, or
    the install fails.
-2. Set the image: `image: {repository: <registry>.azurecr.io/meritorder, tag: "<the tag from step 2>"}`.
+2. Set the image: `image: {repository: <registry>.azurecr.io/meritorder, tag: "0.1.1"}`.
 3. Copy `config/meritorder.yaml` to `meritorder.yaml`, and change these parts:
 
 ```yaml

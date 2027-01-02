@@ -59,8 +59,7 @@ Outside docs/: [README](../README.md), [ROADMAP](../ROADMAP.md), [CONTRIBUTING](
 | Decide whether to adopt it | [Feature sheet](feature-sheet.md), [Status](reference/status.md) |
 
 > [!NOTE]
-> **Pre-production: version 0.1.0.** Most of Merit Order is tested only against mocks of each provider's API.
-> These docs describe `main`; what the 0.1.0 images don't have yet is under [Unreleased](../CHANGELOG.md#unreleased).
+> **Pre-production: version 0.1.1.** Most of Merit Order is tested only against mocks of each provider's API.
 > [Status](reference/status.md) lists what has been checked live; 0.2.0 comes once the rest is
 > ([ROADMAP](../ROADMAP.md#020-the-live-checks)).
 

@@ -1,10 +1,8 @@
 # Status
 
-Merit Order is **0.1.0, pre-production**. Everything in the [README](../../README.md#whats-in-the-box) is built and
+Merit Order is **0.1.1, pre-production**. Everything in the [README](../../README.md#whats-in-the-box) is built and
 tested in CI, most of it only against mocks of each provider's API written from the provider's docs. This page says
 what has been checked against the real thing, and what 0.2.0 still waits for ([ROADMAP](../../ROADMAP.md)).
-
-These docs describe `main`. What the 0.1.0 images don't have yet is under [Unreleased](../../CHANGELOG.md#unreleased).
 
 > [!WARNING]
 > Try it on the mock backends first, and set an organization budget (Controls, or `MERITORDER_ORG_BUDGET_USD`)
