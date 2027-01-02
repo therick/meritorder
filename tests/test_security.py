@@ -136,7 +136,7 @@ async def test_a_static_key_still_works_when_the_database_doesnt(client, gateway
         raise ConnectionError("database down")
 
     monkeypatch.setattr(gateway.store, "get_user", broken)
-    gateway.authn.forget_user("alice")
+    assert "alice" not in gateway.authn.known.limits  # never looked up here, and no word that her record changed (test_pilot_review.py)
     p = await gateway.authn.authenticate(auth(TEST_KEY))
     assert (p.user_id, p.team, p.role) == ("alice", "default", "user")
 
