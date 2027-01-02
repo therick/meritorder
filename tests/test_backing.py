@@ -5,6 +5,7 @@ MERITORDER_TEST_REDIS_URL and MERITORDER_TEST_DATABASE_URL are set.
 """
 
 import asyncio
+import copy
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -229,12 +230,15 @@ async def test_ledger_rows_get_defaults(store):
 
 
 async def test_shutdown_closes_retired_backends_without_waiting(gateway):
-    """After a config change the old backends stay open 5 minutes for running streams; shutdown mustn't wait for that."""
+    """After a config change a replaced backend stays open for its running streams; shutdown mustn't wait for that."""
     closed = []
     for b in gateway.backends.values():
         b.close = (lambda name: (lambda: closed.append(name) or asyncio.sleep(0)))(b.name)
     old = set(gateway.backends)
-    await gateway.apply_config(gateway.cfg, 2)
+    changed = copy.deepcopy(gateway.cfg)
+    for b in changed.backends:
+        b.timeout_seconds = 77
+    await gateway.apply_config(changed, 2)
     t0 = time.monotonic()
     await asyncio.wait_for(gateway.drain(), 5)
     assert time.monotonic() - t0 < 1 and set(closed) == old

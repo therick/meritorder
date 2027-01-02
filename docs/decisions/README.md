@@ -159,6 +159,7 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
+| 128 | [Known keys work through a Postgres outage; without Redis requests get a 503](128-what-runs-while-a-store-is-away.md) | Accepted |
 | 47 | [ClickHouse holds a copy of the ledger for large reports; Postgres stays the record](047-clickhouse-copy-of-the-ledger.md) | Accepted |
 | 70 | [Attribution is tags: Claude Code's agent labels recorded as tags, 32 tags a request, and a capabilities answer for services](070-attribution-is-tags.md) | Amended by [72](072-tiers-route-listing-data-policy.md) |
 | 78 | [Work types for reports: each task labeled once, by rules or a local embedding model](078-work-types-for-reports.md) | Accepted |

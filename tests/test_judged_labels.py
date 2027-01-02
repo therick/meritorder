@@ -734,5 +734,7 @@ async def test_the_internal_client_gets_no_spike_alerts(tmp_path):
     now = datetime.now(UTC)
     for user in ("judged-labels:eng", "alice"):
         await store.record({"ts": now - timedelta(minutes=5), "user_id": user, "team": "eng", "actual_cost": 50.0, "status": 200})
-    sent = await alerts.check_spikes(store, state)
+    cfg = build_config(copy.deepcopy(TEST_CONFIG), prices_data={}, quiet=True)
+    cfg.safeguards.spend_spikes.new_person_days = 0
+    sent = await alerts.check_spikes(cfg, store, state)
     assert len(sent) == 1 and "alice" in sent[0]

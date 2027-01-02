@@ -17,6 +17,51 @@ import ssl
 
 import httpx
 
+
+
+class _Counted(httpx.AsyncByteStream):
+    """A response's body, which counts as open until it's closed."""
+
+    def __init__(self, stream, done) -> None:
+        self.stream, self.done = stream, done
+
+    def __aiter__(self):
+        return self.stream.__aiter__()
+
+    async def aclose(self) -> None:
+        try:
+            await self.stream.aclose()
+        finally:
+            self.done()
+
+
+class _Client(httpx.AsyncClient):
+    """Counts the requests it has open, streams included, so a replaced backend is closed only once it has none."""
+
+    open = 0
+
+    async def send(self, request, **kwargs):
+        self.open += 1
+        finished = False
+
+        def done() -> None:
+            nonlocal finished
+            if not finished:
+                finished = True
+                self.open -= 1
+
+        try:
+            response = await super().send(request, **kwargs)
+        except BaseException:
+            done()
+            raise
+        if response.is_closed:
+            done()
+        else:
+            response.stream = _Counted(response.stream, done)
+        return response
+
+
 POOL_SIZE = 32  # connections a pool holds at most; past a few dozen its bookkeeping per request starts to show
 
 
@@ -49,8 +94,12 @@ class PoolSet:
             if self._ssl is None and "transport" not in self.kwargs:
                 self._ssl = httpx.create_ssl_context()  # verifies, and honours SSL_CERT_FILE / SSL_CERT_DIR
             extra = {} if "transport" in self.kwargs else {"verify": self._ssl}
-            client = self._clients[i] = httpx.AsyncClient(timeout=self.timeout, limits=self.limits, **extra, **self.kwargs)
+            client = self._clients[i] = _Client(timeout=self.timeout, limits=self.limits, **extra, **self.kwargs)
         return client
+
+    def open(self) -> int:
+        """Requests open on these pools now."""
+        return sum(getattr(c, "open", 0) for c in self.made())
 
     def made(self) -> list[httpx.AsyncClient]:
         return [c for c in self._clients if c is not None]

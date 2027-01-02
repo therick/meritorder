@@ -413,16 +413,17 @@ request in flight counts as waiting.*
 | **An admin pins N replicas** | Started at once, kept regardless of demand until unpinned; safeguards still apply |
 | **The GPU budget runs out** | All GPUs drain; traffic goes to APIs |
 | **A budget runs out** | Org: every request gets 429. Team or person: theirs only |
-| **An agent loops** | The session stops at `max_session_usd`; a spend-spike alert at 5× the norm (and $5) |
+| **An agent loops** | The session stops at `max_session_usd`; a spend-spike alert at 5× the norm (and $20), at most once a day, not in a person's first week |
 | **A provider's account can't cover the reply (402)** | Asked again for what it affords, if it says and no `max_tokens` was set; else the next backend |
 | **A request could cost more than `max_request_usd`** | Cheaper candidates, or a shorter allowed reply; else a 400 with what it could cost |
 | **A spot replica is preempted** | SkyPilot relaunches by the spot math; Kubernetes replaces the pod; APIs meanwhile |
 | **The controller isn't running** | Nothing scales. SkyPilot replicas stop when their lease (15 min) runs out |
 | **A provider is over capacity or down** | The next backend for the model, or another model for `auto`; mid-task the session keeps its model while any route answers |
 | **A provider never answers a stream** | Abandoned after `first_byte_timeout_seconds` (120 s; off for GPUs) |
-| **Redis is down** | Requests fail: sessions, budgets and rate limits live there |
-| **Postgres is down** | Static and cached keys work (up to a minute); unwritten ledger rows are logged and lost |
+| **Redis is down** | Requests get a 503 with `Retry-After`: sessions, budgets and rate limits live there |
+| **Postgres is down** | Static keys work, and keys checked in the last 15 min; others get a 503. Ledger rows wait in memory (up to 10,000) and are written when it's back |
 | **Someone saves a bad config** | Rejected on save; everything keeps the last good version |
+| **The stored config doesn't load at the start** | `/readyz` fails and the worker waits, rather than running on the YAML file ([decision 128](../decisions/128-what-runs-while-a-store-is-away.md)) |
 
 ## Every threshold in one table
 
@@ -496,5 +497,6 @@ request in flight counts as waiting.*
 | Controller cycle | 60 s | `meritorder controller --interval` |
 | Gateways pick up GPU state and config | ≤ 5 s | fixed |
 | Budget alerts | 80%, 100% | `safeguards.alert_at` |
-| Spend spike alert | 5× the hourly average, at least $5 | fixed |
+| Spend spike alert | 5× the hourly average, at least $20; not in the first 7 days | `safeguards.spend_spikes`; team too |
+| Known keys work without Postgres | 15 min | `auth.outage_grace_minutes` |
 | Source link (AGPL) | `https://github.com/therick/meritorder` | `console.source_url` |

@@ -95,6 +95,8 @@ _OWN_SECRETS: list[tuple[re.Pattern, frozenset[str], tuple[str, ...]]] = [
      frozenset({"MERITORDER_RESPONSES_KEY", "MERITORDER_RESPONSES_OLD_KEYS"}), ()),
     # An MCP server's credential (mcp.py): MERITORDER_MCP_<NAME>, sent only to that server.
     (re.compile(r"^mcp\.servers(\[\d+\]|\.[^.]+)\.auth\.value(_env|_file)?$"), frozenset(), ("MERITORDER_MCP_",)),
+    # A team's alert webhook (alerts.py): MERITORDER_TEAM_WEBHOOK_<NAME>.
+    (re.compile(r"^teams(\[\d+\]|\.[^.]+)\.alert_webhook_env$"), frozenset(), ("MERITORDER_TEAM_WEBHOOK_",)),
     # A static key's value is only compared with callers' keys, never sent or shown, so any variable may hold it.
     (re.compile(r"^auth\.static_keys\[\d+\]\.key(_env)?$"), frozenset(), ("",)),
 ]
@@ -332,6 +334,11 @@ def _confine_stored(raw: dict, version) -> None:
         log.error("configuration version %s: %s; the file isn't read", version, problem)
 
 
+def file_config_allowed() -> bool:
+    """The operator's way out when a stored configuration can't be loaded: run on the YAML file's meanwhile."""
+    return os.environ.get("MERITORDER_ALLOW_FILE_CONFIG", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class ConfigFollower:
     """The active configuration for processes without a gateway (worker, controller), reloaded when it changes.
 
@@ -364,7 +371,11 @@ class ConfigFollower:
                     _confine_stored(raw, row["id"])
                 self.cfg = build_config(raw, self.file_cfg.config_dir, prices_data=_with_shipped(prices, self.file_cfg.config_dir), quiet=True)
                 log.info("using configuration version %s", row["id"] if row else "file (stored prices)")
-            except Exception:
+            except Exception as e:
+                if row is not None and self.token is None and not file_config_allowed():
+                    # At the start there's no previous one, only the YAML file's: other budgets, and other retention.
+                    raise ConfigError(f"the stored configuration (version {row['id']}) doesn't load, and nothing runs on the YAML "
+                                      f"file's in its place unless MERITORDER_ALLOW_FILE_CONFIG=1: {e}") from e
                 log.exception("stored configuration doesn't load; keeping the previous one")
         self.token = tok
         return self.cfg

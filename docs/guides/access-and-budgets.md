@@ -468,6 +468,8 @@ teams:
 | `budget_usd_month`, `user_budget_usd_month` | Monthly caps for the team, and the default for each person on it. Refused at 100%, alerts at 80% |
 | `max_session_usd` | Stops one session (typically an agent stuck in a loop) once it has spent this much. A Claude Code session's subagents and side requests count toward it |
 | `rate_limits: {user_rpm, user_tpm, team_rpm, team_tpm}` | Requests and prompt tokens per minute; 429 with `Retry-After` |
+| `spend_spikes` | When a person's hour of spend raises an alert, in place of the [organization's rule](#organization-wide-safeguards) |
+| `alert_webhook_env` | Name of the variable holding the team's own webhook URL, `MERITORDER_TEAM_WEBHOOK_<NAME>`, set on the worker. The team's budget, spike and digest messages go there instead of the organization's webhook; the console still lists the alerts |
 
 ## Organization-wide safeguards
 
@@ -484,6 +486,7 @@ backstop for traffic that doesn't go through the gateway.
 | `max_gpu_replicas` | `MERITORDER_MAX_GPU_REPLICAS` | no limit | Replica cap across all deployments |
 | `max_request_usd` | `MERITORDER_MAX_REQUEST_USD` | 25 | Per-request worst case ([below](#the-per-request-limit)) |
 | `alert_at` | | `[0.8, 1.0]` | Fractions of the org and GPU budgets that send alerts |
+| `spend_spikes` | | `{factor: 5, min_usd: 20, new_person_days: 7}` | Alerts when a person's last hour cost at least `min_usd` and `factor` times their average hour over 7 days, at most once a day. People who started in the last `new_person_days` have no average yet, so none for them. `enabled: false` turns it off |
 
 A variable is read only while its field still holds the `${...}` reference
 ([Where budgets and limits are set](#where-budgets-and-limits-are-set)). GPUs can also be stopped, pinned or stopped

@@ -295,6 +295,21 @@ spending $300k a month on LLMs makes about 5–50 requests/s. For months of repo
 | Redis (waits for a free connection) | 200 | `MERITORDER_REDIS_MAX_CONNECTIONS` |
 | Postgres | 10 | `MERITORDER_DB_POOL_SIZE`; with many processes, put PgBouncer in front |
 
+**PgBouncer in transaction mode** needs `MERITORDER_DB_STATEMENT_CACHE=0` on every process behind it: with the cache on,
+nearly every query fails with "prepared statement does not exist". Connect the GPU controller to Postgres directly: it
+holds a session lock.
+
+**When Postgres or Redis is away** ([decision 128](../decisions/128-what-runs-while-a-store-is-away.md)):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `auth.outage_grace_minutes` | 15 | How long keys that were checked lately keep working without Postgres |
+| `MERITORDER_REDIS_TIMEOUT_SECONDS` | 5 | How long a Redis command may take before the request gets a 503 |
+| `MERITORDER_DB_COMMAND_TIMEOUT` | 60 (gateway), 900 (worker) | Seconds a Postgres statement may take |
+| `MERITORDER_ALLOW_FILE_CONFIG` | off | `1` runs on the YAML file when the configuration saved on the console doesn't load. Otherwise `/readyz` fails |
+
+`/readyz` answers 503 without Redis or the stored configuration, and 200 with `"status": "degraded"` without Postgres.
+
 | Body limit | Size |
 |---|---|
 | Requests (`MERITORDER_MAX_BODY_MB`, Anthropic's own limit) | 32 MB |

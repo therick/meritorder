@@ -260,9 +260,20 @@ class MemoryState:
 class RedisState:
     def __init__(self, url: str) -> None:
         import redis.asyncio as redis
+        from redis.asyncio.retry import Retry
+        from redis.backoff import ExponentialBackoff
+        from redis.exceptions import ConnectionError as RedisConnectionError
 
+        # A command waits this long for Redis, then fails (the request gets a 503, outages.py): never for ever on a
+        # connection a failover left dead. A dropped connection is tried again at once; a timeout isn't, so a request
+        # waits for one. A retried command may have run already: a counter is then a request ahead until the worker's
+        # reconcile puts it right.
+        wait = float(os.environ.get("MERITORDER_REDIS_TIMEOUT_SECONDS") or 5)
         # A blocking pool waits for a free connection instead of failing under bursts.
         pool = redis.BlockingConnectionPool.from_url(url, decode_responses=True, timeout=10,
+                                                     socket_timeout=wait, socket_connect_timeout=min(wait, 3.0),
+                                                     health_check_interval=30,
+                                                     retry=Retry(ExponentialBackoff(cap=0.5, base=0.05), 2, (RedisConnectionError,)),
                                                      max_connections=int(os.environ.get("MERITORDER_REDIS_MAX_CONNECTIONS", "200")))
         self.r = redis.Redis(connection_pool=pool)
 
