@@ -170,6 +170,7 @@ What operators notice, and what would make us revisit it.
 | 123 | [Laptops sign in through the gateway's console and hold an hour's token with a user's rights](123-laptops-sign-in-with-short-tokens.md) | Accepted |
 | 124 | [Every change leaves a trail, recorded in one place whether or not the endpoint thought of it](124-every-change-leaves-a-trail.md) | Accepted |
 | 125 | [Kill switches are checked in memory and reach every gateway in seconds](125-kill-switches-reach-every-gateway.md) | Accepted |
+| 126 | [Who may sign in, and what keys may do](126-who-may-sign-in-and-what-keys-may-do.md) | Accepted |
 
 ## Evals
 

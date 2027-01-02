@@ -9,6 +9,13 @@
   [decision 123](docs/decisions/123-laptops-sign-in-with-short-tokens.md)).
 - **`meritorder login` now gives a user's rights, even to an admin**, since coding agents can read the credential. For admin
   commands use `meritorder login --admin`. Keys from earlier logins keep their role until they expire or you revoke them.
+- **Who may sign in:** `auth.oidc.required_groups` and `auth.oidc.require_provisioned`. Limits on new keys: `auth.keys`. Emergency
+  accounts beside SSO: `auth.local.only` and `auth.local.require_two_factor`. Keys can be replaced with an overlap
+  ([guide](docs/guides/access-and-budgets.md#limits-on-keys),
+  [decision 126](docs/decisions/126-who-may-sign-in-and-what-keys-may-do.md)).
+- `MERITORDER_PUBLIC_URL` fixes the addresses sign-in uses, and `MERITORDER_SCIM_TOKEN_PREVIOUS` lets you change the SCIM secret.
+- **Changed:** disabling someone on the People page ends their keys for good, and SCIM no longer enables someone an admin
+  disabled. For people disabled before this version, SCIM still can.
 - **Kill switches** for a person, a team, a model, a provider, a tool server or everything, on the Controls page or with
   `meritorder stop`. They reach every gateway within seconds and cut answers under way. `meritorder revoke` ends every key and
   sign-in of a person, a team or everyone ([guide](docs/guides/security.md#kill-switches),

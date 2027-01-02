@@ -42,7 +42,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .auth import AuthError, Principal, bearer_token
+from .auth import AuthError, Principal, bearer_token, public_base
 from .oauth import resource_metadata_url
 from .screening import BIDI, INVISIBLE, SECRETS, TAG_CHARS
 
@@ -499,8 +499,7 @@ class McpGateway:
             return _error(404, f"no MCP server named '{name}' is registered")
         origin = request.headers.get("origin")
         if origin:  # MCP requires checking it (DNS rebinding): only this gateway's own pages, as for the console
-            host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-            if origin == "null" or urlsplit(origin).netloc.lower() != host.split(",")[0].strip().lower():
+            if origin == "null" or urlsplit(origin).netloc.lower() != urlsplit(public_base(request.headers)).netloc.lower():
                 return _error(403, "requests from other sites aren't accepted")
         headers = {k.lower(): v for k, v in request.headers.items()}
         try:

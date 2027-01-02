@@ -1005,7 +1005,8 @@ def cmd_login(args) -> None:
         oidc = cfg.get("oidc")
         local = (cfg.get("local") or {}).get("enabled", False)
         own_role = {"admin": True} if getattr(args, "admin", False) else {}
-        if cfg.get("browser_login") and not (own_role or getattr(args, "device", False) or getattr(args, "password", False)):
+        own_role |= _replaces(gateway)
+        if cfg.get("browser_login") and not (getattr(args, "admin", False) or getattr(args, "device", False) or getattr(args, "password", False)):
             return _browser_login(gateway, args)
         if getattr(args, "password", False) or (not oidc and local):
             return _password_login(c, gateway, args)
@@ -1060,6 +1061,12 @@ def _browser_login(gateway: str, args) -> None:
     print("This sign-in acts as a user. For admin commands, use `meritorder login --admin` or an admin key.")
 
 
+def _replaces(gateway: str) -> dict:
+    """The key an earlier sign-in to this gateway saved here, for the gateway to end: never sent to another gateway."""
+    was = saved()
+    return {"replaces_key": was["api_key"]} if was.get("api_key") and (was.get("gateway") or "").rstrip("/") == gateway else {}
+
+
 def _logged_in(gateway: str, result: dict) -> None:
     save_key(gateway, result["api_key"], {k: v for k, v in result.items() if k != "api_key"})
     print(f"\nLogged in as {result['user']} (team {result['team']}); key expires {result['expires_at'][:10]}.")
@@ -1075,7 +1082,7 @@ def _password_login(c: httpx.Client, gateway: str, args) -> None:
 
     email = getattr(args, "email", None) or input("Email address: ").strip()
     password = getpass.getpass("Password: ")
-    own_role = {"admin": True} if getattr(args, "admin", False) else {}
+    own_role = ({"admin": True} if getattr(args, "admin", False) else {}) | _replaces(gateway)
     resp = c.post(f"{gateway}/auth/exchange", json={"email": email, "password": password, **own_role})
     if resp.status_code == 401 and resp.headers.get("x-meritorder-two-factor") == "required":  # two-factor is on
         code = input("Code from your authenticator app (or a recovery code): ").strip()

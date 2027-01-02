@@ -60,6 +60,7 @@ def ok(body: Any, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, media_type="application/scim+json")
 
 
+SCIM = "scim"  # who disabled someone (users.disabled_by), when the directory did
 GROUP_URN = "urn:ietf:params:scim:schemas:core:2.0:group:"
 
 
@@ -101,11 +102,12 @@ def build_router(gateway) -> APIRouter:
     router = APIRouter(prefix="/scim/v2", tags=["scim"])
 
     def authorized(request: Request) -> JSONResponse | None:
-        token = os.environ.get("MERITORDER_SCIM_TOKEN")
-        if not token:
+        # Two at once while the secret is changed: the new one here, the old one in _PREVIOUS until Entra has the new one.
+        tokens = [t for t in (os.environ.get("MERITORDER_SCIM_TOKEN"), os.environ.get("MERITORDER_SCIM_TOKEN_PREVIOUS")) if t]
+        if not os.environ.get("MERITORDER_SCIM_TOKEN"):
             return scim_error(404, "SCIM provisioning isn't enabled (set MERITORDER_SCIM_TOKEN)")
         sent = request.headers.get("authorization", "")
-        if not hmac.compare_digest(sent.encode(), f"Bearer {token}".encode()):
+        if not any([hmac.compare_digest(sent.encode(), f"Bearer {t}".encode()) for t in tokens]):
             return scim_error(401, "invalid SCIM token")
         trail.note(actor="SCIM", via="scim", action=ACTION[request.method == "DELETE", "/Groups" in request.url.path]
                    if request.method not in ("GET", "HEAD") else None)
@@ -168,13 +170,13 @@ def build_router(gateway) -> APIRouter:
         email address (the one sign-in made, when the ids didn't meet), whose keys are revoked: SCIM's ``active`` can
         bring back only the record it knows, so those stay off until an admin enables them or the person signs in to
         a fixed mapping."""
-        user = await gateway.store.update_user(user_id, disabled=True)
+        user = await gateway.store.update_user(user_id, disabled=True, disabled_by=SCIM)
         if not user:
             return False
         trail.note(user_id, disabled=True)
         await end_access(user_id)
         for other in await same_email(user):
-            await gateway.store.update_user(other["id"], disabled=True)
+            await gateway.store.update_user(other["id"], disabled=True, disabled_by=SCIM)
             for k in await gateway.store.list_keys(user_id=other["id"]):
                 if not k.get("revoked_at"):
                     await gateway.store.revoke_key(k["id"])
@@ -240,7 +242,11 @@ def build_router(gateway) -> APIRouter:
                                         email=email, display_name=attrs.get("displayName"), source="ensure")
         trail.note(user_id, email=email)
         if "active" in attrs:
-            if truthy(attrs["active"]):
+            if truthy(attrs["active"]) and user and user.get("disabled_at") and user.get("disabled_by") not in (None, SCIM):
+                # An admin here shut them out: the directory, which sends "active" with every change, doesn't undo that.
+                trail.note(kept_disabled=True)
+                log.warning("SCIM says %s is active; they stay disabled, as %s set on the People page", user_id, user["disabled_by"])
+            elif truthy(attrs["active"]):
                 await gateway.store.update_user(user_id, disabled=False)
                 gateway.authn.forget_user(user_id)
             else:

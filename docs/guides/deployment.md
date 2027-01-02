@@ -446,9 +446,10 @@ chart can create an Ingress (`ingress.enabled`).
 - **The console** has a strict Content-Security-Policy, refuses framing and loads nothing from elsewhere (fonts bundled).
 - **`/docs` and `/redoc` are off**: they load scripts from a CDN on the console's origin. `MERITORDER_API_DOCS=on` serves
   them for development. `/openapi.json` is always served.
-- **Forwarded headers.** Pass `Host` through: links the gateway writes (a batch's `results_url`) use it. `X-Forwarded-Host`
-  is never read. `X-Forwarded-Proto` and `X-Forwarded-For` are applied only from `FORWARDED_ALLOW_IPS` (default
-  `127.0.0.1`); set it to your load balancer's addresses.
+- **Forwarded headers.** Pass `Host` through: links the gateway writes (a batch's `results_url`) use it. Set
+  `MERITORDER_PUBLIC_URL` to the address people use: sign-in then uses only that one. Without it, sign-in believes the
+  `X-Forwarded-Host` and `X-Forwarded-Proto` of any request. `X-Forwarded-For` is applied only from `FORWARDED_ALLOW_IPS`
+  (default `127.0.0.1`); set it to your load balancer's addresses.
 
 **Network policies.** `networkPolicy.enabled` (off by default; needs a CNI that enforces them) limits who connects: the
 gateways' port 8080 from `networkPolicy.gatewayFrom` (empty: any source), the worker's metrics port from

@@ -470,7 +470,7 @@ class MemoryStore(MemoryBatches, MemoryStored):
         return dict(u) if u else None
 
     async def update_user(self, user_id: str, team: str | None = None, role: str | None = None, disabled: bool | None = None,
-                          managed: str | None = None, budget_usd_month=KEEP) -> dict | None:
+                          managed: str | None = None, budget_usd_month=KEEP, disabled_by: str | None = None) -> dict | None:
         u = self.users.get(user_id)
         if u is None:
             return None
@@ -485,6 +485,10 @@ class MemoryStore(MemoryBatches, MemoryStored):
         if managed is not None:
             u["managed"] = managed
         if disabled is not None:
+            if not disabled:
+                u["disabled_by"] = None
+            elif not u.get("disabled_at") or u.get("disabled_by") in (None, "scim"):  # an admin's decision outranks the directory's
+                u["disabled_by"] = disabled_by
             u["disabled_at"] = datetime.now(UTC) if disabled else None
         return dict(u)
 
@@ -530,6 +534,12 @@ class MemoryStore(MemoryBatches, MemoryStored):
 
     async def list_keys(self, user_id: str | None = None, team: str | None = None) -> list[dict]:
         return [dict(k) for k in self.keys.values() if (user_id is None or k["user_id"] == user_id) and (team is None or k["team"] == team)]
+
+    async def expire_key(self, key_id: str, at: datetime) -> None:
+        """Let a key end at ``at``, unless it ends sooner already."""
+        for k in self.keys.values():
+            if k["id"] == key_id:
+                k["expires_at"] = min(k["expires_at"] or at, at)
 
     async def get_key(self, key_id: str) -> dict | None:
         return next((dict(k) for k in self.keys.values() if k["id"] == key_id), None)
@@ -1877,13 +1887,15 @@ BEGIN RAISE EXCEPTION 'audit events can only be added'; END $$;
 DROP TRIGGER IF EXISTS audit_events_keep ON audit_events;
 CREATE TRIGGER audit_events_keep BEFORE UPDATE OR DELETE ON audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_keep();
 """
+# Who disabled someone: an admin's id, or "scim". NULL: before this was kept.
+SCHEMA_V35 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by text;"
 AUDIT_FIELDS = ("ts", "action", "outcome", "status", "actor", "actor_role", "via", "key_id", "target", "ip", "user_agent", "request_id", "detail")
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
               (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32),
-              (33, SCHEMA_V33), (34, SCHEMA_V34)]
+              (33, SCHEMA_V33), (34, SCHEMA_V34), (35, SCHEMA_V35)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
 LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
@@ -2062,7 +2074,8 @@ class PostgresStore(PostgresBatches, PostgresStored):
             row = await c.fetchrow("SELECT * FROM users WHERE id=$1", user_id)
         return dict(row) if row else None
 
-    async def update_user(self, user_id, team=None, role=None, disabled=None, managed=None, budget_usd_month=KEEP) -> dict | None:
+    async def update_user(self, user_id, team=None, role=None, disabled=None, managed=None, budget_usd_month=KEEP,
+                          disabled_by=None) -> dict | None:
         sets, args = [], [user_id]
         if budget_usd_month is not KEEP:
             args.append(budget_usd_month)
@@ -2079,7 +2092,10 @@ class PostgresStore(PostgresBatches, PostgresStored):
             args.append(managed)
             sets.append(f"managed=${len(args)}")
         if disabled is not None:
-            sets.append("disabled_at=now()" if disabled else "disabled_at=NULL")
+            if disabled:  # an admin's decision outranks the directory's
+                args.append(disabled_by)
+                sets.append(f"disabled_by=CASE WHEN disabled_at IS NULL OR coalesce(disabled_by, 'scim')='scim' THEN ${len(args)} ELSE disabled_by END")
+            sets.append("disabled_at=now()" if disabled else "disabled_at=NULL, disabled_by=NULL")
         if not sets:
             return await self.get_user(user_id)
         async with self.pool.acquire() as c:
@@ -2150,6 +2166,11 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             rows = await c.fetch(sql, *args)
         return [dict(r) for r in rows]
+
+    async def expire_key(self, key_id: str, at: datetime) -> None:
+        """Let a key end at ``at``, unless it ends sooner already."""
+        async with self.pool.acquire() as c:
+            await c.execute("UPDATE api_keys SET expires_at=least(coalesce(expires_at, $2), $2) WHERE id=$1", key_id, at)
 
     async def get_key(self, key_id: str) -> dict | None:
         async with self.pool.acquire() as c:

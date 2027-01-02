@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .auth import Authenticator, AuthError
+from .auth import Authenticator, AuthError, check_public_urls, public_urls
 from .backends import build_backends
 from .config import Config, build_config, default_config_path, load_raw_config
 from .configstore import load_active
@@ -59,6 +59,17 @@ def build_gateway(cfg: Config, store=None, state=None) -> Gateway:
     return Gateway(cfg, store, state, backends, Router(cfg, backends), Authenticator(cfg, store, state))
 
 
+def sign_in_warnings(gw) -> list[str]:
+    """Ways around single sign-on that an operator should know are open, said at start-up."""
+    if not gw.cfg.auth.oidc:
+        return []
+    out = [f"the static key of '{p.user_id}' has the admin role and works without single sign-on; remove it once an admin can sign in "
+           "(docs/guides/access-and-budgets.md, Emergency access)" for p in gw.authn.static.values() if p.role == "admin"]
+    if not public_urls():
+        out.append("MERITORDER_PUBLIC_URL isn't set: sign-in links are made from the address each request says it was sent to")
+    return out
+
+
 def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> FastAPI:
     raw = None
     if cfg is None and gateway is None:
@@ -71,6 +82,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        check_public_urls()
         setup_tracing()
         await gw.store.init()
         if gw.store.kind == "memory":
@@ -138,6 +150,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                     log.exception("stored responses: maintenance failed")
 
         follower = asyncio.create_task(follow_controller())
+        for warning in sign_in_warnings(gw):
+            log.warning(warning)
         publisher = asyncio.create_task(publish_load())
         try:
             await stops.load(gw)  # before the first request: a restarted gateway mustn't let through what was stopped
@@ -469,9 +483,11 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             raise HTTPException(400, "request body must be a JSON object with an id_token")
         if "password" in body:  # `meritorder login` on a gateway with local accounts
             return await password_key(gw, request, str(body.get("email") or ""), str(body.get("password") or ""),
-                                      str(body.get("code") or "") or None, admin=body.get("admin") is True)
+                                      str(body.get("code") or "") or None, admin=body.get("admin") is True,
+                                      replaces=str(body.get("replaces_key") or "") or None)
         try:
-            return await gw.authn.exchange(str(body.get("id_token") or ""), admin=body.get("admin") is True)
+            return await gw.authn.exchange(str(body.get("id_token") or ""), admin=body.get("admin") is True,
+                                           replaces=str(body.get("replaces_key") or "") or None)
         except AuthError as e:
             raise HTTPException(e.status, e.message)
 

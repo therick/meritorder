@@ -41,6 +41,10 @@ class NewKey(BaseModel):
     tags: dict[str, str] = {}
 
 
+class RotateKey(BaseModel):
+    overlap_hours: int = Field(default=24, ge=0, le=24 * 30)  # how long the old key goes on working
+
+
 class UserUpdate(BaseModel):
     team: str | None = Field(default=None, max_length=200)
     role: Literal["user", "team_lead", "finance", "admin"] | None = None
@@ -203,6 +207,9 @@ def build_router(gateway) -> APIRouter:
                 raise HTTPException(403, "team leads can only create user keys")
             if body.expires_days is None:
                 raise HTTPException(403, "only an admin can create a key that never expires; set expires_days (up to 3650)")
+        policy = gateway.cfg.auth.keys
+        if why := policy.problem(body.expires_days, body.role):
+            raise HTTPException(403, why)
         expires = datetime.now(UTC) + timedelta(days=body.expires_days) if body.expires_days else None
         existing = await gateway.store.get_user(body.user)
         # People with no record still exist: the config file's static keys and the bootstrap admin key say who they are.
@@ -219,6 +226,9 @@ def build_router(gateway) -> APIRouter:
             if not existing or any(t != p.team or ROLE_RANK.get(r, 0) > ROLE_RANK["user"] for t, r in known):
                 raise HTTPException(403, f"a team lead can create keys for themselves and for people already on their team "
                                          f"with the user role; only an admin can create one for {body.user}")
+        if existing is None and policy.known_people_only and not static and body.user != p.user_id:
+            raise HTTPException(403, f"there's nobody called '{body.user}' here (auth.keys.known_people_only); they sign in first, or your "
+                                     "directory sends them")
         if existing is None:
             # Their record, made now. Someone with a static key (or the caller, for a key of their own) keeps the team and
             # role they act with: the record must not lower them to the new key's.
@@ -242,6 +252,37 @@ def build_router(gateway) -> APIRouter:
         return {"id": key_id, "api_key": secret, "user": body.user, "team": team, "role": role,
                 "expires_at": expires.isoformat() if expires else None,
                 "note": "Shown once. Merit Order stores only a hash of it." + role_note}
+
+    @router.post("/keys/{key_id}/rotate", status_code=201)
+    async def rotate_key(request: Request, key_id: str, body: RotateKey):
+        """A new key like this one, and an end for this one: both work for ``overlap_hours``, while a service changes over.
+        An admin's, or the key's own person's."""
+        p = await principal(request)
+        _require_db("key management", "in-memory keys don't survive restarts")
+        key = await gateway.store.get_key(key_id)
+        if key is None or (p.role != "admin" and key["user_id"] != p.user_id):
+            raise HTTPException(404, "no such key")
+        now = datetime.now(UTC)
+        if key["revoked_at"] or (key["expires_at"] and key["expires_at"] <= now):
+            raise HTTPException(409, "this key has ended; make a new one")
+        days = max(1, round((key["expires_at"] - key["created_at"]).total_seconds() / 86400)) if key["expires_at"] else None
+        most = gateway.cfg.auth.keys.max_days
+        days = min(days or most, most) if most else days
+        if why := gateway.cfg.auth.keys.problem(days, key["role"]):
+            raise HTTPException(403, why)
+        expires = now + timedelta(days=days) if days else None
+        new_id, secret = await gateway.store.create_key(key["user_id"], key["team"], key["role"], key.get("name"), key.get("tags") or {}, expires)
+        ends = now + timedelta(hours=body.overlap_hours)
+        if body.overlap_hours:
+            await gateway.store.expire_key(key_id, ends)
+        else:
+            await gateway.store.revoke_key(key_id)
+        gateway.authn.forget(key_id)
+        trail.note(key_id, person=key["user_id"], made_key=new_id, old_ends=ends.isoformat(), role=key["role"],
+                   expires_at=expires.isoformat() if expires else None)
+        return {"id": new_id, "api_key": secret, "user": key["user_id"], "team": key["team"], "role": key["role"],
+                "expires_at": expires.isoformat() if expires else None, "old_key_ends_at": ends.isoformat(),
+                "note": "Shown once. Merit Order stores only a hash of it."}
 
     @router.delete("/keys/{key_id}")
     async def revoke_key(request: Request, key_id: str):
@@ -280,7 +321,7 @@ def build_router(gateway) -> APIRouter:
             s = spend.get(u["id"]) or {}
             out.append({"id": u["id"], "email": u.get("email"), "display_name": u.get("display_name"), "team": u["team"], "role": u["role"],
                         "managed": u.get("managed", "idp"), "disabled": bool(u.get("disabled_at")),
-                        "budget_usd_month": u.get("budget_usd_month"), "default_budget_usd_month": _default_limit(u["id"], u["team"]),
+                        "disabled_by": u.get("disabled_by"), "budget_usd_month": u.get("budget_usd_month"), "default_budget_usd_month": _default_limit(u["id"], u["team"]),
                         "active_keys": int(u.get("active_keys") or 0),
                         "has_password": bool(u.get("has_password")), "two_factor": bool(u.get("two_factor")),
                         "last_seen": u["last_seen"].isoformat() if u.get("last_seen") else None,
@@ -327,7 +368,7 @@ def build_router(gateway) -> APIRouter:
             raise HTTPException(400, f"team '{body.team}' isn't defined; add it under Config → Teams first")
         limit = {"budget_usd_month": body.budget_usd_month} if "budget_usd_month" in body.model_fields_set else {}
         before = await gateway.store.get_user(user_id) or {}
-        user = await gateway.store.update_user(user_id, team=body.team, role=body.role, disabled=body.disabled,
+        user = await gateway.store.update_user(user_id, team=body.team, role=body.role, disabled=body.disabled, disabled_by=p.user_id,
                                                managed="idp" if body.follow_idp else None, **limit)
         if user is None:
             raise HTTPException(404, "no such user")
@@ -337,6 +378,8 @@ def build_router(gateway) -> APIRouter:
                    made_admin=[user_id] if user["role"] == "admin" and before.get("role") != "admin" else None)
         if body.team is not None or body.role is not None or body.disabled:
             await gateway.store.revoke_user_invites(user_id)  # an open password link was made for who they were
+        if body.disabled:  # for good: enabling them later mustn't bring back a key that leaked. To pause someone, stop them (stops.py)
+            trail.note(ended=await gateway.store.revoke_credentials(user_id=user_id))
         if body.follow_idp and gateway.authn.groups and await gateway.authn.groups.refresh(user_id):
             user = await gateway.store.get_user(user_id) or user  # Google groups read now: the mappings apply at once
         gateway.authn.forget_user(user_id)

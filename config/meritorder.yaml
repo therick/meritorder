@@ -563,6 +563,8 @@ auth:
   # People sign in to the console with an email address and a password kept here (invited from the People page), or
   # with SSO (docs/guides/access-and-budgets.md#signing-in-to-the-console). enabled: false leaves SSO and keys only.
   # local: {enabled: true, min_password_length: 12, invite_hours: 72}
+  #   With SSO, keep passwords for emergency accounts only: {only: [break.glass@example.com], require_two_factor: true}
+  # keys: {max_days: 90, allow_admin_role: false, known_people_only: true}   # limits on new keys, for admins too
   # session_hours: 12        # how long a console sign-in lasts
   # agent_sign_in_days: 30   # how long a laptop's or an agent's sign-in lasts (decisions 85, 123)
   # Entra ID, Google, or any OIDC provider. Switched off while MERITORDER_OIDC_ISSUER is empty.

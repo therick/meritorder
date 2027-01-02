@@ -40,6 +40,7 @@ CHANGES_NOTHING = {"/v1/admin/config/validate", "/v1/admin/evals/estimate", "/v1
 ACTIONS = {
     ("POST", "/v1/admin/keys"): "key.create",
     ("DELETE", "/v1/admin/keys/{key_id}"): "key.revoke",
+    ("POST", "/v1/admin/keys/{key_id}/rotate"): "key.rotate",
     ("PATCH", "/v1/admin/users/{user_id}"): "person.change",
     ("POST", "/v1/admin/invites"): "person.invite",
     ("DELETE", "/v1/admin/invites/{invite_id}"): "person.invite_withdraw",

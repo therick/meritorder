@@ -33,6 +33,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # made for (the lead has seen its secret, and must not follow the person to another team). Set by the gateway only, and
 # never one of the request's ledger tags.
 LEAD_KEY_TAG = "issued_by_lead"
+LOGIN_KEYS = ("oidc login", "password login")  # the names of keys `meritorder login` gets
 BOOTSTRAP_USER = "admin"  # who MERITORDER_BOOTSTRAP_ADMIN_KEY signs in as
 
 
@@ -68,6 +69,29 @@ class Principal:
         return ROLE_RANK.get(self.role, 0) >= ROLE_RANK[role]
 
 
+def public_urls() -> list[str]:
+    """MERITORDER_PUBLIC_URL: the addresses people reach this gateway at, comma-separated, the main one first."""
+    return [u.strip().rstrip("/") for u in os.environ.get("MERITORDER_PUBLIC_URL", "").split(",") if u.strip()]
+
+
+def check_public_urls() -> None:
+    for u in public_urls():
+        parts = urlsplit(u)
+        if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query:
+            raise ValueError(f"MERITORDER_PUBLIC_URL must be addresses like https://llm.example.com, comma-separated; got {u!r}")
+
+
+def public_base(headers, scheme: str = "http") -> str:
+    """The address this request was sent to, as the browser sees it. With MERITORDER_PUBLIC_URL, always one of those: the
+    request's headers only choose among them, so nobody can have the gateway write links or redirects to another host.
+    Without it, as a proxy's X-Forwarded headers say, whoever sent them."""
+    host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
+    if known := public_urls():
+        return next((u for u in known if urlsplit(u).netloc.lower() == host.lower()), known[0])
+    proto = headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() or scheme
+    return f"{proto}://{host}"
+
+
 def check_same_origin(headers: dict[str, str]) -> None:
     """For a request sent with the session cookie that changes something: the console's header, and an Origin (when the
     browser sends one) naming this gateway. SameSite=Strict on the cookie already keeps it off cross-site requests."""
@@ -75,8 +99,7 @@ def check_same_origin(headers: dict[str, str]) -> None:
         raise AuthError(403, f"a change made with the console's session needs the {CSRF_HEADER} header")
     origin = headers.get("origin")
     if origin and origin != "null":
-        host = headers.get("x-forwarded-host") or headers.get("host") or ""
-        if urlsplit(origin).netloc.lower() != host.split(",")[0].strip().lower():
+        if urlsplit(origin).netloc.lower() != urlsplit(public_base(headers)).netloc.lower():
             raise AuthError(403, "this request came from another site")
     elif origin == "null":
         raise AuthError(403, "this request came from another site")
@@ -84,8 +107,7 @@ def check_same_origin(headers: dict[str, str]) -> None:
 
 def secure_request(request) -> bool:
     """Whether the browser reached the gateway over HTTPS (directly or through a proxy that says so)."""
-    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-    return request.url.scheme == "https" or proto == "https"
+    return public_base(request.headers, request.url.scheme).startswith("https://") or (request.url.scheme == "https" and not public_urls())
 
 
 def session_cookie_name(request) -> str:
@@ -201,6 +223,18 @@ class OIDCVerifier:
             if hd not in self.cfg.hosted_domains:
                 where = f"is in {hd}" if hd else "isn't in a Google Workspace"
                 raise AuthError(403, f"sign-in is limited to accounts in {', '.join(self.cfg.hosted_domains)}; this one {where}")
+
+    def check_group(self, claims: dict, groups: list[str] | None = None) -> None:
+        """``required_groups``: refuse someone who is in none of them (``groups`` as for ``principal``)."""
+        need = {g.strip().lower() for g in self.cfg.required_groups}
+        if not need:
+            return
+        if groups is None and self.cfg.groups_claim not in claims and self.cfg.groups_claim in (claims.get("_claim_names") or {}):
+            raise AuthError(403, "your sign-in lists too many groups for the gateway to see whether you may use it; ask your Merit Order "
+                                 "admin to send only the groups assigned to the application (Entra: Token configuration)")
+        have = (claims.get(self.cfg.groups_claim) or []) if groups is None else groups
+        if not need & {str(g).lower() for g in have}:
+            raise AuthError(403, "you aren't in a group that may use this gateway; ask your Merit Order admin for access")
 
     def principal(self, claims: dict, groups: list[str] | None = None) -> tuple[Principal, str | None, str | None]:
         """Team and role (``assign``) from the token's groups, or from ``groups`` when the gateway read them itself
@@ -331,6 +365,11 @@ class Authenticator:
             claims = await self.oidc.verify(token)
             groups = await self.groups.known_groups(user_id_of(claims)) if self.groups else None  # cached: no call on this path
             principal, _, _ = self.oidc.principal(claims, groups)
+            self.oidc.check_group(claims, groups)
+            if await self.store.get_user(principal.user_id) is None:
+                # Their first use, with a token rather than a sign-in: the same checks, and a record, so they can be seen
+                # on the People page, given a limit and disabled.
+                principal, _ = await self.sign_in(claims)
             principal = await self._apply_user_record(principal)
             self._cache[h] = (principal, min(time.time() + 60, float(claims.get("exp", time.time() + 60))))
             return principal
@@ -401,6 +440,8 @@ class Authenticator:
             raise AuthError(401, "invalid API key")
         now = datetime.now(UTC)
         if row.get("revoked_at"):
+            if (await self.store.get_user(row["user_id"]) or {}).get("disabled_at"):  # disabling them ended it: say that
+                raise AuthError(401, "this account is disabled; contact your Merit Order admin")
             raise AuthError(401, "API key has been revoked")
         if row.get("expires_at") and row["expires_at"] < now:
             raise AuthError(401, "API key has expired; run 'meritorder login' for a new one")
@@ -564,6 +605,7 @@ class Authenticator:
             groups = await self.groups.at_sign_in(user_id_of(claims), address)
         principal, email, name = self.oidc.principal(claims, groups)
         trail.note(actor=principal.user_id, via="sso")
+        self.oidc.check_group(claims, groups)
         if self.static_identities(principal.user_id):
             # The record would become the static key's too (_static_with_limit): the key would act as this person's role
             # and share their spend. Keys and invites refuse the same clash (admin.py, accounts.py).
@@ -584,12 +626,22 @@ class Authenticator:
                     raise AuthError(403, f"an account with your email address ({address}) is disabled here, so a new one isn't made for "
                                          "you; if you should have access, ask your Merit Order admin to enable or remove that account "
                                          f"(People: '{other['id']}')")
+        if current is None and self.cfg.auth.oidc.require_provisioned:
+            raise AuthError(403, "you haven't been given access to this gateway yet; ask your Merit Order admin")
         await self.store.upsert_user(principal.user_id, principal.team, principal.role, email, name)
         record = await self.store.get_user(principal.user_id) or {}
         self.forget_user(principal.user_id)  # the record may have changed: the next request reads it again
         return replace(principal, team=record.get("team") or principal.team, role=record.get("role") or principal.role), email
 
-    async def exchange(self, id_token: str, admin: bool = False) -> dict:
+    async def end_replaced(self, user_id: str, old: str | None) -> None:
+        """The key this computer had from its last `meritorder login`, when it signs in again: nobody needs it any more."""
+        row = await self.store.find_key(hash_key(old)) if old else None
+        if row and row["user_id"] == user_id and row.get("name") in LOGIN_KEYS and not row.get("revoked_at"):
+            await self.store.revoke_key(row["id"])
+            self.forget(row["id"])
+            trail.note(replaced_key=row["id"])
+
+    async def exchange(self, id_token: str, admin: bool = False, replaces: str | None = None) -> dict:
         """Trade a verified OIDC token for a short-lived Merit Order key. It acts as a user, whatever the person's role,
         unless they ask for their own (``admin``): coding agents hold this key (decision 123)."""
         if not self.oidc:
@@ -601,5 +653,6 @@ class Authenticator:
         team, role = principal.team, principal.role if admin else lower_role(principal.role, "user")
         expires = datetime.now(UTC) + timedelta(days=self.cfg.auth.oidc.key_ttl_days)
         key_id, secret = await self.store.create_key(principal.user_id, team, role, name="oidc login", expires_at=expires)
+        await self.end_replaced(principal.user_id, replaces)
         trail.note(key_id, actor=principal.user_id, via="sso", team=team, role=role, expires_at=expires.isoformat())
         return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": email or principal.user_id, "team": team, "role": role}

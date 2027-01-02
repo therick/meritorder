@@ -1000,6 +1000,10 @@ export class Api {
     return (await this.request("/v1/admin/keys", { method: "POST", body: JSON.stringify(body) })).json() as Promise<NewKeyResult>;
   }
 
+  async rotateKey(id: string, overlap_hours = 24) {
+    return (await this.request(`/v1/admin/keys/${encodeURIComponent(id)}/rotate`, { method: "POST", body: JSON.stringify({ overlap_hours }) })).json() as Promise<NewKeyResult>;
+  }
+
   async revokeKey(id: string) {
     return (await this.request(`/v1/admin/keys/${encodeURIComponent(id)}`, { method: "DELETE" })).json();
   }

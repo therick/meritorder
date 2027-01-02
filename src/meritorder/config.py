@@ -1523,8 +1523,11 @@ class OIDCConfig(BaseModel):
     # Google Workspace domains whose accounts may sign in (the token's `hd` claim). Required with Google: its issuer is
     # shared by every Google account, so without it anyone with a Google account could get a key.
     hosted_domains: list[str] = []
+    # Who may come in at all (decision 126). By default, anyone the identity provider lets sign in to this application.
+    required_groups: list[str] = []  # only people in one of these: Entra object IDs, or Google group addresses
+    require_provisioned: bool = False  # only people who already have a record here: from SCIM, or made by an admin
     default_team: str = "default"
-    key_ttl_days: int = 30
+    key_ttl_days: int = Field(default=30, ge=1, le=3650)
     scopes: list[str] = ["openid", "profile", "email", "offline_access"]
     # Signing in to the console in the browser (authorization code with PKCE, decision 69). The identity provider must
     # accept <gateway>/auth/sso/callback as a redirect URI: in Entra, add it under the app registration's Web platform
@@ -1566,6 +1569,11 @@ class OIDCConfig(BaseModel):
             raise ValueError(f"auth.oidc.issuer must be an https:// URL (plain http only for localhost); got {v}")
         return v
 
+    @field_validator("required_groups")
+    @classmethod
+    def _no_blank_groups(cls, v: list[str]) -> list[str]:
+        return _not_blank(v, "auth.oidc.required_groups")
+
     @field_validator("hosted_domains", mode="before")
     @classmethod
     def _domain_list(cls, v):
@@ -1599,6 +1607,15 @@ class OIDCConfig(BaseModel):
         return self
 
 
+def _not_blank(items: list[str], setting: str) -> list[str]:
+    """A list that limits who may come in, without blank items. Nothing but blanks (an environment variable that isn't set)
+    is an error: read as an empty list, it would let everyone in."""
+    kept = [i.strip() for i in items if i.strip()]
+    if items and not kept:
+        raise ValueError(f"{setting} lists only blanks; name someone, or leave the setting out")
+    return kept
+
+
 class LocalAccountsConfig(BaseModel):
     """People who sign in to the console with an email address and a password Merit Order keeps (as a scrypt hash), for
     teams without an identity provider. Invited by an admin or team lead with a one-time link (decision 69)."""
@@ -1606,12 +1623,40 @@ class LocalAccountsConfig(BaseModel):
     enabled: bool = True
     min_password_length: int = Field(default=12, ge=8, le=128)
     invite_hours: int = Field(default=72, ge=1, le=24 * 30)
+    # With SSO for everyone else: only these addresses may have a password (emergency accounts for when SSO is down).
+    only: list[str] = []
+    # A password alone acts at most as a user; the person's own role needs two-factor sign-in turned on.
+    require_two_factor: bool = False
+
+    @field_validator("only")
+    @classmethod
+    def _no_blanks(cls, v: list[str]) -> list[str]:
+        return _not_blank(v, "auth.local.only")
+
+    def allows(self, email: str) -> bool:
+        return self.enabled and (not self.only or email.strip().lower() in {e.strip().lower() for e in self.only})
+
+
+class KeyPolicy(BaseModel):
+    """Limits on keys made on the Keys page or through the admin API, an admin's included (decision 126)."""
+
+    max_days: int | None = Field(default=None, ge=1, le=3650)  # the longest a new key may last; set, no key is without an end
+    allow_admin_role: bool = True  # off: no key may have the admin role; admins sign in
+    known_people_only: bool = False  # off: a key for an id nobody has yet makes that person
+
+    def problem(self, days: int | None, role: str) -> str | None:
+        if self.max_days and (days is None or days > self.max_days):
+            return f"keys may last at most {self.max_days} days here (auth.keys.max_days)"
+        if role == "admin" and not self.allow_admin_role:
+            return "keys with the admin role are turned off here (auth.keys.allow_admin_role); admins sign in with `meritorder login --admin`"
+        return None
 
 
 class AuthConfig(BaseModel):
     static_keys: list[StaticKey] = []
     oidc: OIDCConfig | None = None
     local: LocalAccountsConfig = LocalAccountsConfig()
+    keys: KeyPolicy = KeyPolicy()
     # How long a console sign-in lasts before the person signs in again. Signing out, being disabled or (for a session
     # opened with a key) the key's revocation ends it sooner.
     session_hours: int = Field(default=12, ge=1, le=24 * 30)

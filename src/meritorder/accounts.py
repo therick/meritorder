@@ -51,6 +51,7 @@ from pydantic import BaseModel, Field
 from . import trail
 from .auth import (ROLE_RANK, SECURE_SESSION_COOKIE, SESSION_COOKIE, AuthError, Principal, check_same_origin, lower_role,
                    secure_request, session_cookie_name, session_token, user_id_of)
+from .auth import public_base as base_of
 from .config import Role
 from . import twofactor
 from .store import hash_key
@@ -188,9 +189,7 @@ def sso_ready(gateway) -> bool:
 
 def public_base(request: Request) -> str:
     """The gateway's address as the browser sees it, behind a proxy too."""
-    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip() or request.url.scheme
-    host = request.headers.get("x-forwarded-host", "").split(",")[0].strip() or request.headers.get("host") or request.url.netloc
-    return f"{proto}://{host}"
+    return base_of(request.headers, request.url.scheme)
 
 
 def _b64url(b: bytes) -> str:
@@ -271,6 +270,10 @@ def build_router(gateway) -> APIRouter:
     def require_local() -> None:
         if not local_cfg().enabled:
             raise HTTPException(403, "password sign-in is turned off on this gateway (auth.local.enabled); sign in with SSO")
+
+    def require_allowed(email: str) -> None:
+        if not local_cfg().allows(email):
+            raise HTTPException(403, "only the addresses in auth.local.only may have a password here; everyone else signs in with SSO")
 
     def require_db() -> None:
         if gateway.store.kind != "postgres":
@@ -389,6 +392,8 @@ def build_router(gateway) -> APIRouter:
         p, cred = await own_credential(request)
         if not await verify_password(body.password, cred["password_hash"]):
             raise HTTPException(401, "your password is wrong")
+        if local_cfg().require_two_factor:
+            raise HTTPException(403, "two-factor sign-in is required here (auth.local.require_two_factor)")
         await gateway.store.set_totp(p.user_id, None, enabled=False)
         log.info("%s turned off two-factor sign-in", p.user_id)
         return {"enabled": False}
@@ -519,6 +524,7 @@ def build_router(gateway) -> APIRouter:
         trail.note(actor=inv["user_id"], via="link", kind=inv["kind"], made_by=inv.get("created_by"))
         if not user or not local_account(user["id"]):
             raise HTTPException(404, "this link's account no longer exists; ask your Merit Order admin")
+        require_allowed(user["id"])
         if user.get("disabled_at"):
             raise HTTPException(403, "this account is disabled; contact your Merit Order admin")
         # A team lead's link sets a password for someone on their team with the user role, and only while that's still so;
@@ -547,6 +553,8 @@ def build_router(gateway) -> APIRouter:
         await gateway.store.revoke_user_sessions(user["id"])
         await revoke_password_keys(gateway, user["id"])
         gateway.authn.forget_user(user["id"])
+        if not (cred and cred.get("totp_enabled_at")):
+            cap = without_second_factor(gateway, cap)
         await open_session(gateway, request, response, user["id"], "password", max_role=cap)
         role = lower_role(user["role"], cap) if cap else user["role"]
         return {"user": user["id"], "team": user["team"], "role": role, "method": "password"}
@@ -581,6 +589,7 @@ def build_router(gateway) -> APIRouter:
         email = body.email.strip().lower()
         if not EMAIL.match(email):
             raise HTTPException(422, "that isn't an email address")
+        require_allowed(email)
         team = body.team or p.team
         existing = await gateway.store.get_user(email)
         other = await gateway.store.find_user_by_email(email)
@@ -636,6 +645,7 @@ def build_router(gateway) -> APIRouter:
         may_manage(p, user["team"], user["role"])
         if not local_account(user_id):
             raise HTTPException(409, "they sign in with SSO or a key; passwords are only for people invited by email address")
+        require_allowed(user_id)
         await gateway.store.revoke_user_invites(user_id)
         expires = datetime.now(UTC) + timedelta(hours=local_cfg().invite_hours)
         kind = "reset" if await gateway.store.get_password(user_id) else "invite"
@@ -711,7 +721,7 @@ async def password_sign_in(gateway, request: Request, email: str, password: str,
     by_ip = await gateway.state.rate_hit(f"login-ip:{ip}", 60)
     if by_account > LOGIN_TRIES_PER_ACCOUNT or by_ip > LOGIN_TRIES_PER_IP:
         raise HTTPException(429, "too many failed sign-ins; wait a few minutes and try again", headers={"retry-after": "300"})
-    user = await gateway.store.get_user(email) if local_account(email) else None
+    user = await gateway.store.get_user(email) if local_account(email) and gateway.cfg.auth.local.allows(email) else None
     cred = await gateway.store.get_credential(user["id"]) if user else None
     if not await verify_password(password, cred["password_hash"] if cred else None) or not user:
         raise HTTPException(401, "wrong email address or password")
@@ -731,10 +741,16 @@ async def password_sign_in(gateway, request: Request, email: str, password: str,
             await gateway.state.rate_hit(f"login:{email}", 900)  # a wrong code counts like a wrong password
             await gateway.state.rate_hit(f"login-ip:{ip}", 60)
             raise HTTPException(401, "that code isn't right (or was already used)", headers={TWO_FACTOR_HEADER: "required"})
-    return user, cap
+    return user, cap if cred.get("totp_enabled_at") else without_second_factor(gateway, cap)
 
 
-async def password_key(gateway, request: Request, email: str, password: str, code: str | None = None, admin: bool = False) -> dict:
+def without_second_factor(gateway, cap: str | None) -> str | None:
+    """The highest role a password gives by itself: a user's, where two-factor is required (auth.local.require_two_factor)."""
+    return lower_role(cap, "user") if cap and gateway.cfg.auth.local.require_two_factor else "user" if gateway.cfg.auth.local.require_two_factor else cap
+
+
+async def password_key(gateway, request: Request, email: str, password: str, code: str | None = None, admin: bool = False,
+                       replaces: str | None = None) -> dict:
     """`meritorder login` on a gateway with local accounts: the password signs in, and the person gets a short-lived key
     (``auth.oidc.key_ttl_days``, or 30 days) for their harnesses, as with SSO's device login: one that acts as a user, unless
     they ask for their own role (``admin``)."""
@@ -744,6 +760,7 @@ async def password_key(gateway, request: Request, email: str, password: str, cod
     days = gateway.cfg.auth.oidc.key_ttl_days if gateway.cfg.auth.oidc else 30
     expires = datetime.now(UTC) + timedelta(days=days)
     key_id, secret = await gateway.store.create_key(user["id"], user["team"], role, name="password login", expires_at=expires)
+    await gateway.authn.end_replaced(user["id"], replaces)
     trail.note(key_id, team=user["team"], role=role, expires_at=expires.isoformat())
     return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": user.get("email") or user["id"], "team": user["team"],
             "role": role}

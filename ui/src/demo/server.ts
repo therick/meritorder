@@ -439,6 +439,14 @@ const routes: Route[] = [
     const u = users.users.find((x: Json) => x.id === decodeURIComponent(m[1]));
     return u ? { status: 201, body: newLink(u.id, "reset", u.team, u.role) } : err(404, "no such person");
   }],
+  ["POST", /^\/v1\/admin\/keys\/([^/]+)\/rotate$/, (m) => {
+    const k = keys.find((x) => x.id === decodeURIComponent(m[1]));
+    if (!k) return err(404, "no such key");
+    const id = `key_${uid()}`;
+    keys.unshift({ ...k, id, created_at: nowIso() });
+    k.expires_at = new Date(Date.now() + 864e5).toISOString();
+    return ok({ id, api_key: `mo-demo-${uid()}`, user: k.user_id, team: k.team, role: k.role, expires_at: keys[0].expires_at, note: "Shown once." });
+  }],
   ["DELETE", /^\/v1\/admin\/keys\/([^/]+)$/, (m) => {
     const k = keys.find((x) => x.id === decodeURIComponent(m[1]));
     if (!k) return err(404, "no such key");
