@@ -19,6 +19,7 @@ import httpx
 
 from . import trail
 from .config import GOOGLE_ISSUERS, Config, OIDCConfig, local_or_https
+from .outages import unreachable, within
 from .store import hash_key
 
 log = logging.getLogger("meritorder.auth")
@@ -303,9 +304,38 @@ def assign(cfg: OIDCConfig, address: str | None, groups) -> Assignment:
     return Assignment(team=team, role=role, team_from=team_from, role_from=role_from)
 
 
+LOOKUP_SECONDS = 5.0  # how long a key's lookup may take before Postgres counts as not answering
+RETRY_LOOKUP_SECONDS = 5.0  # and how long known keys are then let in without asking it again
+
+
+@dataclass
+class Known:
+    """Keys, tokens and sign-ins as Postgres last said they were, for while it can't be reached (``auth.outage_grace_minutes``,
+    decision 128). What is found revoked, ended or disabled leaves at once (``forget``, ``forget_user``)."""
+
+    seen: dict[str, tuple[Principal, float, float]] = field(default_factory=dict)  # hash -> (principal, checked at, ends at)
+    down_until: float = 0.0
+
+    def add(self, h: str, principal: Principal, ends: float | None = None) -> None:
+        if len(self.seen) >= 50_000:  # old ones go first: a dict keeps the order things were added in
+            for old in list(self.seen)[:10_000]:
+                del self.seen[old]
+        self.seen.pop(h, None)
+        self.seen[h] = (principal, time.time(), ends or float("inf"))
+
+    def get(self, h: str, minutes: int) -> Principal | None:
+        found = self.seen.get(h)
+        return found[0] if found and time.time() < min(found[1] + minutes * 60, found[2]) else None
+
+    def drop(self, gone) -> None:
+        for h in [h for h, (principal, _, _) in self.seen.items() if gone(principal)]:
+            del self.seen[h]
+
+
 class Authenticator:
-    def __init__(self, cfg: Config, store, state=None):
+    def __init__(self, cfg: Config, store, state=None, known: Known | None = None):
         self.cfg = cfg
+        self.known = known if known is not None else Known()  # kept across configuration changes
         self.store = store
         self.static: dict[str, Principal] = {}
         for sk in cfg.auth.static_keys:
@@ -354,6 +384,35 @@ class Authenticator:
             self.stops.check(principal)
         return principal
 
+    async def _or_known(self, h: str, look_up) -> Principal | None:
+        """What ``look_up`` finds in the store; while Postgres can't be reached, the principal as it was last found, for
+        ``auth.outage_grace_minutes`` after that. A refusal is final: the key isn't let in from here again."""
+        minutes = self.cfg.auth.outage_grace_minutes
+        if time.time() < self.known.down_until and (principal := self.known.get(h, minutes)):
+            return principal
+        if self.known.down_until:  # was away: this request asks whether it's back, and the others go on meanwhile
+            self.known.down_until = time.time() + LOOKUP_SECONDS
+        try:
+            found = await within(LOOKUP_SECONDS, look_up())
+            self.known.down_until = 0.0
+            return found
+        except AuthError as e:
+            self.known.down_until = 0.0
+            was = self.known.seen.pop(h, None)
+            if was and "account is disabled" in e.message:
+                self.forget_user(was[0].user_id)
+            raise
+        except Exception as e:
+            if unreachable(e) is None:
+                raise
+            self.known.down_until = time.time() + RETRY_LOOKUP_SECONDS
+            principal = self.known.get(h, minutes)
+            log.error("Postgres can't be reached to check a key (%s: %s): %s", type(e).__name__, e,
+                      f"{principal.user_id}'s was checked lately and is let in" if principal else "the request is refused")
+            if principal is None:
+                raise AuthError(503, "the gateway can't check your key right now; try again in a few seconds") from e
+            return principal
+
     async def _authenticate(self, headers: dict[str, str]) -> Principal:
         token = bearer_token(headers)
         if not token:
@@ -366,13 +425,20 @@ class Authenticator:
             groups = await self.groups.known_groups(user_id_of(claims)) if self.groups else None  # cached: no call on this path
             principal, _, _ = self.oidc.principal(claims, groups)
             self.oidc.check_group(claims, groups)
-            if await self.store.get_user(principal.user_id) is None:
-                # Their first use, with a token rather than a sign-in: the same checks, and a record, so they can be seen
-                # on the People page, given a limit and disabled.
-                principal, _ = await self.sign_in(claims)
-            principal = await self._apply_user_record(principal)
-            self._cache[h] = (principal, min(time.time() + 60, float(claims.get("exp", time.time() + 60))))
-            return principal
+            ends = float(claims.get("exp", time.time() + 60))
+
+            async def with_record() -> Principal:
+                found = principal
+                if await self.store.get_user(principal.user_id) is None:
+                    # Their first use, with a token rather than a sign-in: the same checks, and a record, so they can be
+                    # seen on the People page, given a limit and disabled.
+                    found, _ = await self.sign_in(claims)
+                found = await self._apply_user_record(found)
+                self._cache[h] = (found, min(time.time() + 60, ends))
+                self.known.add(h, found, ends)
+                return found
+
+            return await self._or_known(h, with_record)
         if token.startswith("mo-app-"):
             principal = await self.by_access_token(token)  # a person's own tools, signed in in the browser (decision 123)
             if principal:
@@ -412,11 +478,14 @@ class Authenticator:
         cached = self._grants.get(h)
         if cached and cached[1] > time.time():
             return cached[0]
+        return await self._or_known(h, lambda: self._grant_from_store(h, laptop=token.startswith("mo-app-")))
+
+    async def _grant_from_store(self, h: str, laptop: bool) -> Principal | None:
         row = await self.store.find_grant(h)
         if not row:
             return None
         now = datetime.now(UTC)
-        if (row.get("revoked_at") or row["expires_at"] <= now) and token.startswith("mo-app-"):
+        if (row.get("revoked_at") or row["expires_at"] <= now) and laptop:
             raise AuthError(401, "this sign-in has ended; run 'meritorder login' again")
         if row.get("revoked_at") or row["expires_at"] <= now:
             raise AuthError(401, "this agent's sign-in has ended; sign in again (claude mcp login <server>, or /mcp in Claude Code; codex mcp login <server>)")
@@ -425,6 +494,7 @@ class Authenticator:
         principal = Principal(user_id=row["user_id"], team=row["team"], role=row["role"], key_id=f"oauth:{row['id']}")
         principal = await self._apply_user_record(principal, key_role=row["role"])
         self._grants[h] = (principal, min(time.time() + 60, row["access_expires_at"].timestamp()))
+        self.known.add(h, principal, row["access_expires_at"].timestamp())
         return principal
 
     async def by_key_hash(self, h: str) -> Principal:
@@ -435,6 +505,9 @@ class Authenticator:
         cached = self._cache.get(h)
         if cached and cached[1] > time.time():
             return cached[0]
+        return await self._or_known(h, lambda: self._key_from_store(h))
+
+    async def _key_from_store(self, h: str) -> Principal:
         row = await self.store.find_key(h)
         if not row:
             raise AuthError(401, "invalid API key")
@@ -452,6 +525,7 @@ class Authenticator:
         if tags.get(LOAD_TEST_TAG):
             principal = replace(principal, team=row["team"])  # the team the admin chose to test, whatever their own is
         self._cache[h] = (principal, time.time() + 60)
+        self.known.add(h, principal, row["expires_at"].timestamp() if row.get("expires_at") else None)
         return principal
 
     async def authenticate_console(self, request) -> Principal:
@@ -539,10 +613,11 @@ class Authenticator:
         cached = self._limits.get(p.user_id)
         if cached is None or cached[1] <= time.time():
             try:
-                user = await self.store.get_user(p.user_id)
-            except Exception as e:  # static keys keep working without the database (the config file applies)
-                log.warning("couldn't read %s's record, using the config file's team, role and limit: %s", p.user_id, e)
-                user = None
+                user = await within(LOOKUP_SECONDS, self.store.get_user(p.user_id))
+            except Exception as e:  # static keys keep working without the database: as the record last was, else the file
+                log.warning("couldn't read %s's record, using %s: %s", p.user_id, "the last one read" if cached and cached[0]
+                            else "the config file's team, role and limit", e)
+                user = cached[0] if cached else None
             cached = (user, time.time() + 60)
             self._limits[p.user_id] = cached
         user = cached[0]
@@ -574,13 +649,14 @@ class Authenticator:
             self.announcements = mine
 
     def forget_everything(self) -> None:
-        for cache in (self._cache, self._sessions, self._grants, self._limits):
+        for cache in (self._cache, self._sessions, self._grants, self._limits, self.known.seen):
             cache.clear()
         self._tell("all", "")
 
     def forget_user(self, user_id: str) -> None:
         self._tell("user", user_id)
         self._limits.pop(user_id, None)
+        self.known.drop(lambda p: p.user_id == user_id)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.user_id == user_id:
@@ -590,6 +666,7 @@ class Authenticator:
         """Drop a key from the lookup cache (after revocation) so it stops working at once on this gateway, and within
         seconds on the others (stops.Announcements), with the console sessions opened with it."""
         self._tell("key", key_id)
+        self.known.drop(lambda p: p.key_id == key_id)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.key_id == key_id:

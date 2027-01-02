@@ -115,6 +115,8 @@ class Backend:
 
     def __init__(self, cfg: BackendConfig):
         self.cfg = cfg
+        # Its settings as they were given: the controller's records change ``cfg`` (base_url) while it runs.
+        self.given = cfg.model_dump()
         self.name = cfg.name
         self.format = cfg.format
         self.kind = cfg.kind
@@ -269,6 +271,10 @@ class Backend:
 
     async def count_tokens(self, body: dict, headers: dict[str, str]) -> dict | None:
         return None
+
+    def open_requests(self) -> int:
+        """Requests this object has open, streams included: one that was replaced is closed when it has none."""
+        return 0
 
     async def close(self) -> None:
         return None

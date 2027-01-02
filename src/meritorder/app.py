@@ -18,7 +18,7 @@ from . import __version__
 from .auth import Authenticator, AuthError, check_public_urls, public_urls
 from .backends import build_backends
 from .config import Config, build_config, default_config_path, load_raw_config
-from .configstore import load_active
+from .configstore import file_config_allowed, load_active
 from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
@@ -41,6 +41,7 @@ from .mcp import build_mcp_router
 from .oauth import build_oauth_router
 from .google_groups import follow as follow_google_groups
 from .guards import AuthFirst, BodyLimit, SecurityHeaders, Stopping, max_body_bytes
+from .outages import within
 from .telemetry import setup_tracing
 from .reports import AnsweredBy, build_router as build_reports_router
 from .router import Router
@@ -50,6 +51,7 @@ from .store import make_store
 log = logging.getLogger("meritorder")
 TOKENS_SAVE_SECONDS = 60
 BATCH_POLL_SECONDS = 15
+READY_SECONDS = 0.8  # each of /readyz's checks: Kubernetes gives a probe one second unless told otherwise
 
 
 def build_gateway(cfg: Config, store=None, state=None) -> Gateway:
@@ -84,13 +86,17 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     async def lifespan(app: FastAPI):
         check_public_urls()
         setup_tracing()
+        gw.store.command_timeout = 60.0
         await gw.store.init()
         if gw.store.kind == "memory":
             log.warning("no MERITORDER_DATABASE_URL set: using in-memory storage (data is lost on restart)")
         try:
             await load_active(gw)
-        except Exception:
-            log.exception("could not load the stored configuration; using the YAML file")
+        except Exception as e:
+            # Serving the YAML file's instead would mean no team budgets, policies or SSO mappings anyone saved.
+            log.exception("could not load the stored configuration; the YAML file's is in effect, and /readyz says "
+                          "unavailable until the stored one loads (MERITORDER_ALLOW_FILE_CONFIG=1 serves the file's)")
+            gw.config_error = f"{type(e).__name__}: {e}"
         try:
             await gw.load_token_calibration()
         except Exception:
@@ -110,8 +116,9 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             while True:
                 try:
                     stored = await gw.state.get_config_token()
-                    if stored is not None and stored != getattr(gw, "config_token", None):
+                    if gw.config_error or (stored is not None and stored != getattr(gw, "config_token", None)):
                         await load_active(gw)
+                        gw.config_error = None
                     await gw.refresh_deployments()
                 except Exception:
                     log.exception("could not refresh configuration or deployments")
@@ -450,14 +457,23 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
     @app.get("/readyz")
     async def readyz():
-        try:
-            ok = await gw.store.ping() and await gw.state.ping()
-        except Exception as e:  # noqa: BLE001
-            # Anyone can call this: a driver's error text can name the database's host and user, so it goes to the log.
-            log.warning("readyz: the database or Redis didn't answer: %s: %s", type(e).__name__, e)
-            return JSONResponse({"status": "unavailable", "error": "the database or Redis didn't answer; see the gateway's log"},
-                                status_code=503)
-        return {"status": "ok" if ok else "unavailable", "backends": sorted(gw.backends)}
+        """Whether to send this gateway requests. Redis is needed for each one. Postgres isn't: known keys, budgets and
+        routing go on without it for a while (decision 128), and taking every gateway out at once would end that."""
+        async def up(name: str, store) -> bool:
+            try:
+                return bool(await within(READY_SECONDS, store.ping()))
+            except Exception as e:  # noqa: BLE001
+                # Anyone can call this: a driver's error text can name the database's host and user, so it goes to the log.
+                log.warning("readyz: %s didn't answer: %s: %s", name, type(e).__name__, e)
+                return False
+
+        database, redis = await asyncio.gather(up("the database", gw.store), up("Redis", gw.state))
+        config = not gw.config_error or file_config_allowed()
+        checks = {"database": "ok" if database else "unavailable", "redis": "ok" if redis else "unavailable",
+                  "config": "ok" if not gw.config_error else "the stored configuration can't be loaded; see the gateway's log"}
+        if not (redis and config):
+            return JSONResponse({"status": "unavailable", **checks}, status_code=503)
+        return {"status": "ok" if database and not gw.config_error else "degraded", **checks, "backends": sorted(gw.backends)}
 
     @app.get("/auth/config")
     async def auth_config():

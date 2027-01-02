@@ -629,7 +629,7 @@ async def test_readyz_doesnt_show_a_drivers_error_to_anyone(cfg, caplog):
     async def down():
         raise OSError("connection to server at db-internal.corp (10.2.3.4), port 5432 failed for user meritorder_prod")
 
-    gw.store.ping = down
+    gw.store.ping = gw.state.ping = down
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(gateway=gw)), base_url="http://test") as c:
             with caplog.at_level("WARNING", logger="meritorder"):

@@ -37,6 +37,18 @@
 - New: an [operations guide](docs/guides/operations.md) (alerts, backup and restore, upgrades and rollback, what to do when
   something fails) and an [Azure section](docs/guides/deployment.md#azure-aks) with a values file. Neither has been tried on
   a real AKS cluster.
+- **Keys keep working through a Postgres outage** for 15 minutes after they were last checked (`auth.outage_grace_minutes`),
+  and `/readyz` no longer fails for Postgres alone: it says `degraded`. Without Redis, requests get a 503 with `Retry-After`
+  instead of a 500 ([decision 128](docs/decisions/128-what-runs-while-a-store-is-away.md)).
+- **A stored configuration that doesn't load now fails `/readyz`** and stops the worker and controller, instead of the gateway
+  quietly running on the YAML file. `MERITORDER_ALLOW_FILE_CONFIG=1` accepts the file.
+- A configuration or price change keeps the connections, running streams and breaker state of every backend it doesn't
+  change. Streams on a replaced backend used to be cut after 5 minutes.
+- **Spend-spike alerts are quieter and adjustable** (`safeguards.spend_spikes`, or a team's own): from $20 an hour where it was
+  $5, once a day per person, as a warning, and not in someone's first week. A team can have its alerts sent to its own
+  webhook (`alert_webhook_env`).
+- `MERITORDER_DB_STATEMENT_CACHE=0` makes PgBouncer's transaction mode work; before, nearly every query failed behind it.
+- New metrics: the worker's last cycle and failed steps, and ledger rows waiting for Postgres.
 - **Line picking** (`compression.lines`, per team, off by default): a cheap model such as Claude Haiku picks which lines of a
   command's long output to keep. It never rewrites a line, and leaves source files, documents and diffs alone. In live
   tests with Claude Sonnet doing the work, sessions cost 31% to 43% less when the agent printed everything in full, its own cost

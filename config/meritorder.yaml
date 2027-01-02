@@ -525,6 +525,7 @@ safeguards:
   max_gpu_replicas: ${MERITORDER_MAX_GPU_REPLICAS:-}
   max_request_usd: ${MERITORDER_MAX_REQUEST_USD:-25}          # refuse a single request whose worst case would cost more
   alert_at: [0.8, 1.0]
+  # spend_spikes: {factor: 5, min_usd: 20, new_person_days: 7}   # a person's hour that raises an alert; a team may set its own
 
 # Model-based compression of tool results (LLMLingua-2), for teams that turn on compression.model
 # (docs/guides/caching-and-sessions.md). Run `meritorder compressor` (Docker Compose: --profile compressor) and set
@@ -566,6 +567,7 @@ auth:
   #   With SSO, keep passwords for emergency accounts only: {only: [break.glass@example.com], require_two_factor: true}
   # keys: {max_days: 90, allow_admin_role: false, known_people_only: true}   # limits on new keys, for admins too
   # session_hours: 12        # how long a console sign-in lasts
+  # outage_grace_minutes: 15 # while Postgres is away, how long keys checked lately keep working (decision 128)
   # agent_sign_in_days: 30   # how long a laptop's or an agent's sign-in lasts (decisions 85, 123)
   # Entra ID, Google, or any OIDC provider. Switched off while MERITORDER_OIDC_ISSUER is empty.
   # Entra issuer: https://login.microsoftonline.com/<tenant-id>/v2.0. Google: https://accounts.google.com.

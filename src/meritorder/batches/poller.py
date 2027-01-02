@@ -687,9 +687,10 @@ class WorkerContext:
     async def use(self, cfg: Config) -> None:
         if cfg is not self.cfg:
             old = self.backends
-            self.cfg, self.backends = cfg, build_backends(cfg)
-            for b in old.values():
-                await b.close()
+            self.cfg, self.backends = cfg, build_backends(cfg, old)
+            for name, b in old.items():
+                if self.backends.get(name) is not b:
+                    await b.close()
         from ..proxy import refresh_deployments
 
         await refresh_deployments(self.backends, self.state, self.store)

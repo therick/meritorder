@@ -1380,6 +1380,16 @@ class TeamDataPolicy(BaseModel):
     hipaa: Literal["required", "optional"] = "optional"
 
 
+class SpendSpikes(BaseModel):
+    """When someone's last hour of spend raises a "spend spike" alert (alerts.check_spikes): at least ``min_usd``, and
+    ``factor`` times their usual hour (their last 7 days' spend, spread over every hour of them)."""
+
+    enabled: bool = True
+    factor: float = Field(default=5.0, ge=1)
+    min_usd: float = Field(default=20.0, ge=0)
+    new_person_days: int = Field(default=7, ge=0, le=60)  # none for someone who started this recently: nothing to compare with
+
+
 class TeamConfig(BaseModel):
     name: str = ""
     data_policy: TeamDataPolicy = TeamDataPolicy()
@@ -1429,6 +1439,10 @@ class TeamConfig(BaseModel):
         return self
 
     _stopped_models: dict[str, str | None] = PrivateAttr(default_factory=dict)  # an admin's kill switches (stops.apply)
+    # Alerts about the team and its people go to the incoming webhook in this environment variable instead of the
+    # organization's. In a configuration saved on the console: MERITORDER_TEAM_WEBHOOK_<NAME>. The worker reads it.
+    alert_webhook_env: str | None = None
+    spend_spikes: SpendSpikes | None = None  # unset uses safeguards.spend_spikes
 
     def allows_model(self, model: str) -> bool:
         return _allowed(model, self.allowed_models) and not (self._stopped_models and self._stopped_models.get(model))
@@ -1663,6 +1677,8 @@ class AuthConfig(BaseModel):
     # How long an agent's sign-in to the MCP gateway (oauth.py, decision 85) lasts after the person approved it. Its access
     # tokens last an hour and are refreshed; disabling the person, a new password or signing them out ends it sooner.
     agent_sign_in_days: int = Field(default=30, ge=1, le=365)
+    # While Postgres can't be reached, a key that was checked this recently keeps working (decision 128). 0: none does.
+    outage_grace_minutes: int = Field(default=15, ge=0, le=240)
 
 
 # Wording that gives a request its level (LevelRules). Python regular expressions, matched ignoring case.
@@ -1977,6 +1993,7 @@ class Safeguards(BaseModel):
     max_gpu_replicas: int | None = Field(default=None, ge=0)  # across all deployments
     max_request_usd: float | None = Field(default=None, gt=0)  # refuse a request whose worst case would cost more
     alert_at: list[float] = [0.8, 1.0]  # alert when org or GPU spend crosses these fractions of its budget
+    spend_spikes: SpendSpikes = SpendSpikes()  # a team's own replaces it
 
     @field_validator("org_budget_usd_month", "gpu_budget_usd_month", "max_gpu_usd_per_hour", "max_gpu_replicas", "max_request_usd",
                      mode="before")

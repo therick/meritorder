@@ -77,6 +77,7 @@ from .formats.translate import (
     usage_from_chat,
 )
 from .metrics import Metrics, cost_kind
+from .outages import RETRY_AFTER, unreachable
 from .telemetry import record_span
 from .pricing import Costs, Usage, attribute, chargeback, prompt_ceiling, removed_cost
 from .capabilities import structured_asked
@@ -494,6 +495,10 @@ class Ctx:
         return self.cand.model.name if self.decision.auto else (self.decision.requested or self.cand.model.name)
 
 
+RETIRED_GRACE = 300.0  # seconds a backend replaced by a config change stays open at least
+RETIRED_MAX = 4 * 3600.0  # and at most, however many streams it seems to have
+
+
 class InFlight:
     """Requests this gateway process has open per backend. Entries older than the backend timeout are
     dropped, so a leaked release (a stream the client never started reading) can't pin a count."""
@@ -539,6 +544,7 @@ class Gateway:
         self.metrics = Metrics()
         self.containers = ContainerSizes()  # code-interpreter containers' sizes, as the provider said (containers.py)
         self.config_version: int | None = None
+        self.config_error: str | None = None  # why the stored configuration couldn't be loaded at the start (app.py)
         self.file_cfg = cfg  # the YAML-file config, used until a version is saved in the database
         self._tasks: set[asyncio.Task] = set()
         self.stopping = False  # the server has cut the requests still open at shutdown (guards.Stopping)
@@ -660,36 +666,47 @@ class Gateway:
             authn.stops, authn.announcements = self.stops, self.announcements
 
     async def apply_config(self, cfg: Config, version: int | None) -> None:
-        """Swap in a new configuration. In-flight requests finish on the objects they started with."""
+        """Swap in a new configuration. Backends whose settings didn't change are kept (build_backends); in-flight requests
+        finish on the objects they started with."""
         from .backends import build_backends
 
         old = self.backends
-        backends = build_backends(cfg)
+        backends = build_backends(cfg, old)
         retired_compressor = None
         if cfg.compressor != self.cfg.compressor:
             retired_compressor, self.compressor = self.compressor, self.build_compressor(cfg)
         self.cfg, self.backends = cfg, backends
         # Measured speeds, token ratios and the learned router's model outlive it.
         self.router = Router(cfg, backends, self.router.speeds, self.tokens, self.learned, self.router.pauses, self.router.success)
-        self.authn = Authenticator(cfg, self.store, self.state)
+        self.authn = Authenticator(cfg, self.store, self.state, known=self.authn.known)
         self.follow_reporting(cfg)
         apply_stops(self)
         self.config_version = version
         await self.refresh_deployments()
 
-        retired = list(old.values())
-
-        async def close_later():
-            await asyncio.sleep(300)  # long generations can stream for minutes
-            for b in retired:
-                await b.close()
-            if retired_compressor is not None:
-                await retired_compressor.close()
-
-        task = asyncio.create_task(close_later())
-        self._retired[task] = retired
-        task.add_done_callback(lambda t: self._retired.pop(t, None))
+        retired = [b for name, b in old.items() if backends.get(name) is not b]
+        if retired or retired_compressor is not None:
+            task = asyncio.create_task(self._close_later(retired, retired_compressor))
+            self._retired[task] = retired
+            task.add_done_callback(lambda t: self._retired.pop(t, None))
         log.info("configuration version %s applied; backends: %s", version, ", ".join(sorted(backends)) or "(none)")
+
+    async def _close_later(self, retired: list[Backend], compressor) -> None:
+        """Close replaced backends once nothing uses them: a request routed to one may still be on its way there for the
+        first RETIRED_GRACE seconds, and a generation can stream for a long time after. RETIRED_MAX ends the wait for a
+        stream nobody closed."""
+        started = time.monotonic()
+        await asyncio.sleep(RETIRED_GRACE)
+        if compressor is not None:
+            await compressor.close()
+        waiting = list(retired)
+        while waiting:
+            late = time.monotonic() - started >= RETIRED_MAX
+            for b in [b for b in waiting if late or not b.open_requests()]:
+                waiting.remove(b)
+                await b.close()
+            if waiting:
+                await asyncio.sleep(min(5.0, RETIRED_GRACE))
 
     def observe(self, row: dict, trace_carrier: dict | None = None, spend_keys: list[str] | None = None,
                 extra: dict[str, float] | None = None) -> None:
@@ -844,6 +861,8 @@ class Gateway:
                 if rec.get("waiting") is not None:
                     out.append(("meritorder_gpu_waiting_requests", "Requests queued in vLLM at the controller's last sample.", lab,
                                 float(rec["waiting"])))
+        out.append(("meritorder_ledger_rows_waiting", "Ledger rows this gateway process couldn't write yet and holds in memory "
+                    "to write again (Postgres away).", {}, float(len(self.ledger_queue))))
         from .realtime import open_sessions
 
         out.append(("meritorder_transcription_sessions_open", "Live transcription sessions this gateway process has open "
@@ -983,9 +1002,29 @@ class Gateway:
             self._gpu_idle = cached = (month, now, value)
         return cached[2]
 
-    async def admit(self, p: Principal, team: TeamConfig, prompt_tokens: int, sid: str | None = None,
-                    thread: str | None = None, kv_id: str | None = None, extra_keys: list[str] | None = None,
-                    stepping: bool = False, rates: bool = True) -> dict:
+    async def admit(self, p: Principal, team: TeamConfig, prompt_tokens: int, *args, **kwargs) -> dict:
+        """``_admit``, where Redis or Postgres not answering is a 503 that says to try again: budgets and rate limits live
+        there, so nothing is let through without them (decision 128)."""
+        try:
+            return await self._admit(p, team, prompt_tokens, *args, **kwargs)
+        except GatewayError:
+            raise
+        except Exception as e:
+            if (refusal := self.unavailable(e)) is None:
+                raise
+            raise refusal from e
+
+    @staticmethod
+    def unavailable(e: Exception) -> GatewayError | None:
+        """A 503 for an error that says Redis or Postgres can't be reached, else None."""
+        if (what := unreachable(e)) is None:
+            return None
+        log.error("%s can't be reached, so a request is refused: %s: %s", what, type(e).__name__, e)
+        return GatewayError(503, "the gateway can't check budgets and limits right now; try again in a few seconds", "api_error", RETRY_AFTER)
+
+    async def _admit(self, p: Principal, team: TeamConfig, prompt_tokens: int, sid: str | None = None,
+                     thread: str | None = None, kv_id: str | None = None, extra_keys: list[str] | None = None,
+                     stepping: bool = False, rates: bool = True) -> dict:
         """Budgets, rate limits, and the session cap from one Redis round trip. Returns what it fetched
         (session, session spend, GPU utilization, KV-event notes) for routing. ``extra_keys``: other spend counters to read
         in the same trip (a conversation's own, for expected_cost's task costs). ``rates``: False checks budgets only and
@@ -1049,6 +1088,8 @@ class Gateway:
         """An error answered before any backend was called (auth, budget, rate limit, routing): it never reaches the
         ledger, so it's counted in /metrics (labels are status and error kind only, fixed sets), logged with who and why,
         and kept for the console's refused requests (trail.py)."""
+        if status == 503 and kind == "authentication_error":  # the key couldn't be checked: nothing is wrong with it
+            kind, headers = "api_error", {**RETRY_AFTER, **(headers or {})}
         self.metrics.inc("meritorder_rejected_requests_total", {"status": str(status), "reason": kind})
         resp = error_response(fmt, status, message, kind)
         resp.headers.update(headers or {})
@@ -1140,6 +1181,10 @@ class Gateway:
                 return await self._handle(principal, body, headers, client_fmt, t0, wire, turn, echo, tags)
             except (GatewayError, RoutingError) as e:
                 return self.reject(client_fmt, e.status, e.message, e.kind, getattr(e, "headers", {}))
+            except Exception as e:
+                if (refusal := self.unavailable(e)) is None:
+                    raise
+                return self.reject(client_fmt, refusal.status, refusal.message, refusal.kind, refusal.headers)
 
         if turn is not None and turn.background:
             return JSONResponse(await self.stored.start_background(turn, run))

@@ -182,7 +182,8 @@ async def test_a_team_lead_sees_their_teams_alerts_not_the_organizations(client,
     now = datetime.now(UTC)
     for user, team in (("mallory-on-research", "research"), ("alice", "default")):
         await gateway.store.record(ledger_row(user_id=user, team=team, actual_cost=250.0, ts=now - timedelta(minutes=5)))
-    assert len(await alerts.check_spikes(gateway.store, gateway.state, now)) == 2
+    gateway.cfg.safeguards.spend_spikes.new_person_days = 0
+    assert len(await alerts.check_spikes(gateway.cfg, gateway.store, gateway.state, now)) == 2
     gateway.cfg.safeguards.org_budget_usd_month = 100.0
     assert any("Organization spend" in m for m in await alerts.check_budgets(gateway.cfg, gateway.store, gateway.state))
     await alerts.weekly_digest(gateway.cfg, gateway.store, gateway.state, now, force=True)
@@ -214,12 +215,12 @@ async def test_a_team_lead_sees_their_teams_alerts_not_the_organizations(client,
     assert stored["Bill differs from the ledger: anthropic"]["team"] is None
 
 
-async def test_a_spend_spike_goes_to_the_team_most_of_it_is_on(store, state):
+async def test_a_spend_spike_goes_to_the_team_most_of_it_is_on(cfg, store, state):
     from meritorder import alerts
-
+    cfg.safeguards.spend_spikes.new_person_days = 0
     now = datetime.now(UTC)
     for team, cost in (("default", 20.0), ("research", 230.0)):  # one person, keys on two teams
         await store.record(ledger_row(user_id="pat", team=team, actual_cost=cost, ts=now - timedelta(minutes=5)))
-    assert len(await alerts.check_spikes(store, state, now)) == 1
+    assert len(await alerts.check_spikes(cfg, store, state, now)) == 1
     [alert] = await state.recent_alerts(5)
     assert alert["team"] == "research" and alert["shared"] is False

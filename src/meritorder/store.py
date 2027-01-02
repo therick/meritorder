@@ -1944,6 +1944,9 @@ class PostgresStore(PostgresBatches, PostgresStored):
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
         self.pool = None
+        # Seconds a statement may take, set by the long-running processes before ``init`` (gateway, worker), so one on a
+        # connection a failover left dead ends. None, for commands such as `meritorder migrate`: no limit.
+        self.command_timeout: float | None = None
         self.clickhouse = None  # clickhouse.Reporting, with reporting.clickhouse set
 
     def use_clickhouse(self, cfg) -> None:
@@ -1977,9 +1980,13 @@ class PostgresStore(PostgresBatches, PostgresStored):
             await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
 
         # Reports group by day/hour/month in UTC regardless of the database server's timezone.
-        # Per process. Behind many gateway processes, put PgBouncer in front so the total stays within max_connections.
+        # Per process. Behind many gateway processes, put PgBouncer in front so the total stays within max_connections; in
+        # its transaction mode asyncpg's prepared statements must be off (MERITORDER_DB_STATEMENT_CACHE=0).
         size = int(os.environ.get("MERITORDER_DB_POOL_SIZE", "10"))
-        self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=size, init=setup, server_settings={"timezone": "UTC"})
+        cache = int(os.environ.get("MERITORDER_DB_STATEMENT_CACHE") or 100)  # asyncpg's own default
+        limit = self.command_timeout and float(os.environ.get("MERITORDER_DB_COMMAND_TIMEOUT") or self.command_timeout)
+        self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=size, init=setup, server_settings={"timezone": "UTC"},
+                                              timeout=10, command_timeout=limit, statement_cache_size=cache)
 
     async def close(self) -> None:
         if self.clickhouse:
