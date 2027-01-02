@@ -31,7 +31,7 @@ from .accounts import password_key
 from .store import ConfigLocked
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
-from . import stops
+from . import help_page, stops
 from .trail import RequestContext, build_router as build_trail_router
 from .batches.api import build_router as build_batches_router
 from .console import build_router as build_console_router
@@ -291,10 +291,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             # `model_context_window`, which `meritorder setup codex` writes).
             return {"models": []}
         cfg = gw.cfg
-        team = cfg.team(p.team)
-        usable = [m for m in cfg.models if team.allows_model(m.name) and any(r.backend in gw.backends for r in m.routes)]
-        if any(r.backend in gw.backends and gw.backends[r.backend].kind != "mock" for m in usable for r in m.routes):
-            usable = [m for m in usable if any(gw.backends[r.backend].kind != "mock" for r in m.routes if r.backend in gw.backends)]
+        usable = help_page.usable_models(gw, p.team)
         # auto's window: the largest among models auto can pick (a model without a score never is), so a
         # harness doesn't let a conversation grow past what any of them holds.
         auto_ctx = max((m.context_window for m in usable
@@ -454,7 +451,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         """What's running and where its source is, for anyone (no key): the AGPL's offer of the source to the people who use
         it over the network (console.source_url), and the console bundle's third-party notices."""
         return {"name": "Merit Order", "version": __version__, "license": "AGPL-3.0-only", "source_url": gw.cfg.console.source_url,
-                "third_party_notices": "/ui/third-party-notices.txt"}
+                "third_party_notices": "/ui/third-party-notices.txt", "help": "/help" if gw.cfg.help.enabled else None}
 
     @app.get("/readyz")
     async def readyz():
@@ -524,6 +521,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.include_router(build_controls_router(gw))
     app.include_router(build_mcp_router(gw))
     app.include_router(build_oauth_router(gw))
+    app.include_router(help_page.build_router(gw))
 
     if (UI_DIR / "index.html").exists():
         app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")

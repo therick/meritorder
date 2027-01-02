@@ -7,6 +7,7 @@ import { Icon } from "../../components/icons";
 import { useData } from "../../hooks";
 import { AccessEditor } from "./AccessEditor";
 import { BackendsEditor } from "./BackendsEditor";
+import { HelpEditor } from "./HelpEditor";
 import { McpEditor } from "./McpEditor";
 import { ModelsEditor } from "./ModelsEditor";
 import { ReportingEditor } from "./ReportingEditor";
@@ -21,6 +22,7 @@ const SECTIONS: { id: string; label: string; keys: string[] }[] = [
   { id: "mcp", label: "MCP", keys: ["mcp"] },
   { id: "access", label: "Access", keys: ["auth"] },
   { id: "reporting", label: "Reporting", keys: ["reporting"] },
+  { id: "help", label: "Help page", keys: ["help"] },
 ];
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // Someone else saved since this page loaded the configuration: saving would have undone their change (a 409).
@@ -153,6 +155,7 @@ export function ConfigPage({ api }: { api: Api }) {
             <Tabs.Panel value="routing"><RoutingEditor api={api} draft={draft} setDraft={edit} modelNames={names("models")} levelDefaults={levels.data?.defaults ?? null} /></Tabs.Panel>
             <Tabs.Panel value="access"><AccessEditor draft={draft} setDraft={edit} teamNames={names("teams").length ? names("teams") : ["default"]} /></Tabs.Panel>
             <Tabs.Panel value="reporting"><ReportingEditor draft={draft} setDraft={edit} api={api} /></Tabs.Panel>
+            <Tabs.Panel value="help"><HelpEditor draft={draft} setDraft={edit} /></Tabs.Panel>
             <Tabs.Panel value="yaml">
               <Paper>
                 <Text size="sm" c="dimmed" mb="xs">The whole configuration as YAML, for anything the forms don't cover. Edits here update the forms when you apply them.</Text>

@@ -14,7 +14,7 @@ import { LoadTest } from "./pages/LoadTest";
 import { Controls } from "./pages/Controls";
 import { Reports } from "./pages/Reports";
 import { Tools } from "./pages/Tools";
-import { SourceFooter } from "./components/SourceFooter";
+import { SourceFooter, useHelpPage } from "./components/SourceFooter";
 import { PeopleContext } from "./people";
 import { BrandMark, Icon } from "./components/icons";
 import { DEMO_KEY, DemoBanner } from "./demo/Banner";
@@ -121,6 +121,7 @@ export default function App() {
   }, [api, epoch, migrating]);
   const people = useData(() => (me.data ? api.people() : Promise.resolve({ people: {} })), [api, me.data?.user], 60_000);
   const [page, setPage] = useState(() => location.hash.slice(1));
+  const help = useHelpPage();
   const [opened, { toggle, close }] = useDisclosure(false);
   const [changing, password] = useDisclosure(false);
   const [twoFactor, twoFactorPanel] = useDisclosure(false);
@@ -195,6 +196,7 @@ export default function App() {
               <Menu.Dropdown>
                 <Menu.Label>{me.data.email && me.data.email !== shown ? `${me.data.email} · ` : ""}{me.data.team} · {role.replace("_", " ")}</Menu.Label>
                 <Menu.Item onClick={() => go("me")}>My usage</Menu.Item>
+                {help && <Menu.Item component="a" href={help} target="_blank">Help and setup</Menu.Item>}
                 {me.data.sign_in?.has_password && me.data.sign_in.method === "password" && <Menu.Item onClick={password.open}>Change password</Menu.Item>}
                 {me.data.sign_in?.has_password && me.data.sign_in.method === "password" &&
                   <Menu.Item onClick={twoFactorPanel.open}>Two-factor sign-in{me.data.sign_in.two_factor ? " (on)" : ""}</Menu.Item>}

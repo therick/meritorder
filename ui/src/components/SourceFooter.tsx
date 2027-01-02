@@ -2,7 +2,7 @@ import { Anchor, Group, Text } from "@mantine/core";
 import { useEffect, useState } from "react";
 
 /** GET /about: what's running and where its source is (no key needed). */
-export type About = { name: string; version: string; license: string; source_url: string; third_party_notices: string };
+export type About = { name: string; version: string; license: string; source_url: string; third_party_notices: string; help?: string | null };
 
 // The shipped config's console.source_url; shown until /about answers, or if it can't.
 const FALLBACK: About = {
@@ -17,6 +17,17 @@ function loadAbout(): Promise<About> {
     .then((r) => (r.ok ? (r.json() as Promise<About>) : FALLBACK))
     .catch(() => FALLBACK);
   return pending;
+}
+
+/** Where this gateway's help page is, for the people who use it (GET /help); null while unknown, or when it's turned off. */
+export function useHelpPage(): string | null {
+  const [help, setHelp] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (!__DEMO__) loadAbout().then((a) => { if (live) setHelp(a.help ?? null); });
+    return () => { live = false; };
+  }, []);
+  return help;
 }
 
 /** The software's own line on every screen, signed in or not: its version and license, a link to its source (the AGPL's

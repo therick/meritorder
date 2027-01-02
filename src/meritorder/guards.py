@@ -212,7 +212,7 @@ _CONSOLE_HEADERS = [(b"content-security-policy", CONSOLE_CSP.encode()), (b"x-fra
 
 
 class SecurityHeaders:
-    """ASGI middleware: nosniff everywhere; on the console (/ui), a strict CSP and no framing, so another
+    """ASGI middleware: nosniff everywhere; on the console (/ui) and the help page, a strict CSP and no framing, so another
     site can't load it in a frame and trick an admin into clicking "Stop all GPUs"."""
 
     def __init__(self, app):
@@ -222,7 +222,7 @@ class SecurityHeaders:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
-        console = path.startswith("/ui")
+        console = path.startswith("/ui") or path == "/help" or path.startswith("/help/")
         api_docs = path in ("/docs", "/redoc")  # only served with MERITORDER_API_DOCS=on (app.py): never in a frame
 
         async def with_headers(msg):

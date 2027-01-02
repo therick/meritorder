@@ -1,0 +1,68 @@
+/* The console's colors (ui/src/theme.ts), on a page of its own: no fonts or scripts from elsewhere. */
+:root { --bg: #FAFAFC; --surface: #FFF; --soft: #F1F1F5; --fg: #16171D; --fg-2: #3B3E4A; --dim: #646876; --line: #E1E1E8; --accent: #4338CA; --accent-soft: #EEEDFD; --accent-line: #C9C6F8; }
+@media screen and (prefers-color-scheme: dark) {
+  :root { --bg: #0D0E12; --surface: #14151B; --soft: #1B1D25; --fg: #F0F1F5; --fg-2: #C3C6D2; --dim: #989CAB; --line: #2A2C36; --accent: #A9A6FF; --accent-soft: #1C1B36; --accent-line: #3B3880; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 48px 20px 40px; }
+h1 { font-size: 32px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 10px; text-wrap: balance; }
+h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.01em; margin: 40px 0 8px; }
+h3 { font-size: 17px; margin: 0 0 8px; }
+p { margin: 0 0 12px; }
+.lead { font-size: 18px; color: var(--fg-2); }
+.hint, footer { color: var(--dim); font-size: 14px; }
+a { color: var(--accent); overflow-wrap: anywhere; }
+button { font: inherit; font-size: 14px; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button:hover { background: var(--soft); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.actions { display: flex; gap: 8px; margin-top: 16px; }
+code { font: .9em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+.note, .me { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: 8px; padding: 14px 18px; margin: 20px 0; }
+.note p:last-child { margin: 0; }
+.me h2 { margin: 0 0 10px; font-size: 16px; }
+.me dl { margin: 0; display: grid; gap: 6px; }
+.me dl div { display: grid; grid-template-columns: 180px 1fr; gap: 12px; }
+.me dt { color: var(--fg-2); }
+.me dd { margin: 0; overflow-wrap: anywhere; }
+.tool { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 20px; margin-bottom: 14px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.tabs button[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+@media screen { .tabbed .off, .tabbed h3 { display: none; } .print-only { display: none; } }
+.steps { margin: 0; padding-left: 24px; }
+.steps li { padding-left: 6px; margin-bottom: 14px; }
+.steps li:last-child { margin-bottom: 0; }
+.steps li::marker { color: var(--dim); font-weight: 600; }
+.cmd { display: flex; align-items: center; gap: 8px; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 8px 8px 8px 14px; margin-top: 8px; }
+.cmd pre { margin: 0; flex: 1; min-width: 0; overflow-x: auto; }
+.cmd code { background: none; padding: 0; overflow-wrap: normal; }
+ul { padding-left: 22px; margin: 0; }
+ul li { margin-bottom: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px 10px 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; }
+thead th { color: var(--dim); font-size: 13px; }
+.messages td:first-child { width: 30%; }
+.plain th { width: 40%; font-weight: 500; }
+footer { border-top: 1px solid var(--line); margin-top: 44px; padding-top: 14px; }
+@media screen and (max-width: 620px) {
+  main { padding-top: 28px; }
+  h1 { font-size: 26px; }
+  thead { display: none; }
+  tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  td, .plain th { display: block; width: auto !important; padding: 2px 0; border: 0; }
+  .me dl div { grid-template-columns: 1fr; gap: 0; }
+}
+/* Save as PDF: every tool one after another, no buttons, and nobody's own numbers on a page that gets sent around. */
+@media print {
+  .screen-only { display: none !important; }
+  @page { margin: 16mm; }
+  body { background: #FFF; font-size: 11pt; }
+  main { max-width: none; padding: 0; }
+  button, .tabs, .actions, .me { display: none !important; }
+  h1 { font-size: 22pt; } h2 { font-size: 14pt; margin-top: 20pt; }
+  h2, h3 { break-after: avoid; }
+  .steps li, tr, .note { break-inside: avoid; }
+  .cmd pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
