@@ -22,7 +22,7 @@ from test_gpu import FakeProvisioner
 from meritorder import alerts, configstore, controller, gpu, telemetry, worker
 from meritorder import app as app_module
 from meritorder.app import build_gateway, create_app
-from meritorder.config import BackendConfig, Config, ModelConfig, OIDCConfig, Route, Safeguards, ServeConfig, TeamConfig
+from meritorder.config import BackendConfig, Config, ModelConfig, OIDCConfig, Route, Safeguards, SpendSpikes, ServeConfig, TeamConfig
 from meritorder.configstore import ConfigError, ConfigFollower, load_active, parse_and_validate, summarize, to_yaml
 from meritorder.gpu import API_ONLY, WARM, Deployment, StaticProvisioner
 from meritorder.skypilot import SkyPilotProvisioner
@@ -122,7 +122,7 @@ async def test_worker_cycle_rolls_up_alerts_and_sends_the_monday_digest(monkeypa
 
     monkeypatch.setattr(worker, "datetime", Monday)
     cfg = Config(**EMPTY, teams=[TeamConfig(name="eng", budget_usd_month=10, user_budget_usd_month=5)],
-                 safeguards=Safeguards(org_budget_usd_month=10, gpu_budget_usd_month=1))
+                 safeguards=Safeguards(org_budget_usd_month=10, gpu_budget_usd_month=1, spend_spikes=SpendSpikes(min_usd=5, new_person_days=0)))
     for _ in range(2):
         await ledger_row(store, 6.0)
     await store.add_gpu_usage("gpu", datetime.now(UTC), 3600, 2.0)
@@ -654,6 +654,9 @@ async def test_create_app_from_the_config_file_and_plain_endpoints(tmp_path, mon
             raise ConnectionError("postgres down")
 
         monkeypatch.setattr(gw.store, "ping", down)
+        r = await c.get("/readyz")
+        assert r.status_code == 200 and r.json()["status"] == "degraded" and r.json()["database"] == "unavailable"
+        monkeypatch.setattr(gw.state, "ping", down)
         r = await c.get("/readyz")
         assert r.status_code == 503 and "postgres down" not in r.text  # the driver's text goes to the log, not to anyone who asks
 

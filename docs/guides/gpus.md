@@ -614,7 +614,7 @@ backends:
 
 **Stopping and the sweep.** A deployment switched off, removed, renamed or moved while it runs is stopped as soon as
 the config loads. Every cycle while a Kubernetes deployment is configured, the controller also deletes InferenceServices
-and Deployments in its GPU namespaces labelled `app.kubernetes.io/managed-by: meritorder` and
+and Deployments in its GPU namespaces labeled `app.kubernetes.io/managed-by: meritorder` and
 `meritorder.dev/install: <install id>` that no running deployment owns, recording each as `sweep`. Other installs'
 resources, and anything KServe made, are left alone.
 

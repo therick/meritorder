@@ -9,7 +9,7 @@ Teams on Kubernetes have GPU nodes they pay for anyway and want open models serv
 ## Decision
 `provisioner: kubernetes`, two ways to run vLLM. **KServe:** an `InferenceService` (`serving.kserve.io/v1beta1`) in
 Standard mode with KServe's autoscaler off and `minReplicas` = `maxReplicas`; each pod's address is published so
-gateways in the cluster keep sessions on their pod. **llm-d:** a Deployment of vLLM pods labelled for an `InferencePool`
+gateways in the cluster keep sessions on their pod. **llm-d:** a Deployment of vLLM pods labeled for an `InferencePool`
 the team installed; llm-d's endpoint picker routes by prefix cache, so the gateway's replica affinity
 ([39](039-gateway-picks-the-gpu-replica.md)) is off there unless set. Both run the same `vllm serve` as SkyPilot. The
 controller calls the Kubernetes API with httpx and its own ServiceAccount (namespaced Role); gateways get no rights.

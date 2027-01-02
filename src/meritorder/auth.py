@@ -13,11 +13,14 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from . import trail
 from .config import GOOGLE_ISSUERS, Config, OIDCConfig, local_or_https
+from .outages import unreachable, within
 from .store import hash_key
 
 log = logging.getLogger("meritorder.auth")
@@ -32,6 +35,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # made for (the lead has seen its secret, and must not follow the person to another team). Set by the gateway only, and
 # never one of the request's ledger tags.
 LEAD_KEY_TAG = "issued_by_lead"
+LOGIN_KEYS = ("oidc login", "password login")  # the names of keys `meritorder login` gets
 BOOTSTRAP_USER = "admin"  # who MERITORDER_BOOTSTRAP_ADMIN_KEY signs in as
 
 
@@ -58,6 +62,7 @@ class Principal:
     budget_usd_month: float | None = None  # the person's own monthly limit; None means their team's per-person default
     # The gateway's own requests (judged labels' replays and judging, judged.py): "replay" or "judge". Never from a key.
     internal: str | None = None
+    attributes: dict = field(default_factory=dict)  # from the directory: department, cost_center (scim.py)
     session: str | None = None  # how the console session was opened ("password", "sso", "key"), for a request with its cookie
 
     def monthly_limit(self, team_default: float | None) -> float | None:
@@ -67,6 +72,29 @@ class Principal:
         return ROLE_RANK.get(self.role, 0) >= ROLE_RANK[role]
 
 
+def public_urls() -> list[str]:
+    """MERITORDER_PUBLIC_URL: the addresses people reach this gateway at, comma-separated, the main one first."""
+    return [u.strip().rstrip("/") for u in os.environ.get("MERITORDER_PUBLIC_URL", "").split(",") if u.strip()]
+
+
+def check_public_urls() -> None:
+    for u in public_urls():
+        parts = urlsplit(u)
+        if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query:
+            raise ValueError(f"MERITORDER_PUBLIC_URL must be addresses like https://llm.example.com, comma-separated; got {u!r}")
+
+
+def public_base(headers, scheme: str = "http") -> str:
+    """The address this request was sent to, as the browser sees it. With MERITORDER_PUBLIC_URL, always one of those: the
+    request's headers only choose among them, so nobody can have the gateway write links or redirects to another host.
+    Without it, as a proxy's X-Forwarded headers say, whoever sent them."""
+    host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
+    if known := public_urls():
+        return next((u for u in known if urlsplit(u).netloc.lower() == host.lower()), known[0])
+    proto = headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() or scheme
+    return f"{proto}://{host}"
+
+
 def check_same_origin(headers: dict[str, str]) -> None:
     """For a request sent with the session cookie that changes something: the console's header, and an Origin (when the
     browser sends one) naming this gateway. SameSite=Strict on the cookie already keeps it off cross-site requests."""
@@ -74,8 +102,7 @@ def check_same_origin(headers: dict[str, str]) -> None:
         raise AuthError(403, f"a change made with the console's session needs the {CSRF_HEADER} header")
     origin = headers.get("origin")
     if origin and origin != "null":
-        host = headers.get("x-forwarded-host") or headers.get("host") or ""
-        if urlsplit(origin).netloc.lower() != host.split(",")[0].strip().lower():
+        if urlsplit(origin).netloc.lower() != urlsplit(public_base(headers)).netloc.lower():
             raise AuthError(403, "this request came from another site")
     elif origin == "null":
         raise AuthError(403, "this request came from another site")
@@ -83,8 +110,7 @@ def check_same_origin(headers: dict[str, str]) -> None:
 
 def secure_request(request) -> bool:
     """Whether the browser reached the gateway over HTTPS (directly or through a proxy that says so)."""
-    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-    return request.url.scheme == "https" or proto == "https"
+    return public_base(request.headers, request.url.scheme).startswith("https://") or (request.url.scheme == "https" and not public_urls())
 
 
 def session_cookie_name(request) -> str:
@@ -201,6 +227,18 @@ class OIDCVerifier:
                 where = f"is in {hd}" if hd else "isn't in a Google Workspace"
                 raise AuthError(403, f"sign-in is limited to accounts in {', '.join(self.cfg.hosted_domains)}; this one {where}")
 
+    def check_group(self, claims: dict, groups: list[str] | None = None) -> None:
+        """``required_groups``: refuse someone who is in none of them (``groups`` as for ``principal``)."""
+        need = {g.strip().lower() for g in self.cfg.required_groups}
+        if not need:
+            return
+        if groups is None and self.cfg.groups_claim not in claims and self.cfg.groups_claim in (claims.get("_claim_names") or {}):
+            raise AuthError(403, "your sign-in lists too many groups for the gateway to see whether you may use it; ask your Merit Order "
+                                 "admin to send only the groups assigned to the application (Entra: Token configuration)")
+        have = (claims.get(self.cfg.groups_claim) or []) if groups is None else groups
+        if not need & {str(g).lower() for g in have}:
+            raise AuthError(403, "you aren't in a group that may use this gateway; ask your Merit Order admin for access")
+
     def principal(self, claims: dict, groups: list[str] | None = None) -> tuple[Principal, str | None, str | None]:
         """Team and role (``assign``) from the token's groups, or from ``groups`` when the gateway read them itself
         (Google Groups), and for a verified address, the email mappings."""
@@ -268,9 +306,43 @@ def assign(cfg: OIDCConfig, address: str | None, groups) -> Assignment:
     return Assignment(team=team, role=role, team_from=team_from, role_from=role_from)
 
 
+LOOKUP_SECONDS = 5.0  # how long a key's lookup may take before Postgres counts as not answering
+RETRY_LOOKUP_SECONDS = 5.0  # and how long known keys are then let in without asking it again
+
+
+CHANGED = object()  # in place of a record that changed
+
+
+@dataclass
+class Known:
+    """Keys, tokens and sign-ins as Postgres last said they were, for while it can't be reached (``auth.outage_grace_minutes``,
+    decision 128). What is found revoked, ended or disabled leaves at once (``forget``, ``forget_user``)."""
+
+    seen: dict[str, tuple[Principal, float, float]] = field(default_factory=dict)  # hash -> (principal, checked at, ends at)
+    down_until: float = 0.0
+    # static-key person -> (their record, read again after). CHANGED: it changed since, and hasn't been read again.
+    limits: dict[str, tuple[Any, float]] = field(default_factory=dict)
+
+    def add(self, h: str, principal: Principal, ends: float | None = None) -> None:
+        if len(self.seen) >= 50_000:  # old ones go first: a dict keeps the order things were added in
+            for old in list(self.seen)[:10_000]:
+                del self.seen[old]
+        self.seen.pop(h, None)
+        self.seen[h] = (principal, time.time(), ends or float("inf"))
+
+    def get(self, h: str, minutes: int) -> Principal | None:
+        found = self.seen.get(h)
+        return found[0] if found and time.time() < min(found[1] + minutes * 60, found[2]) else None
+
+    def drop(self, gone) -> None:
+        for h in [h for h, (principal, _, _) in self.seen.items() if gone(principal)]:
+            del self.seen[h]
+
+
 class Authenticator:
-    def __init__(self, cfg: Config, store, state=None):
+    def __init__(self, cfg: Config, store, state=None, known: Known | None = None):
         self.cfg = cfg
+        self.known = known if known is not None else Known()  # kept across configuration changes
         self.store = store
         self.static: dict[str, Principal] = {}
         for sk in cfg.auth.static_keys:
@@ -290,11 +362,13 @@ class Authenticator:
             from .state import MemoryState
 
             self.groups = GoogleGroups(cfg.auth.oidc, store, state if state is not None else MemoryState(), forget=self.forget_user)
+        self.stops = None  # kill switches and word of changed credentials (stops.py), set by the gateway
+        self.announcements = None
         self._cache: dict[str, tuple[Principal, float]] = {}
         self._sessions: dict[str, tuple[Principal, float]] = {}  # console sessions, by the cookie's hash
         # Agents' MCP sign-ins (oauth.py), by the access token's hash: apart from keys', so a token never passes as a key.
         self._grants: dict[str, tuple[Principal, float]] = {}
-        self._limits: dict[str, tuple[float | None, float]] = {}  # static-key person -> (limit from their record, expiry)
+        self._limits = self.known.limits
 
     def static_identities(self, user_id: str) -> list[Principal]:
         """Who the config file (auth.static_keys) and the bootstrap key say this id is: people who exist without a record.
@@ -305,13 +379,52 @@ class Authenticator:
             found.append(Principal(user_id=BOOTSTRAP_USER, team="default", role="admin"))
         return found
 
-    async def authenticate(self, headers: dict[str, str], load_test: bool = False) -> Principal:
+    async def authenticate(self, headers: dict[str, str], load_test: bool = False, console: bool = False) -> Principal:
         """``load_test``: the caller is the chat path (proxy.Gateway.handle), the only one a load test's key may use: its
-        requests go to a fake provider there, and everywhere else they would reach a real one (loadtest.py)."""
+        requests go to a fake provider there, and everywhere else they would reach a real one (loadtest.py).
+        ``console``: for the console's APIs, which the kill switches (stops.py) leave alone."""
         principal = await self._authenticate(headers)
         if principal.tags.get(LOAD_TEST_TAG) and not load_test:
             raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
-        return principal
+        trail.acting(principal)
+        return principal if console else self._for_use(principal)
+
+    def _for_use(self, p: Principal) -> Principal:
+        """Someone about to use models or tools: not if an admin stopped them, and with the tags their team and the
+        directory put on everything they do. Those win over their key's, so nobody moves their spend elsewhere with a tag."""
+        if self.stops is not None:
+            self.stops.check(p)
+        fixed = {**self.cfg.team(p.team).tags, **p.attributes}
+        return replace(p, tags={**p.tags, **fixed}) if fixed else p
+
+    async def _or_known(self, h: str, look_up) -> Principal | None:
+        """What ``look_up`` finds in the store; while Postgres can't be reached, the principal as it was last found, for
+        ``auth.outage_grace_minutes`` after that. A refusal is final: the key isn't let in from here again."""
+        minutes = self.cfg.auth.outage_grace_minutes
+        if time.time() < self.known.down_until and (principal := self.known.get(h, minutes)):
+            return principal
+        if self.known.down_until:  # was away: this request asks whether it's back, and the others go on meanwhile
+            self.known.down_until = time.time() + LOOKUP_SECONDS
+        try:
+            found = await within(LOOKUP_SECONDS, look_up())
+            self.known.down_until = 0.0
+            return found
+        except AuthError as e:
+            self.known.down_until = 0.0
+            was = self.known.seen.pop(h, None)
+            if was and "account is disabled" in e.message:
+                self.forget_user(was[0].user_id)
+            raise
+        except Exception as e:
+            if unreachable(e) is None:
+                raise
+            self.known.down_until = time.time() + RETRY_LOOKUP_SECONDS
+            principal = self.known.get(h, minutes)
+            log.error("Postgres can't be reached to check a key (%s: %s): %s", type(e).__name__, e,
+                      f"{principal.user_id}'s was checked lately and is let in" if principal else "the request is refused")
+            if principal is None:
+                raise AuthError(503, "the gateway can't check your key right now; try again in a few seconds") from e
+            return principal
 
     async def _authenticate(self, headers: dict[str, str]) -> Principal:
         token = bearer_token(headers)
@@ -324,9 +437,21 @@ class Authenticator:
             claims = await self.oidc.verify(token)
             groups = await self.groups.known_groups(user_id_of(claims)) if self.groups else None  # cached: no call on this path
             principal, _, _ = self.oidc.principal(claims, groups)
-            principal = await self._apply_user_record(principal)
-            self._cache[h] = (principal, min(time.time() + 60, float(claims.get("exp", time.time() + 60))))
-            return principal
+            self.oidc.check_group(claims, groups)
+            ends = float(claims.get("exp", time.time() + 60))
+
+            async def with_record() -> Principal:
+                found = principal
+                if await self.store.get_user(principal.user_id) is None:
+                    # Their first use, with a token rather than a sign-in: the same checks, and a record, so they can be
+                    # seen on the People page, given a limit and disabled.
+                    found, _ = await self.sign_in(claims)
+                found = await self._apply_user_record(found)
+                self._cache[h] = (found, min(time.time() + 60, ends))
+                self.known.add(h, found, ends)
+                return found
+
+            return await self._or_known(h, with_record)
         if token.startswith("mo-app-"):
             principal = await self.by_access_token(token)  # a person's own tools, signed in in the browser (decision 123)
             if principal:
@@ -345,15 +470,17 @@ class Authenticator:
         if token and token.startswith("mo-mcp-"):
             principal = await self.by_access_token(token)
             if principal:
-                return principal
+                trail.acting(principal)
+                return self._for_use(principal)
             try:
                 principal = await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
                 if principal.tags.get(LOAD_TEST_TAG):
                     raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
-                return principal
             except AuthError:
                 raise AuthError(401, "this agent's sign-in isn't valid any more; sign in again (claude mcp login <server>, or /mcp "
                                      "in Claude Code; codex mcp login <server>)") from None
+            trail.acting(principal)
+            return self._for_use(principal)
         return await self.authenticate(headers)
 
     async def by_access_token(self, token: str) -> Principal | None:
@@ -363,11 +490,14 @@ class Authenticator:
         cached = self._grants.get(h)
         if cached and cached[1] > time.time():
             return cached[0]
+        return await self._or_known(h, lambda: self._grant_from_store(h, laptop=token.startswith("mo-app-")))
+
+    async def _grant_from_store(self, h: str, laptop: bool) -> Principal | None:
         row = await self.store.find_grant(h)
         if not row:
             return None
         now = datetime.now(UTC)
-        if (row.get("revoked_at") or row["expires_at"] <= now) and token.startswith("mo-app-"):
+        if (row.get("revoked_at") or row["expires_at"] <= now) and laptop:
             raise AuthError(401, "this sign-in has ended; run 'meritorder login' again")
         if row.get("revoked_at") or row["expires_at"] <= now:
             raise AuthError(401, "this agent's sign-in has ended; sign in again (claude mcp login <server>, or /mcp in Claude Code; codex mcp login <server>)")
@@ -376,6 +506,7 @@ class Authenticator:
         principal = Principal(user_id=row["user_id"], team=row["team"], role=row["role"], key_id=f"oauth:{row['id']}")
         principal = await self._apply_user_record(principal, key_role=row["role"])
         self._grants[h] = (principal, min(time.time() + 60, row["access_expires_at"].timestamp()))
+        self.known.add(h, principal, row["access_expires_at"].timestamp())
         return principal
 
     async def by_key_hash(self, h: str) -> Principal:
@@ -386,11 +517,16 @@ class Authenticator:
         cached = self._cache.get(h)
         if cached and cached[1] > time.time():
             return cached[0]
+        return await self._or_known(h, lambda: self._key_from_store(h))
+
+    async def _key_from_store(self, h: str) -> Principal:
         row = await self.store.find_key(h)
         if not row:
             raise AuthError(401, "invalid API key")
         now = datetime.now(UTC)
         if row.get("revoked_at"):
+            if (await self.store.get_user(row["user_id"]) or {}).get("disabled_at"):  # disabling them ended it: say that
+                raise AuthError(401, "this account is disabled; contact your Merit Order admin")
             raise AuthError(401, "API key has been revoked")
         if row.get("expires_at") and row["expires_at"] < now:
             raise AuthError(401, "API key has expired; run 'meritorder login' for a new one")
@@ -401,6 +537,7 @@ class Authenticator:
         if tags.get(LOAD_TEST_TAG):
             principal = replace(principal, team=row["team"])  # the team the admin chose to test, whatever their own is
         self._cache[h] = (principal, time.time() + 60)
+        self.known.add(h, principal, row["expires_at"].timestamp() if row.get("expires_at") else None)
         return principal
 
     async def authenticate_console(self, request) -> Principal:
@@ -410,13 +547,15 @@ class Authenticator:
         request can do either: the gateway allows no other origin)."""
         headers = {k.lower(): v for k, v in request.headers.items()}
         if bearer_token(headers):
-            return await self.authenticate(headers)
+            return await self.authenticate(headers, console=True)
         token = session_token(request)
         if not token:
             raise AuthError(401, "sign in to the console, or send 'Authorization: Bearer <key>'")
         if request.method not in SAFE_METHODS:
             check_same_origin(headers)
-        return await self.session_principal(token)
+        principal = await self.session_principal(token)
+        trail.acting(principal)
+        return principal
 
     async def session_principal(self, token: str) -> Principal:
         """A console session: its person's record as it is now (a minute's cache at most, like keys), or, for one opened
@@ -448,6 +587,7 @@ class Authenticator:
 
     def forget_session(self, token: str) -> None:
         self._sessions.pop(hash_key(token), None)
+        self._tell("session", hash_key(token))
 
     async def _apply_user_record(self, p: Principal, key_role: str | None = None, only_team: str | None = None) -> Principal:
         """The user's record (from the sign-in mappings at login, or set by an admin) decides team and role, so moving
@@ -466,7 +606,7 @@ class Authenticator:
         await self._seen(p.user_id)
         role = user["role"] if key_role is None else lower_role(user["role"], key_role)
         return Principal(user_id=p.user_id, team=user["team"], role=role, key_id=p.key_id, tags=p.tags,
-                         budget_usd_month=user.get("budget_usd_month"))
+                         budget_usd_month=user.get("budget_usd_month"), attributes=user.get("attributes") or {})
 
     async def _seen(self, user_id: str) -> None:
         """With Google Groups: this person is using the gateway (a key, a token, or the console signed in with SSO), so
@@ -485,10 +625,13 @@ class Authenticator:
         cached = self._limits.get(p.user_id)
         if cached is None or cached[1] <= time.time():
             try:
-                user = await self.store.get_user(p.user_id)
-            except Exception as e:  # static keys keep working without the database (the config file applies)
-                log.warning("couldn't read %s's record, using the config file's team, role and limit: %s", p.user_id, e)
-                user = None
+                user = await within(LOOKUP_SECONDS, self.store.get_user(p.user_id))
+            except Exception as e:  # static keys keep working without the database: as the record last was, else the file
+                if cached and cached[0] is CHANGED:  # an admin may just have disabled them
+                    raise AuthError(503, "the gateway can't check your account right now; try again in a few seconds") from e
+                log.warning("couldn't read %s's record, using %s: %s", p.user_id, "the last one read" if cached and cached[0]
+                            else "the config file's team, role and limit", e)
+                user = cached[0] if cached else None
             cached = (user, time.time() + 60)
             self._limits[p.user_id] = cached
         user = cached[0]
@@ -498,18 +641,50 @@ class Authenticator:
             raise AuthError(401, "this account is disabled; contact your Merit Order admin")
         limit = user.get("budget_usd_month")
         return Principal(user_id=p.user_id, team=user.get("team") or p.team, role=lower_role(user.get("role") or p.role, p.role),
-                         key_id=p.key_id, tags=p.tags, budget_usd_month=p.budget_usd_month if limit is None else limit)
+                         key_id=p.key_id, tags=p.tags, budget_usd_month=p.budget_usd_month if limit is None else limit,
+                         attributes=user.get("attributes") or {})
+
+    def _tell(self, kind: str, name: str) -> None:
+        if self.announcements is not None:
+            self.announcements.outbox.append((kind, name))
+
+    def hear(self, kind: str, name: str) -> None:
+        """Another gateway changed a credential: drop it here too, without telling everyone again."""
+        mine, self.announcements = self.announcements, None
+        try:
+            if kind == "user":
+                self.forget_user(name)
+            elif kind == "key":
+                self.forget(name)
+            elif kind == "session":
+                self._sessions.pop(name, None)
+            elif kind == "all":
+                self.forget_everything()
+        finally:
+            self.announcements = mine
+
+    def forget_everything(self) -> None:
+        for cache in (self._cache, self._sessions, self._grants, self.known.seen):
+            cache.clear()
+        for user_id in self._limits:
+            self._limits[user_id] = (CHANGED, 0.0)
+        self._tell("all", "")
 
     def forget_user(self, user_id: str) -> None:
-        self._limits.pop(user_id, None)
+        self._tell("user", user_id)
+        if any(p.user_id == user_id for p in self.static.values()):
+            self._limits[user_id] = (CHANGED, 0.0)
+        self.known.drop(lambda p: p.user_id == user_id)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.user_id == user_id:
                     cache.pop(h, None)
 
     def forget(self, key_id: str) -> None:
-        """Drop a key from the lookup cache (after revocation) so it stops working at once on this gateway, with the
-        console sessions opened with it."""
+        """Drop a key from the lookup cache (after revocation) so it stops working at once on this gateway, and within
+        seconds on the others (stops.Announcements), with the console sessions opened with it."""
+        self._tell("key", key_id)
+        self.known.drop(lambda p: p.key_id == key_id)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.key_id == key_id:
@@ -524,6 +699,8 @@ class Authenticator:
         if self.groups and address:  # Google's tokens carry no groups: ask Google (or, if it can't answer, the cache)
             groups = await self.groups.at_sign_in(user_id_of(claims), address)
         principal, email, name = self.oidc.principal(claims, groups)
+        trail.note(actor=principal.user_id, via="sso")
+        self.oidc.check_group(claims, groups)
         if self.static_identities(principal.user_id):
             # The record would become the static key's too (_static_with_limit): the key would act as this person's role
             # and share their spend. Keys and invites refuse the same clash (admin.py, accounts.py).
@@ -544,12 +721,22 @@ class Authenticator:
                     raise AuthError(403, f"an account with your email address ({address}) is disabled here, so a new one isn't made for "
                                          "you; if you should have access, ask your Merit Order admin to enable or remove that account "
                                          f"(People: '{other['id']}')")
+        if current is None and self.cfg.auth.oidc.require_provisioned:
+            raise AuthError(403, "you haven't been given access to this gateway yet; ask your Merit Order admin")
         await self.store.upsert_user(principal.user_id, principal.team, principal.role, email, name)
         record = await self.store.get_user(principal.user_id) or {}
         self.forget_user(principal.user_id)  # the record may have changed: the next request reads it again
         return replace(principal, team=record.get("team") or principal.team, role=record.get("role") or principal.role), email
 
-    async def exchange(self, id_token: str, admin: bool = False) -> dict:
+    async def end_replaced(self, user_id: str, old: str | None) -> None:
+        """The key this computer had from its last `meritorder login`, when it signs in again: nobody needs it any more."""
+        row = await self.store.find_key(hash_key(old)) if old else None
+        if row and row["user_id"] == user_id and row.get("name") in LOGIN_KEYS and not row.get("revoked_at"):
+            await self.store.revoke_key(row["id"])
+            self.forget(row["id"])
+            trail.note(replaced_key=row["id"])
+
+    async def exchange(self, id_token: str, admin: bool = False, replaces: str | None = None) -> dict:
         """Trade a verified OIDC token for a short-lived Merit Order key. It acts as a user, whatever the person's role,
         unless they ask for their own (``admin``): coding agents hold this key (decision 123)."""
         if not self.oidc:
@@ -561,4 +748,6 @@ class Authenticator:
         team, role = principal.team, principal.role if admin else lower_role(principal.role, "user")
         expires = datetime.now(UTC) + timedelta(days=self.cfg.auth.oidc.key_ttl_days)
         key_id, secret = await self.store.create_key(principal.user_id, team, role, name="oidc login", expires_at=expires)
+        await self.end_replaced(principal.user_id, replaces)
+        trail.note(key_id, actor=principal.user_id, via="sso", team=team, role=role, expires_at=expires.isoformat())
         return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": email or principal.user_id, "team": team, "role": role}

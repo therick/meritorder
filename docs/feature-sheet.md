@@ -179,6 +179,10 @@ OCR, each with one provider-neutral contract; 14 provider APIs plus any OpenAI-c
 Compose or Helm; local accounts or SSO, SCIM, virtual keys and roles; no content stored unless a team opts in; request
 security and an MCP gateway, opt-in and shadow first ([Security](guides/security.md)).
 
+For a company: laptops sign in through the browser, admins can stop a person, team, model, provider or everything in
+seconds, every change leaves a record, and one set of rules covers every team
+([Roll out to a company](guides/enterprise-rollout.md)).
+
 ## How it compares
 
 Checked on 15 November 2026 against each product's current public docs. "Partial" means the product does part of it,
@@ -279,7 +283,7 @@ savings split by cause, and costs checked against several providers' bills (Lite
 ## Honest limits
 
 Merit Order is 0.1.0. About 3,900 tests run in CI (95% line coverage floor), each gateway, storage and state test
-against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
+against both in-memory stores and real Redis and Postgres. But most provider behavior is tested against mocks written
 from the providers' docs.
 
 **Checked live so far:** OpenRouter, Anthropic and OpenAI (smoke tests, `auto` routing, prompt caching in real

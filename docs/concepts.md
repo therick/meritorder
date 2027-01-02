@@ -138,7 +138,8 @@ Each qualifying model has one or more **routes**: the providers that serve it (A
 OpenRouter, your GPUs, ...). Merit Order prices every route and picks the cheapest.
 
 **Prices are what you pay.** OpenRouter charges 5.5% for buying credits, which no price list shows; Merit Order counts it
-(`purchase_fee_pct`), so a direct provider at the same list price is cheaper.
+(`purchase_fee_pct`), so a direct provider at the same list price is cheaper. Your own negotiated discount counts too
+(`discount_pct`). To use one provider first at the same price, set [`backend_order`](guides/access-and-budgets.md#settings-for-every-team).
 
 **Prices are live.** The worker refreshes them every 15 minutes: OpenRouter routes from OpenRouter's catalog, direct
 provider APIs from LiteLLM's price list, cross-checked. Long-prompt prices apply (Claude Haiku 5.5 costs five times as

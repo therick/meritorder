@@ -159,6 +159,7 @@ What operators notice, and what would make us revisit it.
 
 | # | Decision | Status |
 |---|---|---|
+| 128 | [Known keys work through a Postgres outage; without Redis requests get a 503](128-what-runs-while-a-store-is-away.md) | Accepted |
 | 47 | [ClickHouse holds a copy of the ledger for large reports; Postgres stays the record](047-clickhouse-copy-of-the-ledger.md) | Accepted |
 | 70 | [Attribution is tags: Claude Code's agent labels recorded as tags, 32 tags a request, and a capabilities answer for services](070-attribution-is-tags.md) | Amended by [72](072-tiers-route-listing-data-policy.md) |
 | 78 | [Work types for reports: each task labeled once, by rules or a local embedding model](078-work-types-for-reports.md) | Accepted |
@@ -168,6 +169,10 @@ What operators notice, and what would make us revisit it.
 | 121 | [A long result is cut only when that takes out at least a quarter of it](121-only-cut-what-saves-a-quarter.md) | Accepted |
 | 122 | [A cheap model picks which lines of long output to keep, and never rewrites them](122-a-cheap-model-picks-the-lines.md) | Accepted |
 | 123 | [Laptops sign in through the gateway's console and hold an hour's token with a user's rights](123-laptops-sign-in-with-short-tokens.md) | Accepted |
+| 124 | [Every change leaves a trail, recorded in one place whether or not the endpoint thought of it](124-every-change-leaves-a-trail.md) | Accepted |
+| 125 | [Kill switches are checked in memory and reach every gateway in seconds](125-kill-switches-reach-every-gateway.md) | Accepted |
+| 126 | [Who may sign in, and what keys may do](126-who-may-sign-in-and-what-keys-may-do.md) | Accepted |
+| 127 | [One place for what every team gets](127-one-place-for-what-every-team-gets.md) | Accepted |
 
 ## Evals
 

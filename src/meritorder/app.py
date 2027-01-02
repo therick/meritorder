@@ -15,10 +15,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .auth import Authenticator, AuthError
+from .auth import Authenticator, AuthError, check_public_urls, public_urls
 from .backends import build_backends
 from .config import Config, build_config, default_config_path, load_raw_config
-from .configstore import load_active
+from .configstore import file_config_allowed, load_active
 from .proxy import Gateway
 from .responses_compact import ResponsesTools
 from .responses_ws import ResponsesSocket
@@ -28,8 +28,11 @@ from . import datapolicy, images, media, rerank, speech, transcription
 from . import capabilities as feature_registry
 from . import ocr as ocr_api
 from .accounts import password_key
+from .store import ConfigLocked
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
+from . import stops
+from .trail import RequestContext, build_router as build_trail_router
 from .batches.api import build_router as build_batches_router
 from .console import build_router as build_console_router
 from .scim import build_router as build_scim_router
@@ -39,6 +42,7 @@ from .mcp import build_mcp_router
 from .oauth import build_oauth_router
 from .google_groups import follow as follow_google_groups
 from .guards import AuthFirst, BodyLimit, SecurityHeaders, Stopping, max_body_bytes
+from .outages import within
 from .telemetry import setup_tracing
 from .reports import AnsweredBy, build_router as build_reports_router
 from .router import Router
@@ -48,6 +52,7 @@ from .store import make_store
 log = logging.getLogger("meritorder")
 TOKENS_SAVE_SECONDS = 60
 BATCH_POLL_SECONDS = 15
+READY_SECONDS = 0.8  # each of /readyz's checks: Kubernetes gives a probe one second unless told otherwise
 
 
 def build_gateway(cfg: Config, store=None, state=None) -> Gateway:
@@ -55,6 +60,17 @@ def build_gateway(cfg: Config, store=None, state=None) -> Gateway:
     state = state or make_state(os.environ.get("MERITORDER_REDIS_URL"))
     backends = build_backends(cfg)
     return Gateway(cfg, store, state, backends, Router(cfg, backends), Authenticator(cfg, store, state))
+
+
+def sign_in_warnings(gw) -> list[str]:
+    """Ways around single sign-on that an operator should know are open, said at start-up."""
+    if not gw.cfg.auth.oidc:
+        return []
+    out = [f"the static key of '{p.user_id}' has the admin role and works without single sign-on; remove it once an admin can sign in "
+           "(docs/guides/access-and-budgets.md, Emergency access)" for p in gw.authn.static.values() if p.role == "admin"]
+    if not public_urls():
+        out.append("MERITORDER_PUBLIC_URL isn't set: sign-in links are made from the address each request says it was sent to")
+    return out
 
 
 def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> FastAPI:
@@ -69,14 +85,19 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        check_public_urls()
         setup_tracing()
+        gw.store.command_timeout = 60.0
         await gw.store.init()
         if gw.store.kind == "memory":
             log.warning("no MERITORDER_DATABASE_URL set: using in-memory storage (data is lost on restart)")
         try:
             await load_active(gw)
-        except Exception:
-            log.exception("could not load the stored configuration; using the YAML file")
+        except Exception as e:
+            # Serving the YAML file's instead would mean no team budgets, policies or SSO mappings anyone saved.
+            log.exception("could not load the stored configuration; the YAML file's is in effect, and /readyz says "
+                          "unavailable until the stored one loads (MERITORDER_ALLOW_FILE_CONFIG=1 serves the file's)")
+            gw.config_error = f"{type(e).__name__}: {e}"
         try:
             await gw.load_token_calibration()
         except Exception:
@@ -96,8 +117,9 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             while True:
                 try:
                     stored = await gw.state.get_config_token()
-                    if stored is not None and stored != getattr(gw, "config_token", None):
+                    if gw.config_error or (stored is not None and stored != getattr(gw, "config_token", None)):
                         await load_active(gw)
+                        gw.config_error = None
                     await gw.refresh_deployments()
                 except Exception:
                     log.exception("could not refresh configuration or deployments")
@@ -136,7 +158,14 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
                     log.exception("stored responses: maintenance failed")
 
         follower = asyncio.create_task(follow_controller())
+        for warning in sign_in_warnings(gw):
+            log.warning(warning)
         publisher = asyncio.create_task(publish_load())
+        try:
+            await stops.load(gw)  # before the first request: a restarted gateway mustn't let through what was stopped
+        except Exception:
+            log.exception("could not read the kill switches")
+        switches = asyncio.create_task(stops.follow(gw))
         saver = asyncio.create_task(save_learned())
         groups = asyncio.create_task(follow_google_groups(gw))  # idles unless Google sign-in reads groups
         batches = asyncio.create_task(poll_batches()) if gw.store.kind == "memory" else None
@@ -144,6 +173,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         yield
         follower.cancel()
         publisher.cancel()
+        switches.cancel()
         saver.cancel()
         groups.cancel()
         for task in (batches, stored):
@@ -175,7 +205,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.add_middleware(BodyLimit)
     app.add_middleware(SecurityHeaders)
     app.add_middleware(AnsweredBy)  # reports say which store answered them
-    app.add_middleware(Stopping, gateway=gw)  # outermost: a request the server cuts when it stops
+    app.add_middleware(Stopping, gateway=gw)  # a request the server cuts when it stops
+    app.add_middleware(RequestContext, gateway=gw)  # outermost: an id for each request, and the audit trail
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
@@ -427,14 +458,23 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
     @app.get("/readyz")
     async def readyz():
-        try:
-            ok = await gw.store.ping() and await gw.state.ping()
-        except Exception as e:  # noqa: BLE001
-            # Anyone can call this: a driver's error text can name the database's host and user, so it goes to the log.
-            log.warning("readyz: the database or Redis didn't answer: %s: %s", type(e).__name__, e)
-            return JSONResponse({"status": "unavailable", "error": "the database or Redis didn't answer; see the gateway's log"},
-                                status_code=503)
-        return {"status": "ok" if ok else "unavailable", "backends": sorted(gw.backends)}
+        """Whether to send this gateway requests. Redis is needed for each one. Postgres isn't: known keys, budgets and
+        routing go on without it for a while (decision 128), and taking every gateway out at once would end that."""
+        async def up(name: str, store) -> bool:
+            try:
+                return bool(await within(READY_SECONDS, store.ping()))
+            except Exception as e:  # noqa: BLE001
+                # Anyone can call this: a driver's error text can name the database's host and user, so it goes to the log.
+                log.warning("readyz: %s didn't answer: %s: %s", name, type(e).__name__, e)
+                return False
+
+        database, redis = await asyncio.gather(up("the database", gw.store), up("Redis", gw.state))
+        config = not gw.config_error or file_config_allowed()
+        checks = {"database": "ok" if database else "unavailable", "redis": "ok" if redis else "unavailable",
+                  "config": "ok" if not gw.config_error else "the stored configuration can't be loaded; see the gateway's log"}
+        if not (redis and config):
+            return JSONResponse({"status": "unavailable", **checks}, status_code=503)
+        return {"status": "ok" if database and not gw.config_error else "degraded", **checks, "backends": sorted(gw.backends)}
 
     @app.get("/auth/config")
     async def auth_config():
@@ -460,9 +500,11 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
             raise HTTPException(400, "request body must be a JSON object with an id_token")
         if "password" in body:  # `meritorder login` on a gateway with local accounts
             return await password_key(gw, request, str(body.get("email") or ""), str(body.get("password") or ""),
-                                      str(body.get("code") or "") or None, admin=body.get("admin") is True)
+                                      str(body.get("code") or "") or None, admin=body.get("admin") is True,
+                                      replaces=str(body.get("replaces_key") or "") or None)
         try:
-            return await gw.authn.exchange(str(body.get("id_token") or ""), admin=body.get("admin") is True)
+            return await gw.authn.exchange(str(body.get("id_token") or ""), admin=body.get("admin") is True,
+                                           replaces=str(body.get("replaces_key") or "") or None)
         except AuthError as e:
             raise HTTPException(e.status, e.message)
 
@@ -471,6 +513,12 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.include_router(build_reports_router(gw))
     app.include_router(build_accounts_router(gw))
     app.include_router(build_admin_router(gw))
+    @app.exception_handler(ConfigLocked)
+    async def config_locked(request: Request, e: ConfigLocked):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    app.include_router(build_trail_router(gw))
+    app.include_router(stops.build_router(gw))
     app.include_router(build_console_router(gw))
     app.include_router(build_scim_router(gw))
     app.include_router(build_controls_router(gw))

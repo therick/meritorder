@@ -3,6 +3,10 @@ import type { Doc } from "../../api";
 import { EnvName, Flag, KeyValue, Num, ROLES, Txt, lbl, setIn } from "./fields";
 import { ACCESS as H } from "./help";
 
+const list = (v: unknown) => (Array.isArray(v) ? v.join(", ") : (v as string | undefined));
+/** What's typed, as a list; a trailing comma stays while typing, as an empty last item the gateway ignores. */
+const unlist = (v: string | undefined) => (v?.trim() ? v.split(/,\s*/) : undefined);
+
 /** Google Groups (Cloud Identity API): whether the gateway reads them, as whom, and how often. */
 function GoogleGroups({ gg, set, toggle }: { gg: Doc | undefined; set: (path: string[], v: unknown) => void; toggle: (on: boolean) => void }) {
   return (
@@ -73,6 +77,12 @@ export function AccessEditor({ draft, setDraft, teamNames }: { draft: Doc; setDr
               <Txt label="Groups claim" value={oidc.groups_claim} onChange={(v) => set(["auth", "oidc", "groups_claim"], v)} placeholder="groups" help={H.groups_claim} />
               <Txt label="Email claim" value={oidc.email_claim} onChange={(v) => set(["auth", "oidc", "email_claim"], v)} placeholder="preferred_username" help={H.email_claim} />
             </SimpleGrid>
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              <Txt label="Only people in these groups" value={list(oidc.required_groups)} onChange={(v) => set(["auth", "oidc", "required_groups"], unlist(v))} mono
+                help={H.required_groups} description="Group IDs, comma-separated. Empty: anyone who can sign in to the application" />
+              <Switch mt={28} {...lbl("Only people who already have a record", H.require_provisioned)} checked={oidc.require_provisioned === true}
+                onChange={(e) => set(["auth", "oidc", "require_provisioned"], e.currentTarget.checked || undefined)} />
+            </SimpleGrid>
             <KeyValue label="Groups → teams" keyLabel="Entra group object ID, or Google group address" valueLabel="Team" valueOptions={teamNames}
               description="The first group in this list the person is in wins. Add teams on the Teams tab." help={H.team_from_groups} value={oidc.team_from_groups}
               onChange={(v) => set(["auth", "oidc", "team_from_groups"], v)} />
@@ -89,6 +99,20 @@ export function AccessEditor({ draft, setDraft, teamNames }: { draft: Doc; setDr
               toggle={(on) => set(["auth", "oidc", "google_groups"], on ? { credentials_env: "MERITORDER_GOOGLE_GROUPS_CREDENTIALS" } : undefined)} />
           </Stack>
         )}
+      </Paper>
+      <Paper>
+        <Title order={4} fz="sm" mb="xs">Passwords and keys</Title>
+        <SimpleGrid cols={{ base: 1, sm: 2 }}>
+          <Txt label="Only these addresses may have a password" value={list(auth.local?.only)} onChange={(v) => set(["auth", "local", "only"], unlist(v))} mono
+            help={H.local_only} description="Comma-separated. Empty: anyone who is invited" />
+          <Switch mt={28} {...lbl("Passwords need two-factor", H.require_two_factor)} checked={auth.local?.require_two_factor === true}
+            onChange={(e) => set(["auth", "local", "require_two_factor"], e.currentTarget.checked || undefined)} />
+          <Num label="New keys last at most (days)" value={auth.keys?.max_days} onChange={(v) => set(["auth", "keys", "max_days"], v)} min={1} placeholder="no limit" help={H.max_days} />
+          <Switch mt={28} {...lbl("Keys may have the admin role", H.allow_admin_role)} checked={auth.keys?.allow_admin_role !== false}
+            onChange={(e) => set(["auth", "keys", "allow_admin_role"], e.currentTarget.checked ? undefined : false)} />
+          <Switch {...lbl("Keys only for people with a record", H.known_people_only)} checked={auth.keys?.known_people_only === true}
+            onChange={(e) => set(["auth", "keys", "known_people_only"], e.currentTarget.checked || undefined)} />
+        </SimpleGrid>
       </Paper>
       <Paper>
         <Title order={4} fz="sm" mb="xs">Automatic provisioning (SCIM)</Title>

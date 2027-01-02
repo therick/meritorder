@@ -268,7 +268,7 @@ def estimate(cfg: Config, backends: dict, team: TeamConfig, s: JudgedLabelsConfi
     """What judged labels would cost this team a month, from its recorded task starts of the last ``days`` (the ledger's
     token counts for each), the sample rate and the live prices at each request's size (long-context prices apply). Each
     sample is one replay (the stronger model, a fresh cache, writing REPLAY_OUTPUT_FACTOR times the answer) and one
-    judgement (the conversation, both answers and the instructions; JUDGE_OUTPUT_TOKENS written)."""
+    judgment (the conversation, both answers and the instructions; JUDGE_OUTPUT_TOKENS written)."""
     scale = 30.0 / max(days, 1)
     replay_usd = judge_usd = 0.0
     counted = 0
@@ -497,7 +497,7 @@ class JudgedLabels:
 
     @staticmethod
     def _failed(what: str, status: int, headers: dict, error: str) -> dict:
-        """Why a replay or a judgement didn't come back. Only the status and the gateway's own kind of limit are kept: a
+        """Why a replay or a judgment didn't come back. Only the status and the gateway's own kind of limit are kept: a
         provider's error message can quote the request."""
         if status == 429 and headers.get("x-meritorder-limit") == "budget":
             limit = "the organization's budget" if "organization" in error else "the team's budget" if error.startswith("team ") else "a spending limit"
@@ -546,7 +546,7 @@ class JudgedLabels:
         judge = choose_judge(cfg, gw.backends, team, s.judges, sample.served or "", stronger, policy)
         if judge is None:
             return dropped("no judge the team can use can run now", cost=round(cost, 6))
-        first = "stronger" if self.rng.random() < 0.5 else "cheaper"  # random order: no position bias towards either
+        first = "stronger" if self.rng.random() < 0.5 else "cheaper"  # random order: no position bias toward either
         a, b = (strong_answer, sample.answer) if first == "stronger" else (sample.answer, strong_answer)
         body = {"model": judge, "reasoning_effort": JUDGE_EFFORT,
                 "messages": [{"role": "system", "content": JUDGE_INSTRUCTIONS},

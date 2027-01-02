@@ -15,10 +15,19 @@ log = logging.getLogger(__name__)
 __all__ = ["Backend", "BackendError", "Outage", "UpstreamResponse", "build_backends", "describe"]
 
 
-def build_backends(cfg: Config) -> dict[str, Backend]:
+def build_backends(cfg: Config, current: dict[str, Backend] | None = None) -> dict[str, Backend]:
+    """``current``: the backends in use. One whose settings are the same is kept as it is, with its warm connections,
+    running streams and what its circuit breaker knows."""
     out: dict[str, Backend] = {}
     for bc in cfg.backends:
         if not bc.enabled:
+            continue
+        kept = (current or {}).get(bc.name)
+        if kept is not None and kept.given == bc.model_dump():
+            if bc.serve is not None:
+                bc.base_url = kept.cfg.base_url  # the running deployment's address, until its record is read again
+            kept.cfg = bc
+            out[bc.name] = kept
             continue
         if bc.kind == "mock":
             out[bc.name] = MockBackend(bc)

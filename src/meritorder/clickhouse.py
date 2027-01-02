@@ -119,7 +119,7 @@ def parse_time(value: Any) -> datetime | None:
 
 
 # Rows go to ClickHouse as RowBinary, its native row format: a float arrives as its exact 8 bytes. As text (JSON), some
-# ClickHouse versions round a 17-digit float to the neighbouring one, even with precise_float_parsing.
+# ClickHouse versions round a 17-digit float to the neighboring one, even with precise_float_parsing.
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICRO = timedelta(microseconds=1)
 

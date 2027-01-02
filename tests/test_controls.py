@@ -28,7 +28,7 @@ def test_force_off_stops_or_drains():
     rec, act = decide(rec, SERVE, 0, READY, t + 10 + 15 * 60, force="off", drain=True)
     assert rec["state"] == API_ONLY and act.kind == "down"
     rec, act = decide({"state": PROVISIONING, "since": t}, SERVE, 0, Status(), t + 5, force="off")
-    assert rec["state"] == API_ONLY and act.kind == "down"  # provisioning is cancelled outright
+    assert rec["state"] == API_ONLY and act.kind == "down"  # provisioning is canceled outright
     rec, act = decide({}, SERVE, 0, Status(), t, force="off")
     assert rec["state"] == API_ONLY and act is None
 

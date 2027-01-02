@@ -650,7 +650,7 @@ class TranscriptionSession:
                 return Refused(f"transcription model '{requested}' is not configured", "session.audio.input.transcription.model",
                                "model_not_found", 404)
             if not team.allows_model(model.name):
-                return Refused(f"model '{model.name}' is not allowed for team '{team.name}'", "session.audio.input.transcription.model",
+                return Refused(team.model_refusal(model.name), "session.audio.input.transcription.model",
                                "permission_error", 403)
             models = [model]
 

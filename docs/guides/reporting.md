@@ -205,7 +205,7 @@ detail (`/v1/reports/requests` and `/v1/console/feed` answer 403); an admin ever
   `meritorder router report` (admins, leads).
 - **Weekly digests** per team, to a webhook (Slack, Teams, anything that takes JSON).
 - **Alerts** to the same webhook and the console: budget thresholds (team, person, org, GPU), **spend spikes** (a
-  person at 5× normal, usually an agent in a loop), GPU state changes and admin actions, provider outages and
+  person at 5× normal, usually an agent in a loop; [adjustable](access-and-budgets.md#organization-wide-safeguards)), GPU state changes and admin actions, provider outages and
   recoveries, changed prices or quality scores, a bill that differs from the ledger or can't be fetched, a new
   cheapest model at a level, and level recommendations. An alert the webhook didn't take is retried each cycle for up
   to a day (at most 100 kept). The console's list lives in Redis, so the worker and gateways must share one
@@ -342,6 +342,9 @@ Read it on **Reports → Bills** (finance and admins), `GET /v1/reports/bills?st
 | `meritorder_rejected_requests_total` | counter | status, reason (auth, budget, rate limit, routing) |
 | `meritorder_failovers_total` | counter | backend, status |
 | `meritorder_ledger_rows_retried_total`, `meritorder_ledger_rows_dropped_total` | counter | dropped: reason (full, refused, failed, shutdown) |
+| `meritorder_ledger_rows_waiting` | gauge | none: rows this gateway holds in memory until Postgres takes them |
+| `meritorder_worker_last_cycle_timestamp_seconds` | gauge, on the worker's port | none: when it last finished a cycle. Alert when it's over 10 minutes old |
+| `meritorder_worker_step_failures_total` | counter, on the worker's port | step |
 | `meritorder_tokens_total` | counter | model, backend, kind (input, cache_read, cache_write, output) |
 | `meritorder_cost_usd_total` | counter | model, backend, kind: `api`, `gpu_share` (already in the GPU's burn), `gpu` (a GPU no controller runs) |
 | `meritorder_baseline_usd_total`, `meritorder_savings_usd_total` | counter | model, backend; cause |
@@ -493,7 +496,7 @@ repaired is missing between its delete and its insert, usually for under a secon
 |---|---|
 | Most of them (2 of 3) | Goes on. A replica that comes back catches up by itself |
 | Half or fewer (1 of 2) | Waits; Postgres answers the reports, and nothing is lost. Use 3 replicas to ride out one |
-| One is gone for good | Run `SYSTEM DROP REPLICA '<name>' FROM DATABASE <database>` on another, so it no longer counts towards the majority, and take it out of the cluster's definition |
+| One is gone for good | Run `SYSTEM DROP REPLICA '<name>' FROM DATABASE <database>` on another, so it no longer counts toward the majority, and take it out of the cluster's definition |
 | One is added | It gets the tables and rows when the worker next starts |
 
 **Moving an existing copy.** Setting `cluster` on a database with plain tables is refused, and they're left as they are.

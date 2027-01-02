@@ -115,6 +115,8 @@ class Backend:
 
     def __init__(self, cfg: BackendConfig):
         self.cfg = cfg
+        # Its settings as they were given: the controller's records change ``cfg`` (base_url) while it runs.
+        self.given = cfg.model_dump()
         self.name = cfg.name
         self.format = cfg.format
         self.kind = cfg.kind
@@ -127,9 +129,10 @@ class Backend:
         self._soft_run: dict[str | None, int] = {}  # and how many of them in a row, with no success between
         self.outage: Outage | None = None  # the whole backend's, while it's being skipped
         # Self-hosted deployments managed by the controller: set from published state.
+        self.stopped: str | None = None  # an admin's kill switch (stops.py): why, or None
         self.available = not (cfg.kind == "self_hosted" and cfg.serve is not None)
         self.draining = False
-        self.unavailable_reason: str | None = None  # shown when a request has nowhere else to go
+        self.unavailable_reason = None  # shown when a request has nowhere else to go
         self.live_cost_per_hour: float | None = None  # per replica, from the controller (SkyPilot catalog) when known
         self.replicas: int | None = None  # running replicas, from the controller
         self.reported_waiting: int | None = None  # requests waiting in vLLM at the controller's last sample
@@ -141,6 +144,22 @@ class Backend:
         self.reports_cached = False  # a reply here has said how many prompt tokens came from the cache
         # The provider's batch API (batches/providers.py), or None and why not: batches are routed only where there's one.
         self.batch_api, self.batch_why = batch_api(cfg)
+
+    @property
+    def available(self) -> bool:
+        return self._available and not self.stopped
+
+    @available.setter
+    def available(self, value: bool) -> None:
+        self._available = value
+
+    @property
+    def unavailable_reason(self) -> str | None:
+        return self.stopped or self._unavailable_reason
+
+    @unavailable_reason.setter
+    def unavailable_reason(self, value: str | None) -> None:
+        self._unavailable_reason = value
 
     def addressable(self, now: float) -> list:
         """Replicas a session can be sent to directly: replica affinity is on, and they're ready and reachable."""
@@ -252,6 +271,10 @@ class Backend:
 
     async def count_tokens(self, body: dict, headers: dict[str, str]) -> dict | None:
         return None
+
+    def open_requests(self) -> int:
+        """Requests this object has open, streams included: one that was replaced is closed when it has none."""
+        return 0
 
     async def close(self) -> None:
         return None

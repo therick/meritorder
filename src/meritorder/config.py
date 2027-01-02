@@ -14,12 +14,14 @@ import math
 import os
 import re
 import shlex
+import typing
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from . import sky_clouds
 from .compression import CompressionConfig
@@ -693,6 +695,9 @@ class BackendConfig(BaseModel):
     # plan). It's in no price list and no usage.cost, so it's added to every price here, a route's own ``price:`` too, and
     # to the reported cost: a route that lists the same price but adds a fee isn't as cheap (decision 118).
     purchase_fee_pct: float = Field(default=0.0, ge=0, lt=100)
+    # What your agreement with the provider takes off its list prices. Taken off every price here, a route's own ``price:``
+    # too, so routing, budgets and the ledger count what you pay (decision 127).
+    discount_pct: float = Field(default=0.0, ge=0, lt=100)
     cache_ttl_seconds: int = 300
     timeout_seconds: float = 600.0
     # Streams only: give up on this backend (and try the next one) if it hasn't started answering by then: response
@@ -703,7 +708,7 @@ class BackendConfig(BaseModel):
     @property
     def fee_factor(self) -> float:
         """What a dollar of this backend's prices really costs."""
-        return 1 + self.purchase_fee_pct / 100
+        return (1 + self.purchase_fee_pct / 100) * (1 - self.discount_pct / 100)
 
     def first_byte_timeout(self) -> float | None:
         if self.kind == "self_hosted" and "first_byte_timeout_seconds" not in self.model_fields_set:
@@ -1380,6 +1385,16 @@ class TeamDataPolicy(BaseModel):
     hipaa: Literal["required", "optional"] = "optional"
 
 
+class SpendSpikes(BaseModel):
+    """When someone's last hour of spend raises a "spend spike" alert (alerts.check_spikes): at least ``min_usd``, and
+    ``factor`` times their usual hour (their last 7 days' spend, spread over every hour of them)."""
+
+    enabled: bool = True
+    factor: float = Field(default=5.0, ge=1)
+    min_usd: float = Field(default=20.0, ge=0)
+    new_person_days: int = Field(default=7, ge=0, le=60)  # none for someone who started this recently: nothing to compare with
+
+
 class TeamConfig(BaseModel):
     name: str = ""
     data_policy: TeamDataPolicy = TeamDataPolicy()
@@ -1412,10 +1427,22 @@ class TeamConfig(BaseModel):
     baseline_model: str | None = None
     allowed_models: list[str] = ["*"]
     allowed_backends: list[str] = ["*"]
+    backend_order: list[str] | None = None  # unset uses routing.backend_order
+    # On every request the team makes, for reports and charge-back: {cost_center: "4711"}. A client or a key can't change them.
+    tags: dict[str, str] = {}
     # Judged labels for the learned router: a sample replayed on a stronger model and graded by a judge. Off by default.
     judged_labels: JudgedLabelsConfig = JudgedLabelsConfig()
     # Exploration: a few task starts one level down or up, so the outcome report can say if a level is too high or low.
     exploration: ExplorationConfig = ExplorationConfig()
+
+    @field_validator("tags")
+    @classmethod
+    def _plain_tags(cls, v: dict[str, str]) -> dict[str, str]:
+        """Names as in X-MeritOrder-Tags, and none that the gateway acts on (an eval run's key, a load test's)."""
+        bad = [k for k in v if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", k) or k in ("eval_run", "load_test", "issued_by_lead")]
+        if bad:
+            raise ValueError(f"tags can't be named {', '.join(bad)}")
+        return {k: t.strip()[:200] for k, t in v.items() if t.strip()}
 
     @model_validator(mode="after")
     def _hipaa_keeps_nothing(self) -> "TeamConfig":
@@ -1428,8 +1455,17 @@ class TeamConfig(BaseModel):
                 raise ValueError(f"data_policy.hipaa: required keeps no copy of request content, so {', '.join(kept)} must be off")
         return self
 
+    _stopped_models: dict[str, str | None] = PrivateAttr(default_factory=dict)  # an admin's kill switches (stops.apply)
+    # Alerts about the team and its people go to the incoming webhook in this environment variable instead of the
+    # organization's. In a configuration saved on the console: MERITORDER_TEAM_WEBHOOK_<NAME>. The worker reads it.
+    alert_webhook_env: str | None = None
+    spend_spikes: SpendSpikes | None = None  # unset uses safeguards.spend_spikes
+
     def allows_model(self, model: str) -> bool:
-        return _allowed(model, self.allowed_models)
+        return _allowed(model, self.allowed_models) and not (self._stopped_models and self._stopped_models.get(model))
+
+    def model_refusal(self, model: str) -> str:
+        return self._stopped_models.get(model) or f"model '{model}' is not allowed for team '{self.name}'"
 
     def allows_backend(self, backend: str) -> bool:
         return _allowed(backend, self.allowed_backends)
@@ -1518,8 +1554,11 @@ class OIDCConfig(BaseModel):
     # Google Workspace domains whose accounts may sign in (the token's `hd` claim). Required with Google: its issuer is
     # shared by every Google account, so without it anyone with a Google account could get a key.
     hosted_domains: list[str] = []
+    # Who may come in at all (decision 126). By default, anyone the identity provider lets sign in to this application.
+    required_groups: list[str] = []  # only people in one of these: Entra object IDs, or Google group addresses
+    require_provisioned: bool = False  # only people who already have a record here: from SCIM, or made by an admin
     default_team: str = "default"
-    key_ttl_days: int = 30
+    key_ttl_days: int = Field(default=30, ge=1, le=3650)
     scopes: list[str] = ["openid", "profile", "email", "offline_access"]
     # Signing in to the console in the browser (authorization code with PKCE, decision 69). The identity provider must
     # accept <gateway>/auth/sso/callback as a redirect URI: in Entra, add it under the app registration's Web platform
@@ -1561,6 +1600,11 @@ class OIDCConfig(BaseModel):
             raise ValueError(f"auth.oidc.issuer must be an https:// URL (plain http only for localhost); got {v}")
         return v
 
+    @field_validator("required_groups")
+    @classmethod
+    def _no_blank_groups(cls, v: list[str]) -> list[str]:
+        return _not_blank(v, "auth.oidc.required_groups")
+
     @field_validator("hosted_domains", mode="before")
     @classmethod
     def _domain_list(cls, v):
@@ -1594,6 +1638,15 @@ class OIDCConfig(BaseModel):
         return self
 
 
+def _not_blank(items: list[str], setting: str) -> list[str]:
+    """A list that limits who may come in, without blank items. Nothing but blanks (an environment variable that isn't set)
+    is an error: read as an empty list, it would let everyone in."""
+    kept = [i.strip() for i in items if i.strip()]
+    if items and not kept:
+        raise ValueError(f"{setting} lists only blanks; name someone, or leave the setting out")
+    return kept
+
+
 class LocalAccountsConfig(BaseModel):
     """People who sign in to the console with an email address and a password Merit Order keeps (as a scrypt hash), for
     teams without an identity provider. Invited by an admin or team lead with a one-time link (decision 69)."""
@@ -1601,18 +1654,48 @@ class LocalAccountsConfig(BaseModel):
     enabled: bool = True
     min_password_length: int = Field(default=12, ge=8, le=128)
     invite_hours: int = Field(default=72, ge=1, le=24 * 30)
+    # With SSO for everyone else: only these addresses may have a password (emergency accounts for when SSO is down).
+    only: list[str] = []
+    # A password alone acts at most as a user; the person's own role needs two-factor sign-in turned on.
+    require_two_factor: bool = False
+
+    @field_validator("only")
+    @classmethod
+    def _no_blanks(cls, v: list[str]) -> list[str]:
+        return _not_blank(v, "auth.local.only")
+
+    def allows(self, email: str) -> bool:
+        return self.enabled and (not self.only or email.strip().lower() in {e.strip().lower() for e in self.only})
+
+
+class KeyPolicy(BaseModel):
+    """Limits on keys made on the Keys page or through the admin API, an admin's included (decision 126)."""
+
+    max_days: int | None = Field(default=None, ge=1, le=3650)  # the longest a new key may last; set, no key is without an end
+    allow_admin_role: bool = True  # off: no key may have the admin role; admins sign in
+    known_people_only: bool = False  # off: a key for an id nobody has yet makes that person
+
+    def problem(self, days: int | None, role: str) -> str | None:
+        if self.max_days and (days is None or days > self.max_days):
+            return f"keys may last at most {self.max_days} days here (auth.keys.max_days)"
+        if role == "admin" and not self.allow_admin_role:
+            return "keys with the admin role are turned off here (auth.keys.allow_admin_role); admins sign in with `meritorder login --admin`"
+        return None
 
 
 class AuthConfig(BaseModel):
     static_keys: list[StaticKey] = []
     oidc: OIDCConfig | None = None
     local: LocalAccountsConfig = LocalAccountsConfig()
+    keys: KeyPolicy = KeyPolicy()
     # How long a console sign-in lasts before the person signs in again. Signing out, being disabled or (for a session
     # opened with a key) the key's revocation ends it sooner.
     session_hours: int = Field(default=12, ge=1, le=24 * 30)
     # How long an agent's sign-in to the MCP gateway (oauth.py, decision 85) lasts after the person approved it. Its access
     # tokens last an hour and are refreshed; disabling the person, a new password or signing them out ends it sooner.
     agent_sign_in_days: int = Field(default=30, ge=1, le=365)
+    # While Postgres can't be reached, a key that was checked this recently keeps working (decision 128). 0: none does.
+    outage_grace_minutes: int = Field(default=15, ge=0, le=240)
 
 
 # Wording that gives a request its level (LevelRules). Python regular expressions, matched ignoring case.
@@ -1781,6 +1864,9 @@ class CascadeConfig(BaseModel):
 
 
 class RoutingConfig(BaseModel):
+    # Where a model with several backends goes first, such as [foundry-claude, anthropic, bedrock*]; the rest follow by price.
+    # Empty: the cheapest first, then the fastest. A session stays where its prompt cache is (decision 127).
+    backend_order: list[str] = []
     auto_model: str = "auto"
     # A request naming another version of a configured model (claude-sonnet-4-5 when claude-sonnet serves
     # claude-sonnet-5-5) gets the model's current version, through its aliases; responses say so
@@ -1927,6 +2013,7 @@ class Safeguards(BaseModel):
     max_gpu_replicas: int | None = Field(default=None, ge=0)  # across all deployments
     max_request_usd: float | None = Field(default=None, gt=0)  # refuse a request whose worst case would cost more
     alert_at: list[float] = [0.8, 1.0]  # alert when org or GPU spend crosses these fractions of its budget
+    spend_spikes: SpendSpikes = SpendSpikes()  # a team's own replaces it
 
     @field_validator("org_budget_usd_month", "gpu_budget_usd_month", "max_gpu_usd_per_hour", "max_gpu_replicas", "max_request_usd",
                      mode="before")
@@ -2357,9 +2444,97 @@ def hipaa_transport_problem(s: ServeConfig, base_url: str = "") -> str | None:
     return None
 
 
+TEAM_LAYERS = ("team_defaults", "team_rules")
+
+
+def _under(base: Any, over: Any) -> Any:
+    """``over`` laid on ``base``, section by section; a list or a value replaces the one below it."""
+    if isinstance(base, dict) and isinstance(over, dict):
+        return {**base, **{k: _under(base[k], v) if k in base else v for k, v in over.items()}}
+    return over
+
+
+def _breaks(rules: dict, team: dict, path: str) -> list[str]:
+    """The settings of a team's that say something else than the rules."""
+    out = []
+    for k, v in rules.items():
+        if k in team and isinstance(v, dict) and isinstance(team[k], dict):
+            out += _breaks(v, team[k], f"{path}.{k}")
+        elif k in team and team[k] != v:
+            out.append(f"{path}.{k}")
+    return out
+
+
+def _unknown(model: type[BaseModel], settings: dict, path: str = "") -> list[str]:
+    """Settings the model doesn't have, at any depth: a misspelled rule must not read as one that holds."""
+    out = []
+    for k, v in settings.items():
+        f = model.model_fields.get(k)
+        if f is None:
+            out.append(path + str(k))
+        elif isinstance(v, dict):
+            inner = next((t for t in (f.annotation, *typing.get_args(f.annotation)) if isinstance(t, type) and issubclass(t, BaseModel)), None)
+            out += _unknown(inner, v, f"{path}{k}.") if inner else []
+    return sorted(out)
+
+
+def layer_teams(raw: dict) -> dict | None:
+    """Every team's settings with ``team_defaults`` under them and ``team_rules`` over them (decision 127). Returns what a
+    team that isn't in the configuration gets. A team that sets something the rules fix is an error, not quietly overruled:
+    whoever reads its settings must see what happens."""
+    defaults, rules = (raw.get(k) or {} for k in TEAM_LAYERS)
+    if not defaults and not rules:
+        return None
+    for where, layer in ((TEAM_LAYERS[0], defaults), (TEAM_LAYERS[1], rules)):
+        if not isinstance(layer, dict):
+            raise ValueError(f"{where} holds team settings, such as max_session_usd: 50")
+        if bad := [*(["name"] if "name" in layer else []), *_unknown(TeamConfig, layer)]:
+            raise ValueError(f"{where} has settings teams don't: {', '.join(bad)}")
+    raw.setdefault("teams", [{"name": "default"}])
+    if broken := [p for t in raw["teams"] for p in _breaks(rules, t, f"teams.{t.get('name')}")]:
+        raise ValueError(f"{', '.join(broken)}: fixed for every team by team_rules; take it out of the team's settings")
+    if broken := _breaks(rules, defaults, TEAM_LAYERS[0]):
+        raise ValueError(f"{', '.join(broken)}: also in team_rules, with another value")
+    raw["teams"] = [_under(_under(defaults, t), rules) for t in raw["teams"]]
+    return _under(defaults, rules)
+
+
+def check_upstream_hosts(cfg: "Config") -> None:
+    """MERITORDER_UPSTREAM_HOSTS: the hosts this gateway may send requests (and so its credentials) to, comma-separated, with
+    * for any part. It's in the environment because an admin of the console can't change it there."""
+    allowed = [h.strip().lower() for h in os.environ.get("MERITORDER_UPSTREAM_HOSTS", "").split(",") if h.strip()]
+    if not allowed:
+        return
+    urls = [(f"backends.{b.name}.base_url", b.base_url) for b in cfg.backends if b.enabled and b.base_url]
+    for b in cfg.backends:
+        if b.region and not re.fullmatch(r"[A-Za-z0-9-]+", b.region):  # it becomes part of Google's host name
+            raise ValueError(f"backends.{b.name}.region isn't a region")
+    for b in (b for b in cfg.backends if b.enabled and b.serve):
+        urls += [(f"backends.{b.name}.serve", u) for u in (b.serve.static_url, *b.serve.static_urls, b.serve.kubernetes and b.serve.kubernetes.endpoint) if u]
+    urls += [(f"billing.sources.{s.name}.base_url", s.base_url) for s in cfg.billing.sources if s.enabled and s.base_url]
+    urls += [("auth.oidc.issuer", cfg.auth.oidc.issuer)] if cfg.auth.oidc and cfg.auth.oidc.issuer else []
+    urls += [(f"mcp.servers.{s.name}.url", s.url) for s in cfg.mcp.servers if s.enabled]
+    urls += [("compressor.url", cfg.compressor.url)] if cfg.compressor.url else []
+    urls += [("reporting.clickhouse.url", cfg.reporting.clickhouse.url)] if cfg.reporting.clickhouse else []
+    # Batch files hold prompts, so the buckets they go to are named too, as s3://bucket or gs://bucket.
+    buckets = [(f"backends.{b.name}.batch.bucket", b.batch.bucket) for b in cfg.backends if b.enabled and b.batch and b.batch.bucket]
+    buckets += [("batches.storage.bucket", cfg.batches.storage.bucket)] if cfg.batches.storage.bucket else []
+    for where, url in urls + buckets:
+        host = (urlsplit(url).hostname or "").lower()
+        if host and urlsplit(url).scheme in ("s3", "gs"):
+            host = f"{urlsplit(url).scheme}://{host}"
+        if not any(fnmatch.fnmatchcase(host, a) for a in allowed):
+            raise ValueError(f"{where} goes to {host or 'no host'}, which isn't in MERITORDER_UPSTREAM_HOSTS; whoever runs the gateway sets that")
+
+
 class Config(BaseModel):
     backends: list[BackendConfig]
     models: list[ModelConfig]
+    # What every team starts from, and what no team can change: both hold team settings (layer_teams, decision 127).
+    team_defaults: dict[str, Any] = {}
+    team_rules: dict[str, Any] = {}
+    _unlisted_team: dict[str, Any] | None = PrivateAttr(default=None)
+    _stopped_models: dict[str, str | None] = PrivateAttr(default_factory=dict)  # for teams that aren't listed (stops.apply)
     teams: list[TeamConfig] = Field(default_factory=lambda: [TeamConfig(name="default")])
     tiers: dict[str, TierConfig] = Field(default_factory=lambda: dict(DEFAULT_TIERS))  # named routes (decision 72)
     baseline_model: str | None = None
@@ -2457,7 +2632,9 @@ class Config(BaseModel):
         for t in self.teams:
             if t.name == "default":
                 return t
-        return TeamConfig(name=name)
+        team = TeamConfig(**{**(self._unlisted_team or {}), "name": name})
+        team._stopped_models = self._stopped_models
+        return team
 
     def tier(self, name: str | None) -> TierConfig | None:
         """A named route (decision 72), unless a model has that name (a model's own name always wins)."""
@@ -2757,11 +2934,14 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
     raw["models"] = _named(raw.get("models"))
     if "teams" in raw:
         raw["teams"] = _named(raw.get("teams"))
+    unlisted = layer_teams(raw)
     if isinstance(raw.get("billing"), dict):
         raw["billing"] = {**raw["billing"], "sources": _named(raw["billing"].get("sources"))}
     if isinstance(raw.get("mcp"), dict):
         raw["mcp"] = {**raw["mcp"], "servers": _named(raw["mcp"].get("servers"))}
     cfg = Config.model_validate(raw)
+    cfg._unlisted_team = unlisted
+    check_upstream_hosts(cfg)
     _disable_unusable_backends(cfg, quiet)
     cfg.config_dir = str(Path(config_dir).resolve())
     catalog = prices_data if prices_data is not None else load_catalog(Path(config_dir) / cfg.prices_file)
@@ -2771,7 +2951,7 @@ def build_config(raw: dict, config_dir: str | Path = ".", prices_data: dict | No
     pins = catalog.get("tier_pins")
     cfg.tier_pins = {str(k): str(v) for k, v in pins.items()} if isinstance(pins, dict) else {}
     unpriced = []
-    fees = {b.name: b.fee_factor for b in cfg.backends if b.purchase_fee_pct}
+    fees = {b.name: b.fee_factor for b in cfg.backends if b.fee_factor != 1}
     for m in cfg.models:
         if m.context_window is None:
             m.context_window = contexts.get(m.name)

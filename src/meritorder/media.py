@@ -193,7 +193,7 @@ async def run(gw, principal, headers: dict, job: Job, t0: float, fmt: str = "ope
         if model is None:
             raise GatewayError(404, f"{noun} model '{job.requested}' is not configured", "not_found_error")
         if not team.allows_model(model.name):
-            raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+            raise GatewayError(403, team.model_refusal(model.name), "permission_error")
         if job.on_model is not None:
             job.on_model(model)
         await gw.admit(principal, team, 0)

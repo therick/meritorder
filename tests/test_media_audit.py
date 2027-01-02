@@ -94,7 +94,7 @@ def test_provider_options_checked_and_merged_under_the_gateways_fields():
         media.check_provider_options({"input[]": "x"}, reserved)
     with pytest.raises(media.MediaError, match="generationConfig.candidateCount.*'n'"):
         media.check_provider_options({"generationConfig": {"candidateCount": 4}}, {})
-    # Defence in depth: whatever gets past the check goes under the gateway's own fields, never over them.
+    # Defense in depth: whatever gets past the check goes under the gateway's own fields, never over them.
     assert media.with_options({"model": "dear", "seed": 7}, {"model": "kokoro", "input": "hi"}) == {"model": "kokoro", "seed": 7, "input": "hi"}
     merged = media.with_options({"generationConfig": {"temperature": 0.2, "responseModalities": ["TEXT"]}},
                                 {"contents": [], "generationConfig": {"responseModalities": ["IMAGE"]}})

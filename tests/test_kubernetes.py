@@ -651,7 +651,7 @@ def test_llmd_leaves_replica_choice_to_its_endpoint_picker():
     assert not k8s_config(**LLMD).backends[0].serve.replica_affinity  # llm-d's picker routes by prefix cache already
     assert k8s_config().backends[0].serve.replica_affinity  # KServe: gateways keep sessions on their pod
     kept = ServeConfig(model="ow", provisioner="kubernetes", replica_affinity=True, kubernetes=KubernetesServe(**LLMD))
-    assert kept.replica_affinity  # set explicitly: honoured
+    assert kept.replica_affinity  # set explicitly: honored
 
 
 # ------------------------------------------------------------------ the rest of the machinery

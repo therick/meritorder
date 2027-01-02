@@ -1,0 +1,68 @@
+# Merit Order on Azure Kubernetes Service, to copy and fill in (docs/guides/deployment.md#azure-aks says what each part needs).
+# Checked: it renders and validates. NOT yet installed on a real AKS cluster.
+#
+#   helm upgrade --install mo charts/meritorder -n meritorder --create-namespace -f deploy/azure/values.yaml
+#
+# Replace everything in <angle brackets>. No secret goes in this file: they come from Key Vault.
+
+image:
+  digest: ""                       # sha256:... of the release you verified
+
+# Key Vault, through External Secrets Operator and a ClusterSecretStore named azure-key-vault.
+externalSecret:
+  enabled: true
+  secretStoreRef: {kind: ClusterSecretStore, name: azure-key-vault}
+  data:
+    # postgresql://<user>:<password>@<server>.postgres.database.azure.com:5432/meritorder?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt
+    - {secretKey: MERITORDER_DATABASE_URL, remoteRef: {key: meritorder-database-url}}
+    # rediss://:<access key>@<name>.<region>.redis.azure.net:10000/0
+    - {secretKey: MERITORDER_REDIS_URL, remoteRef: {key: meritorder-redis-url}}
+    - {secretKey: MERITORDER_METRICS_TOKEN, remoteRef: {key: meritorder-metrics-token}}
+    - {secretKey: MERITORDER_AUTH_KEY, remoteRef: {key: meritorder-auth-key}}
+    - {secretKey: MERITORDER_OIDC_CLIENT_SECRET, remoteRef: {key: meritorder-oidc-client-secret}}
+    - {secretKey: MERITORDER_SCIM_TOKEN, remoteRef: {key: meritorder-scim-token}}
+
+env:
+  AZURE_FOUNDRY_ENDPOINT: https://<resource>.services.ai.azure.com
+  AZURE_OPENAI_ENDPOINT: https://<resource>.openai.azure.com
+  MERITORDER_OIDC_ISSUER: https://login.microsoftonline.com/<tenant id>/v2.0
+  MERITORDER_OIDC_CLIENT_ID: <application id>
+
+# Workload identity: a user-assigned managed identity with a federated credential for
+# system:serviceaccount:meritorder:mo-meritorder.
+serviceAccount:
+  annotations: {azure.workload.identity/client-id: <managed identity's client id>}
+podLabels: {azure.workload.identity/use: "true"}
+
+gateway:
+  forwardedAllowIps: <the pod or subnet CIDR your Gateway's pods connect from>
+  publicUrl: https://llm.corp.example.com
+
+# The Gateway API. `gateways/llm` is a Gateway of yours with an HTTPS listener: the application routing add-on's
+# (gatewayClassName: approuting-istio) or Application Gateway for Containers'.
+httpRoute:
+  enabled: true
+  parentRefs: [{name: llm, namespace: gateways, sectionName: https}]
+  hostnames: [llm.corp.example.com]
+  serve: [api, signIn, console]
+  requestTimeout: 0s               # the default on Application Gateway for Containers cuts every answer at 60 seconds
+  extra:
+    - name: scim                   # the one host Entra's provisioning service must reach from the internet
+      parentRefs: [{name: llm-public, namespace: gateways, sectionName: https}]
+      hostnames: [llm-scim.example.com]
+      serve: [scim]
+
+metrics:
+  tokenKey: MERITORDER_METRICS_TOKEN
+  serviceMonitor: true
+  prometheusRule: {enabled: true}
+
+networkPolicy:
+  enabled: true
+  gatewayFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateways}}
+  metricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  egress:
+    enabled: true
+    ports: [443, 5432, 10000]      # 10000: Azure Managed Redis

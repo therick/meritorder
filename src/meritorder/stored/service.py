@@ -200,7 +200,7 @@ class StoredResponses:
 
     def response_object(self, row: dict, content: dict | None = None) -> dict:
         """The response object as the client got it, with its status as the gateway last recorded it (a background
-        response cancelled, or failed because the gateway running it stopped)."""
+        response canceled, or failed because the gateway running it stopped)."""
         content = content if content is not None else self.open(row["content"], self.response_aad(row))
         obj = content["response"]
         if row["status"] != obj.get("status"):
@@ -378,7 +378,7 @@ class StoredResponses:
         blob, kid = self.seal({"response": obj, "input": turn.input}, self.response_aad(row))
         row.update(content=blob, seal_key=kid, bytes=len(blob))
         if turn.background:
-            # Cancelled, or given up on as failed (its gateway seemed to have stopped): what clients were told stands.
+            # Canceled, or given up on as failed (its gateway seemed to have stopped): what clients were told stands.
             if await self.store.update_stored_response(turn.rid, unless_status=("cancelled", "failed"), **row) is None:
                 log.info("background response %s was cancelled or failed before it finished; its answer isn't kept", turn.rid)
                 if upstream_id and ctx is not None:
@@ -451,7 +451,7 @@ class StoredResponses:
             fields = {} if turn.store else {"expires_at": datetime.now(UTC) + timedelta(
                 seconds=rs.background_timeout_seconds + rs.background_unstored_seconds)}
             if await self.store.update_stored_response(turn.rid, unless_status=(*DONE, "cancelled", "failed"), **fields) is None:
-                return  # finished, cancelled or given up on: nothing to keep alive
+                return  # finished, canceled or given up on: nothing to keep alive
 
     async def _fail(self, turn: StoredTurn, obj: dict, resp, message: str | None = None) -> None:
         if resp is not None:

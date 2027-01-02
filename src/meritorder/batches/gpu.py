@@ -35,7 +35,9 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
+from .. import stops
 from ..backends import BackendError
 from ..pricing import chargeback
 from .providers import BatchAPI, LostLease, Outcome, Polled, Submitted, Unconfirmed, _jsonl, submit_within
@@ -110,7 +112,7 @@ class GpuBatches(BatchAPI):
                               str(r.get("message") or ""))
 
     async def cancel(self, job):
-        return None  # the runner stops at its next slice, when it sees the batch was cancelled
+        return None  # the runner stops at its next slice, when it sees the batch was canceled
 
     async def purge(self, job):
         if self.content is not None:
@@ -174,6 +176,8 @@ class GpuRunner:
             # The client's deadline has passed: what hasn't run expires here, rather than start again at a provider.
             await self.poller.settle_lines(b, job, [(ln, Outcome(f"r{ln['idx']}", "expired")) for ln in lines])
             return await self.end(b, job)
+        if why := self.stopped(b):  # a pause: it goes on when an admin lifts it, or expires at the batch's deadline
+            return await self.later(job, self.cfg.batches.poll_seconds, why)
         handoff_at = b["created_at"] + timedelta(hours=self.cfg.batches.gpu.handoff_hours)
         why = ("stopped" if backend is None or not backend.available or backend.draining
                else "deadline" if now >= handoff_at else None)
@@ -181,12 +185,22 @@ class GpuRunner:
             lines = await self.handoff(b, job, lines, why)
             if not lines:
                 return await self.end(b, job)
+            if all(self.stopped(b, ln.get("model")) for ln in lines):
+                return await self.later(job, self.cfg.batches.poll_seconds, "waiting: an admin stopped its model")
             if why == "stopped":  # no fallback: wait for the deployment to come back, until the batch's deadline
                 return await self.later(job, self.cfg.batches.poll_seconds, "waiting for the deployment to run again")
         await self.work(b, job, backend, lines)
 
+    def stopped(self, b: dict, model: str | None = None) -> str | None:
+        """Why an admin's kill switch holds this batch, or a request of it, back (stops.py)."""
+        s = self.ctx.stops
+        return s.refusal(SimpleNamespace(user_id=b["user_id"], team=b["team"])) or (s.why("model", model) if model else None)
+
     async def work(self, b: dict, job: dict, backend, lines: list[dict]) -> None:
         self.running = 0
+        lines = [ln for ln in lines if not self.stopped(b, ln.get("model"))]
+        if not lines:
+            return await self.later(job, self.cfg.batches.poll_seconds, "waiting: an admin stopped its model")
         free, load = await self.headroom(backend)
         if free <= 0:
             return await self.later(job, 15, f"no headroom ({load})")
@@ -226,6 +240,13 @@ class GpuRunner:
         next_check = 0.0
         while queue and time.monotonic() < deadline and job["id"] not in self.poller.lost:  # lost: another worker runs it now
             if time.monotonic() >= next_check:
+                try:
+                    await stops.load(self.ctx)
+                except Exception:  # noqa: BLE001 (what was known still holds)
+                    log.warning("couldn't read the kill switches", exc_info=True)
+                queue = [ln for ln in queue if not self.stopped(b, ln.get("model"))]
+                if not queue or not backend.available:
+                    break
                 free, load = await self.headroom(backend)
                 await self.publish(backend)
                 next_check = time.monotonic() + 2
@@ -282,7 +303,8 @@ class GpuRunner:
             if row is None:
                 refused.append(ln)
                 ln["error"] = "its request is no longer held, so it can't run"
-            elif fb is None or api is None:
+            elif (fb is None or api is None or self.stopped(b, fb["model"]) or self.stopped(b, ln.get("model"))
+                  or self.ctx.stops.why("backend", fb["backend"])):
                 stay.append(ln)
             else:
                 groups.setdefault((fb["backend"], fb["upstream_model"] if api.one_model else ""), []).append((ln, fb))

@@ -12,6 +12,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -63,7 +64,9 @@ def load_dotenv(path: str | Path = ".env", skip: frozenset[str] = frozenset()) -
 
 
 def _setup_logging(level: str = "INFO") -> None:
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from .logs import setup
+
+    setup(level)
 
 
 def _store():
@@ -112,7 +115,9 @@ def cmd_serve(args) -> None:
         raise SystemExit("--workers > 1 needs Postgres and Redis (MERITORDER_DATABASE_URL, MERITORDER_REDIS_URL): "
                          "worker processes share state through them")
     port = args.port or int(os.environ.get("MERITORDER_PORT") or 8080)  # .env's port, as Docker Compose publishes it
-    uvicorn.run("meritorder.app:create_app", factory=True, host=args.host, port=port, log_level=args.log_level.lower(),
+    from . import logs
+
+    uvicorn.run("meritorder.app:create_app", factory=True, **logs.uvicorn_options(), host=args.host, port=port, log_level=args.log_level.lower(),
                 proxy_headers=True, workers=workers, ws_max_size=max_body_bytes(),
                 timeout_graceful_shutdown=shutdown_seconds(args))
 
@@ -362,6 +367,8 @@ def cmd_accounts(args) -> None:
                             raise SystemExit("the passwords didn't match; nothing was changed")
                     if why := password_problem(password, email, minimum):
                         raise SystemExit(f"password not accepted: {why}; nothing was changed")
+                await _trail(store, "person.change" if user else "person.create", email, team=team, role=role,
+                             was=f"{user['team']}, {user['role']}" if changed else None, password="link" if args.link else "set")
                 if user is None:
                     await store.upsert_user(email, team, role, email=email, source="ensure")
                     await store.update_user(email, team=team, role=role)
@@ -384,6 +391,7 @@ def cmd_accounts(args) -> None:
             elif args.accounts_cmd == "reset":
                 if user is None:
                     raise SystemExit(f"no one called {email}; create them with `meritorder accounts create`")
+                await _trail(store, "person.password_link", email)
                 await link(store, "reset" if await store.get_password(email) else "invite")
         finally:
             await store.close()
@@ -405,6 +413,22 @@ def cmd_accounts(args) -> None:
     asyncio.run(run())
 
 
+async def _trail(store, action: str, target: str, **detail) -> None:
+    """A change made on the server itself, straight in the database, belongs in the audit trail too (trail.py). Who: the
+    system account, which on a container says little, so the detail says it was the command line."""
+    import getpass
+
+    try:
+        who = getpass.getuser()
+    except (KeyError, OSError):  # a container's numeric user with no name
+        who = str(os.getuid())
+    event = {"ts": datetime.now(UTC), "request_id": None, "action": action, "outcome": "ok", "status": None, "actor": f"command line ({who})",
+             "actor_role": None, "via": "cli", "key_id": None, "target": target, "ip": None, "user_agent": None,
+             "detail": {k: v for k, v in detail.items() if v is not None}}
+    logging.getLogger("meritorder.audit").info("%s", action, extra={"fields": event})
+    await store.add_audit_event(event)
+
+
 def cmd_keys(args) -> None:
     async def run():
         store = _store()
@@ -415,6 +439,8 @@ def cmd_keys(args) -> None:
                 tags = dict(t.split("=", 1) for t in args.tag or [])
                 await store.upsert_user(args.user, args.team, args.role, source="ensure")
                 key_id, secret = await store.create_key(args.user, args.team, args.role, args.name, tags, expires)
+                await _trail(store, "key.create", args.user, made_key=key_id, team=args.team, role=args.role,
+                             expires_at=expires.isoformat() if expires else None)
                 print(f"key id:  {key_id}")
                 print(f"api key: {secret}")
                 print("Store it now; it is not shown again.")
@@ -423,7 +449,10 @@ def cmd_keys(args) -> None:
                     state = "revoked" if k["revoked_at"] else ("expired" if k["expires_at"] and k["expires_at"] < datetime.now(UTC) else "active")
                     print(f"{k['id']:18} {k['user_id']:24} {k['team']:16} {k['role']:10} {state:8} {k.get('name') or ''}")
             elif args.keys_cmd == "revoke":
-                print("revoked" if await store.revoke_key(args.key_id) else "no active key with that id")
+                revoked = await store.revoke_key(args.key_id)
+                if revoked:
+                    await _trail(store, "key.revoke", args.key_id)
+                print("revoked" if revoked else "no active key with that id")
         finally:
             await store.close()
 
@@ -976,7 +1005,8 @@ def cmd_login(args) -> None:
         oidc = cfg.get("oidc")
         local = (cfg.get("local") or {}).get("enabled", False)
         own_role = {"admin": True} if getattr(args, "admin", False) else {}
-        if cfg.get("browser_login") and not (own_role or getattr(args, "device", False) or getattr(args, "password", False)):
+        own_role |= _replaces(gateway)
+        if cfg.get("browser_login") and not (getattr(args, "admin", False) or getattr(args, "device", False) or getattr(args, "password", False)):
             return _browser_login(gateway, args)
         if getattr(args, "password", False) or (not oidc and local):
             return _password_login(c, gateway, args)
@@ -1031,6 +1061,12 @@ def _browser_login(gateway: str, args) -> None:
     print("This sign-in acts as a user. For admin commands, use `meritorder login --admin` or an admin key.")
 
 
+def _replaces(gateway: str) -> dict:
+    """The key an earlier sign-in to this gateway saved here, for the gateway to end: never sent to another gateway."""
+    was = saved()
+    return {"replaces_key": was["api_key"]} if was.get("api_key") and (was.get("gateway") or "").rstrip("/") == gateway else {}
+
+
 def _logged_in(gateway: str, result: dict) -> None:
     save_key(gateway, result["api_key"], {k: v for k, v in result.items() if k != "api_key"})
     print(f"\nLogged in as {result['user']} (team {result['team']}); key expires {result['expires_at'][:10]}.")
@@ -1046,7 +1082,7 @@ def _password_login(c: httpx.Client, gateway: str, args) -> None:
 
     email = getattr(args, "email", None) or input("Email address: ").strip()
     password = getpass.getpass("Password: ")
-    own_role = {"admin": True} if getattr(args, "admin", False) else {}
+    own_role = ({"admin": True} if getattr(args, "admin", False) else {}) | _replaces(gateway)
     resp = c.post(f"{gateway}/auth/exchange", json={"email": email, "password": password, **own_role})
     if resp.status_code == 401 and resp.headers.get("x-meritorder-two-factor") == "required":  # two-factor is on
         code = input("Code from your authenticator app (or a recovery code): ").strip()
@@ -1058,6 +1094,91 @@ def _password_login(c: httpx.Client, gateway: str, args) -> None:
             detail = resp.text
         raise SystemExit(f"login failed: {detail}")
     _logged_in(gateway, resp.json())
+
+
+def _admin_call(args, method: str, path: str, body: dict | None = None) -> dict:
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # the output is the answer, and may be piped
+    r = httpx.request(method, f"{_gateway(args)}{path}", json=body, headers={"authorization": f"Bearer {_key(args)}"}, timeout=30)
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = r.text
+        raise SystemExit(f"{r.status_code}: {detail}" + (" (sign in with `meritorder login --admin`)" if r.status_code == 403 else ""))
+    return r.json()
+
+
+def _config_source(args) -> dict:
+    return _admin_call(args, "GET", "/v1/admin/config/source")
+
+
+def _config_diff(args) -> tuple[dict, str, str]:
+    """What the gateway runs on, the file's text, and the difference, both written the same way (so comments, and the order
+    within a section, aren't differences)."""
+    import difflib
+
+    now, text = _config_source(args), Path(args.file).read_text()
+    checked = _admin_call(args, "POST", "/v1/admin/config/validate", {"yaml": text})
+    if not checked["ok"]:
+        raise SystemExit(f"{args.file} isn't valid: {checked['error']}")
+    lines = difflib.unified_diff(now["yaml"].splitlines(), checked["yaml"].splitlines(), f"gateway (version {now['version'] or 'none: its file'})",
+                                 args.file, lineterm="", n=2)
+    return now, text, "\n".join(lines)
+
+
+def cmd_config(args) -> None:
+    """The configuration as a file, for review and for moving it between gateways (decision 127)."""
+    if args.action == "export":
+        out = _config_source(args)["yaml"]
+        if args.file == "-":
+            return print(out, end="")
+        Path(args.file).write_text(out)
+        return print(f"written to {args.file}; it holds no secrets, only the names of the variables that do")
+    now, text, diff = _config_diff(args)
+    print(diff or "no differences")
+    if args.action == "diff" or not diff:
+        return
+    if not args.yes and input("Save this as the new configuration? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SystemExit("nothing saved")
+    # based on the version the difference was shown against: a save in between is refused, not overwritten
+    saved_as = _admin_call(args, "PUT", "/v1/admin/config", {"yaml": text, "comment": args.comment or f"applied from {Path(args.file).name}",
+                                                             "base_version": now["version"]})
+    print(f"saved as version {saved_as['version']}; every gateway applies it within seconds")
+
+
+def _print_stops(out: dict) -> None:
+    for s in out["stops"]:
+        until = f", until {datetime.fromtimestamp(s['until'], UTC):%Y-%m-%d %H:%M} UTC" if s.get("until") else ""
+        name = "everything" if s["kind"] == "all" else f"{s['kind']} {s['name']}"
+        print(f"stopped: {name}, by {s['by']}{until}" + (f": {s['reason']}" if s.get("reason") else ""))
+    if not out["stops"]:
+        print("nothing is stopped")
+
+
+def cmd_stop(args) -> None:
+    """Kill switches (stops.py): on every gateway within seconds."""
+    if not args.kind:
+        return _print_stops(_admin_call(args, "GET", "/v1/admin/stops"))
+    if (args.kind == "all") != (args.name is None):
+        raise SystemExit("say what to stop: `meritorder stop all`, or a kind and a name (`meritorder stop user pat@example.com`)")
+    _print_stops(_admin_call(args, "POST", "/v1/admin/stops", {"kind": args.kind.replace("-", "_"), "name": args.name or "all",
+                                                               "reason": args.reason, "minutes": args.minutes}))
+
+
+def cmd_resume(args) -> None:
+    if (args.kind == "all") != (args.name is None):
+        raise SystemExit("say what to let run again: `meritorder resume all`, or a kind and a name")
+    _print_stops(_admin_call(args, "DELETE", f"/v1/admin/stops/{args.kind.replace('-', '_')}/{quote(args.name or 'all', safe='')}"))
+
+
+def cmd_revoke(args) -> None:
+    """End every key, console session and laptop sign-in of a person, a team or everyone (stops.py)."""
+    if args.everyone and not args.yes:
+        raise SystemExit("this signs everyone out and ends every key, services' included; add --yes to do it")
+    out = _admin_call(args, "POST", "/v1/admin/revoke", {"user": args.user, "team": args.team, "everyone": args.everyone})
+    print(f"ended {out['keys']} keys, {out['sessions']} console sessions and {out['sign_ins']} laptop and tool sign-ins")
+    if out["not_ended"]:
+        print(f"still working, from the config file: {', '.join(out['not_ended'])}")
 
 
 def cmd_use_key(args) -> None:
@@ -1673,6 +1794,34 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening it")
     lg.add_argument("--port", type=int, help="the local port the browser comes back to (default: a free one)")
     lg.set_defaults(func=cmd_login)
+
+    cf = sub.add_parser("config", help="the gateway's configuration as a file: export it, compare a file with it, or apply one")
+    cf.add_argument("action", choices=("export", "diff", "apply"))
+    cf.add_argument("file", nargs="?", default="-", help="export: where to write it (default: print it)")
+    cf.add_argument("--comment", help="apply: why, kept with the version")
+    cf.add_argument("--yes", action="store_true", help="apply: don't ask")
+    cf.set_defaults(func=cmd_config)
+    kinds = ("all", "user", "team", "model", "backend", "tool-server")
+    sp = sub.add_parser("stop", help="stop a person, team, model, backend, tool server or everything, on every gateway; alone, list what's stopped")
+    sp.add_argument("kind", nargs="?", choices=kinds)
+    sp.add_argument("name", nargs="?", help="a person's id, or the name in the configuration")
+    sp.add_argument("--reason", help="callers see it")
+    sp.add_argument("--minutes", type=int, help="let it run again by itself after this long")
+    sp.set_defaults(func=cmd_stop)
+    rs = sub.add_parser("resume", help="lift a stop")
+    rs.add_argument("kind", choices=kinds)
+    rs.add_argument("name", nargs="?")
+    rs.set_defaults(func=cmd_resume)
+    rv = sub.add_parser("revoke", help="end every key and sign-in of a person, a team or everyone")
+    who = rv.add_mutually_exclusive_group(required=True)
+    who.add_argument("--user")
+    who.add_argument("--team")
+    who.add_argument("--everyone", action="store_true")
+    rv.add_argument("--yes", action="store_true")
+    rv.set_defaults(func=cmd_revoke)
+    for cmd in (cf, sp, rs, rv):
+        cmd.add_argument("--gateway")
+        cmd.add_argument("--key", help="an admin's key")
 
     uk = sub.add_parser("use-key", help="save an API key an admin gave you")
     uk.add_argument("api_key")

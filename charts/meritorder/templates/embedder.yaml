@@ -27,15 +27,11 @@ spec:
     spec:
       automountServiceAccountToken: false  # it calls nothing in the cluster
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      {{- with ($c.nodeSelector | default .Values.nodeSelector) }}
-      nodeSelector: {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with ($c.tolerations | default .Values.tolerations) }}
-      tolerations: {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "meritorder.podPlacement" (dict "root" . "own" $c) | nindent 6 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "meritorder.caVolume" . | nindent 8 }}
         - name: models
           {{- if $c.cache.existingClaim }}
           persistentVolumeClaim:
@@ -46,7 +42,7 @@ spec:
           {{- end }}
       containers:
         - name: embedder
-          image: {{ include "meritorder.image" . }}
+          image: {{ include "meritorder.image" (dict "root" .) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           args: ["meritorder", "embedder", "--host", "0.0.0.0", "--port", {{ $c.port | quote }}]
@@ -71,6 +67,7 @@ spec:
               value: /models
             - name: XDG_CACHE_HOME
               value: /tmp/.cache
+            {{- include "meritorder.caEnv" . | nindent 12 }}
           ports:
             - name: http
               containerPort: {{ $c.port }}
@@ -87,6 +84,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "meritorder.caMount" . | nindent 12 }}
             - name: models
               mountPath: /models
           resources: {{- toYaml $c.resources | nindent 12 }}

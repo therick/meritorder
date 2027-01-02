@@ -108,6 +108,7 @@ def request_filter(
     user: str | None = None,
     team: str | None = None,
     key: str | None = Query(None, description="an API key's id (key_...)"),
+    id: uuid.UUID | None = Query(None, description="one request, by the x-meritorder-request-id its caller got"),
     session: str | None = Query(None, description="a session id"),
     requested_model: str | None = Query(None, description="the model the client asked for: auto, a name or an alias"),
     served_model: str | None = Query(None, description="the model that served it"),
@@ -142,7 +143,7 @@ def request_filter(
     if status is not None and not valid_status(status):
         raise HTTPException(400, f"status must be success, error, a code (429) or a class (5xx), got {status!r}")
     f = RequestFilter(start=_parse_time(start, "start"), end=_parse_time(end, "end"), user_id=_text(user), team=_text(team),
-                      key_id=_text(key), session_id=_text(session), requested_model=_text(requested_model),
+                      key_id=_text(key), id=id, session_id=_text(session), requested_model=_text(requested_model),
                       served_model=_text(served_model), backend=_text(backend), client_format=_text(format), status=status,
                       task=_text(task), level=level, reason=_text(reason), tags=tags, min_cost=min_cost, max_cost=max_cost,
                       min_savings=min_savings, max_savings=max_savings, savings_cause=savings_cause, min_latency=min_latency,

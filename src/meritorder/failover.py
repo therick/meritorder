@@ -34,7 +34,7 @@ class CutOff(Exception):
 
 class Reader:
     """An upstream's events, one at a time, with a wait that can give up without giving up the read: the read under way
-    goes on (cancelling it would close the stream), and the next call takes its result."""
+    goes on (canceling it would close the stream), and the next call takes its result."""
 
     def __init__(self, events) -> None:
         self.it = events.__aiter__()
@@ -54,8 +54,8 @@ class Reader:
         return await task
 
     async def stop(self) -> None:
-        """Give up the read under way, once the stream is closed. The read is cancelled even when this is itself
-        cancelled while it waits for that (a client that went away)."""
+        """Give up the read under way, once the stream is closed. The read is canceled even when this is itself
+        canceled while it waits for that (a client that went away)."""
         task, self.pending = self.pending, None
         if task is None:
             return
@@ -167,10 +167,10 @@ async def start_stream(resp: UpstreamResponse, fmt: str, backend: str, first_eve
     except httpx.HTTPError as e:
         await resp.aclose()
         raise BackendError(502, f"{backend}: stream broke before any content: {type(e).__name__}: {e}", retryable=True)
-    except BaseException:  # a BackendError from above, or the request was cancelled while this waited
+    except BaseException:  # a BackendError from above, or the request was canceled while this waited
         try:
             await resp.aclose()
-        finally:  # a cancelled request cancels every wait here: the read under way is given up all the same
+        finally:  # a canceled request cancels every wait here: the read under way is given up all the same
             await src.stop()
         raise
 

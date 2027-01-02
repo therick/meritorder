@@ -680,7 +680,7 @@ class KubernetesProvisioner:
 
 
 class Sweeper:
-    """Every cycle, delete this install's GPU resources on the cluster (InferenceServices and llm-d Deployments labelled
+    """Every cycle, delete this install's GPU resources on the cluster (InferenceServices and llm-d Deployments labeled
     managed-by meritorder and with this install's id) that no running deployment owns: one switched off, removed or
     renamed while the controller was down, or a stop that failed. Each is logged in the GPU activity log. Another
     install's are never touched, nor anything KServe made (it has an owner)."""

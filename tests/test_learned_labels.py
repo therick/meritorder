@@ -199,7 +199,7 @@ def test_shares_hold_among_the_requests_and_among_the_labelled_ones():
     def row(user, team, bad=False):
         return {"user_id": user, "team": team, "bad": bad}
 
-    # 100 users with 10 requests each, one of them labelled; one user with 1,000, every one labelled.
+    # 100 users with 10 requests each, one of them labeled; one user with 1,000, every one labeled.
     items = [row(f"u{i}", "eng", j == 0) for j in range(10) for i in range(100)] + [row("loud", "ops", True) for _ in range(1000)]
     kept, info = fair_share(items, S, signal=lambda r: r["bad"])
     loud = [r for r in kept if r["user_id"] == "loud"]

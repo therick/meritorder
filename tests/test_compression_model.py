@@ -229,8 +229,8 @@ def test_word_labels_are_matched_back_to_the_original_text():
 
 
 def test_parse_labels_reads_llmlingua_format():
-    labelled = "\t\t|\t\t".join(["The 0", "fox 1", "\n 1", " 0", "end"])
-    assert parse_labels(labelled) == [("The", 0), ("fox", 1), ("\n", 1), ("", 0), ("", 1)]
+    labeled = "\t\t|\t\t".join(["The 0", "fox 1", "\n 1", " 0", "end"])
+    assert parse_labels(labeled) == [("The", 0), ("fox", 1), ("\n", 1), ("", 0), ("", 1)]
     assert parse_labels("") == []
 
 

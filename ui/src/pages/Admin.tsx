@@ -94,10 +94,19 @@ export function Keys({ api, me }: { api: Api; me: Me }) {
       setBusy(false);
     }
   };
+  const rotate = async (k: ApiKey) => {
+    try {
+      setCreated(await api.rotateKey(k.id));
+      notifications.show({ color: "green", title: "New key made", message: `The new key is shown above. ${k.id} works for another 24 hours.` });
+      setTick((n) => n + 1);
+    } catch (e) {
+      notifications.show({ color: "red", title: "Couldn't replace the key", message: errorText(e) });
+    }
+  };
   const revoke = async (k: ApiKey) => {
     try {
       await api.revokeKey(k.id);
-      notifications.show({ color: "green", title: "Key revoked", message: `${k.id} (${label(k.user_id)}) stops working within a minute on every gateway.` });
+      notifications.show({ color: "green", title: "Key revoked", message: `${k.id} (${label(k.user_id)}) stops working within seconds on every gateway.` });
       setTick((n) => n + 1);
     } catch (e) {
       notifications.show({ color: "red", title: "Couldn't revoke", message: errorText(e) });
@@ -140,7 +149,10 @@ export function Keys({ api, me }: { api: Api; me: Me }) {
                     <Table.Td>{k.status === "active" ? <StatusBadge kind="good" size="sm">{k.status}</StatusBadge> : <StatusBadge kind="off" size="sm">{k.status}</StatusBadge>}</Table.Td>
                     <Table.Td>{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</Table.Td>
                     <Table.Td>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "–"}</Table.Td>
-                    <Table.Td>{k.status === "active" && <Button size="compact-xs" color="red" variant="outline" onClick={() => revoke(k)}>Revoke</Button>}</Table.Td>
+                    <Table.Td>{k.status === "active" && <Group gap={6} wrap="nowrap">
+                      {(me.role === "admin" || k.user_id === me.user) && <Button size="compact-xs" variant="default" title="Makes a new key like this one; this one works for another 24 hours"
+                        onClick={() => void rotate(k)}>Replace</Button>}
+                      <Button size="compact-xs" color="red" variant="outline" onClick={() => revoke(k)}>Revoke</Button></Group>}</Table.Td>
                   </Table.Tr>
                 ))}
               </Table.Tbody>

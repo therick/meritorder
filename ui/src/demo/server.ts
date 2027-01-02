@@ -281,7 +281,46 @@ type Route = [string, RegExp, (m: RegExpMatchArray, q: Params, body: Json) => An
 let demoAgents = [{ id: "agt_demo01", client: "Claude Code (github)", scope: "mcp", created_at: new Date(Date.now() - 6 * 864e5).toISOString(),
   last_used_at: new Date(Date.now() - 2 * 36e5).toISOString(), expires_at: new Date(Date.now() + 24 * 864e5).toISOString() }];
 
+const auditAt = (hours: number) => new Date(Date.now() - hours * 36e5).toISOString();
+const auditEvent = (id: number, hours: number, action: string, actor: string | null, target: string | null, detail: Json, more: Json = {}) => ({
+  id, ts: auditAt(hours), action, outcome: "ok", status: 200, actor, actor_role: "admin", via: "sso", key_id: null, target, ip: "10.20.4.17",
+  user_agent: "Mozilla/5.0", request_id: `demo-${id}`, detail, ...more });
+const auditEvents = [
+  auditEvent(7, 0.4, "config.save", "alex@example.com", "version 42", { version: 42, comment: "More for platform this month",
+    changes: [{ path: "teams.platform.budget_usd_month", from: 4000, to: 5000 }] }),
+  auditEvent(6, 2, "sign_in.console", "jordan@example.com", null, {}, { outcome: "denied", status: 401, actor_role: null, via: "password", ip: "203.0.113.9" }),
+  auditEvent(5, 3, "key.create", "alex@example.com", "ci@example.com", { made_key: "key_demo7", role: "user", team: "platform", name: "checkout CI" }),
+  auditEvent(4, 9, "scim.group", "SCIM", "AI Platform", { members: 12, added: ["sam@example.com"],
+    people: [{ id: "sam@example.com", team: "platform", role: "user" }] }, { actor_role: null, via: "scim", ip: "10.20.0.3" }),
+  auditEvent(3, 26, "person.change", "alex@example.com", "jordan@example.com", { changes: [{ path: "disabled", from: false, to: true }] }),
+  auditEvent(2, 27, "sign_in.tool", "sam@example.com", "Merit Order sign-in", { scope: "models", answer: "allowed" }, { actor_role: "user" }),
+  auditEvent(1, 30, "sign_in.console", "alex@example.com", null, {}, { status: 303, actor_role: null }),
+];
+let demoStops: Json[] = [];
+const refusal = (n: number, hours: number, status: number, kind: string, user_id: string | null, team: string | null, reason: string, path = "/v1/messages") => ({
+  ts: auditAt(hours), request_id: `0d3f6a1e-4c52-4b7e-9a10-00000000000${n}`, status, kind, reason, limit: status === 429 ? "budget" : null, user_id, team,
+  key_id: user_id ? "key_demo1" : null, path, ip: "10.20.7.31", user_agent: "claude-cli" });
+const refusals = [
+  refusal(3, 0.2, 429, "rate_limit_error", "sam@example.com", "platform", "monthly budget of $200.00 reached for sam@example.com (spent $200.41); ask an admin to raise it"),
+  refusal(2, 1.1, 403, "permission_error", "ci@example.com", "platform", "data_policy: no allowed provider serves 'auto' for this team"),
+  refusal(1, 5, 401, "authentication_error", null, null, "invalid API key", "/v1/chat/completions"),
+];
+
 const routes: Route[] = [
+  ["GET", /^\/v1\/admin\/audit$/, (_m, q) => ok({ next: null, events: auditEvents.filter((e) => e.action.startsWith(q.get("action") ?? "")
+    && (!q.get("actor") || e.actor === q.get("actor"))) })],
+  ["GET", /^\/v1\/admin\/stops$/, () => ok({ stops: demoStops })],
+  ["POST", /^\/v1\/admin\/stops$/, (_m, _q, body) => {
+    demoStops = [{ kind: body.kind, name: body.name, by: "alex.morgan@example.com", at: nowSec(), reason: body.reason ?? null,
+      until: body.minutes ? nowSec() + body.minutes * 60 : null }, ...demoStops.filter((s) => s.kind !== body.kind || s.name !== body.name)];
+    return ok({ stops: demoStops });
+  }],
+  ["DELETE", /^\/v1\/admin\/stops\/([^/]+)\/(.+)$/, (m) => {
+    demoStops = demoStops.filter((s) => s.kind !== m[1] || s.name !== decodeURIComponent(m[2]));
+    return ok({ stops: demoStops });
+  }],
+  ["POST", /^\/v1\/admin\/revoke$/, () => ok({ keys: 2, sessions: 1, sign_ins: 1, not_ended: [] })],
+  ["GET", /^\/v1\/admin\/refusals$/, () => ok({ refusals })],
   // Live: the feed, the overview and recent requests grow as the demo's traffic comes in.
   ["GET", /^\/v1\/console\/feed$/, (_m, q) => ok({ events: [...ticked.map(feedEvent), ...feedEvents].slice(0, Number(q.get("limit") ?? 60)) })],
   ["GET", /^\/v1\/console\/overview$/, () => ok(overview)],
@@ -399,6 +438,14 @@ const routes: Route[] = [
   ["POST", /^\/v1\/admin\/users\/([^/]+)\/reset$/, (m) => {
     const u = users.users.find((x: Json) => x.id === decodeURIComponent(m[1]));
     return u ? { status: 201, body: newLink(u.id, "reset", u.team, u.role) } : err(404, "no such person");
+  }],
+  ["POST", /^\/v1\/admin\/keys\/([^/]+)\/rotate$/, (m) => {
+    const k = keys.find((x) => x.id === decodeURIComponent(m[1]));
+    if (!k) return err(404, "no such key");
+    const id = `key_${uid()}`;
+    keys.unshift({ ...k, id, created_at: nowIso() });
+    k.expires_at = new Date(Date.now() + 864e5).toISOString();
+    return ok({ id, api_key: `mo-demo-${uid()}`, user: k.user_id, team: k.team, role: k.role, expires_at: keys[0].expires_at, note: "Shown once." });
   }],
   ["DELETE", /^\/v1\/admin\/keys\/([^/]+)$/, (m) => {
     const k = keys.find((x) => x.id === decodeURIComponent(m[1]));

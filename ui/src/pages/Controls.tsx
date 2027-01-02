@@ -8,6 +8,7 @@ import { Icon } from "../components/icons";
 import { useData } from "../hooks";
 import { ControllerBadge, StopAllButton } from "./Gpus";
 import { Person } from "../people";
+import { StopsPanel } from "./Stops";
 
 type Edits = Record<string, Record<string, number | undefined>>;
 
@@ -108,6 +109,7 @@ export function Controls({ api, me }: { api: Api; me: Me }) {
       {d && (
         <Stack gap="md">
           {d.gpu_controls.paused && <Alert color="red" icon={<Icon name="bad" size={16} />} title="All GPUs are stopped">By {d.gpu_controls.paused_by_name ?? <Person id={d.gpu_controls.paused_by} />}{d.gpu_controls.reason ? `: ${d.gpu_controls.reason}` : ""}. Resume on the GPUs page.</Alert>}
+          {admin && <StopsPanel api={api} />}
           <SimpleGrid cols={{ base: 1, md: 3 }}>
             <Panel title="Organization spend this month">
               <div className="kpi-v" style={{ marginBottom: 4 }}>{usd(d.spend.org.spent)}</div>

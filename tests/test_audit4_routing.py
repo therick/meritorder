@@ -1,6 +1,6 @@
 """After the fourth audit (structured output #67, SCIM #71): capability filters decide over models that can run, a failed
 price list never lowers a capability, strict mode is claimed only where OpenAI documents it, Claude gets a schema it
-takes, OpenRouter isn't over-constrained, and SCIM group reads honour the URN form and ``attributes=``."""
+takes, OpenRouter isn't over-constrained, and SCIM group reads honor the URN form and ``attributes=``."""
 
 import json
 import time

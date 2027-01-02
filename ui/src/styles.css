@@ -21,13 +21,13 @@ code { font-family: var(--mantine-font-family-monospace); font-size: .88em; back
 .mantine-Tabs-tab { font-size: 13.5px; color: var(--mo-fg-2); }
 .mantine-Tabs-tab[data-active] { color: var(--mantine-color-text); font-weight: 500; }
 
-/* Tables: plain rows with hairlines, a grey header row, numbers in Geist Mono. */
+/* Tables: plain rows with hairlines, a gray header row, numbers in Geist Mono. */
 .mantine-Table-table { font-size: 13px; }
 .mantine-Table-thead .mantine-Table-th { background: var(--mo-bg-2); color: var(--mantine-color-dimmed); font-weight: 500; font-size: 12px; white-space: nowrap; }
 .mantine-Table-tr { border-color: var(--mo-line); }
 .mantine-Table-td, .mantine-Table-th { border-color: var(--mo-line); }
 
-/* Panel: header row, hairline, body, and an optional grey footer for notes and links. */
+/* Panel: header row, hairline, body, and an optional gray footer for notes and links. */
 .panel { display: flex; flex-direction: column; min-width: 0; padding: 0; }
 .panel-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; min-height: 50px;
   border-bottom: 1px solid var(--mo-line); flex-wrap: wrap; }

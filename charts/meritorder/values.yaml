@@ -1,7 +1,12 @@
 image:
   repository: ghcr.io/therick/meritorder
   tag: ""            # defaults to the chart appVersion
+  # Pin the exact image you verified (docs/guides/deployment.md#verifying-an-image): sha256:... It's the plain image's; the
+  # variants have their own, controller.imageDigest and compressor.imageDigest.
+  digest: ""
   pullPolicy: IfNotPresent
+
+imagePullSecrets: []   # for a private mirror:  - name: my-registry
 
 # Secrets (provider keys, MERITORDER_DATABASE_URL, MERITORDER_REDIS_URL) reach every component as
 # environment variables from one Kubernetes Secret. Pick ONE way to provide it
@@ -41,6 +46,20 @@ secrets:
   mountPath: /run/secrets/meritorder
 
 env: {}              # non-secret environment, e.g. AWS_REGION: us-east-1
+extraEnv: []         # more, in Kubernetes's own form (valueFrom, say), for the gateway, the worker and the controller
+
+# Your company's own certificate authority, when a proxy inspects TLS or Postgres, Redis or a model server has a certificate
+# it signed. Name a ConfigMap or Secret that holds the PUBLIC authorities and yours in one PEM file: it replaces the
+# image's own list (docs/guides/deployment.md#proxies-private-certificates-and-egress).
+caBundle:
+  configMap: ""
+  secret: ""
+  key: ca-bundle.crt
+
+# More volumes and mounts for the gateway, the worker, the controller and the migration, e.g. a CSI secret store, or a
+# projected token that lets pods outside AWS use Bedrock (docs/guides/deployment.md#azure-aks).
+extraVolumes: []
+extraVolumeMounts: []
 
 # A ClickHouse copy of the ledger for very large deployments (docs/guides/reporting.md, "Storage and scale"). The chart doesn't
 # run ClickHouse: point it at yours (ClickHouse Cloud, or one you run). Postgres stays the record; the worker copies new
@@ -69,6 +88,22 @@ gateway:
     targetCPUUtilizationPercentage: 70
   podDisruptionBudget:
     minAvailable: 1
+  # Spread gateways over zones and nodes when there's room (ScheduleAnyway: a one-node cluster still runs them all). Your
+  # own topologySpreadConstraints replace that, e.g. DoNotSchedule to insist on it.
+  topologySpread: true
+  topologySpreadConstraints: []
+  # The proxies whose X-Forwarded-For and -Proto to believe: the addresses or CIDRs your ingress controller or load balancer
+  # connects from, comma-separated, e.g. 10.244.0.0/16. Empty: none. Every request then seems to come from the proxy, and one
+  # person's failed sign-ins use up everyone's limit per address. Never "*" where anything else can reach the pods.
+  forwardedAllowIps: ""
+  # The addresses people reach the gateway at, comma-separated, the main one first: https://llm.example.com. Sign-in uses
+  # only these, whatever a request's forwarded headers say. Name every host in ingress or httpRoute that serves sign-in or MCP.
+  publicUrl: ""
+  # Instead of the chart-wide ones, for the gateway alone (the worker and the controller take them too):
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
   # Stopping a gateway pod (a rollout, the autoscaler scaling in, a node drain) without losing what it's serving
   # (docs/guides/deployment.md#stopping-a-gateway). Kubernetes kills the pod terminationGracePeriodSeconds after it starts to
   # stop. Until then: preStopSeconds for the Service to stop sending it requests, then open streams may finish for
@@ -81,7 +116,12 @@ worker:
   enabled: true
   # The batch requests the worker settles (and its batch work on GPUs), as Prometheus metrics on this port, with a
   # Service the ServiceMonitor scrapes. 0 turns it off.
+  # 0 also turns off its liveness probe, which asks this port.
   metricsPort: 9464
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 512Mi}
@@ -90,6 +130,11 @@ controller:
   enabled: false     # turn on when you have self-hosted backends with `serve:` sections
   replicas: 1        # extras stand by (Postgres advisory lock)
   imageSuffix: "-gpu"  # the image variant with SkyPilot installed (provisioning and catalog prices); "" for GPUs on Kubernetes alone
+  imageDigest: ""    # of that variant
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
   # SkyPilot (provisioner: skypilot) keeps its state in the home directory: ~/.sky holds its local API server, the SSH
   # keys and per-cluster SSH configs it makes, and its record of the clusters it launched. The pods' root filesystem is
   # read-only, so the controller gets a writable home here. Losing it isn't a runaway GPU: each replica stops by itself
@@ -137,6 +182,7 @@ controller:
 compressor:
   enabled: false
   imageSuffix: "-compressor"
+  imageDigest: ""      # of that variant
   replicas: 1          # each pod compresses one request at a time; add pods for more gateways
   model: microsoft/llmlingua-2-xlm-roberta-large-meetingbank   # or microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank
   revision: ""         # a Hugging Face commit. Empty: the two published models load at the commit the service pins
@@ -194,6 +240,27 @@ ingress:
   annotations: {}
   host: meritorder.example.com
   tls: []            # - secretName: meritorder-tls
+  # What this host lets through (files/paths.yaml has each group's paths). all needs metrics.tokenKey, since /metrics is in it.
+  #   api: models and the MCP gateway, with a key          signIn: `meritorder login` and the pages where people approve it
+  #   console: the whole console and the admin API         scim: your identity provider's provisioning
+  #   metrics: /metrics
+  serve: [all]
+  # More Ingresses, each with its own class, host and share of the paths. For example, the console on the internal network
+  # only, and nothing but SCIM where Entra's cloud can reach it (docs/guides/deployment.md#separate-hosts):
+  #   - {name: admin, className: nginx-internal, host: llm-admin.corp.example.com, serve: [all]}
+  #   - {name: scim, className: nginx-public, host: llm-scim.example.com, serve: [scim], tls: [...], annotations: {...}}
+  extra: []
+
+# The same through the Gateway API, where your cluster has a Gateway (on AKS, the application routing add-on's or Application
+# Gateway for Containers). Use either this or ingress.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []       # - {name: my-gateway, namespace: gateways, sectionName: https}
+  hostnames: []        # [llm.example.com]
+  serve: [all]         # as for ingress
+  requestTimeout: 0s   # no limit on a whole answer; "" leaves the field out, for a controller that doesn't take it
+  extra: []            # more HTTPRoutes: {name, parentRefs, hostnames, serve, annotations}
 
 serviceAccount:
   create: true
@@ -203,15 +270,29 @@ serviceAccount:
   #   iam.gke.io/gcp-service-account: meritorder@PROJECT.iam.gserviceaccount.com     (GKE Workload Identity)
   #   azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000        (AKS Workload Identity)
   annotations: {}
+  # Give the gateway's and the worker's pods the cluster's API token. They call nothing in the cluster, and workload identity
+  # doesn't use this token, so leave it off. (The controller always has its own, for GPUs.)
+  automountToken: false
   labels: {}         # AKS Workload Identity also needs azure.workload.identity/use: "true" on pods: see podLabels
 podLabels: {}
+priorityClassName: ""
 
 metrics:
   serviceMonitor: false
-  # /metrics shows spend and traffic totals (no prompts or users). With a public ingress, require a
-  # token: put MERITORDER_METRICS_TOKEN in the env Secret and set tokenKey to that key, so the
-  # ServiceMonitor scrapes with it.
+  # /metrics shows spend and traffic totals (no prompts or users). To require a token, put MERITORDER_METRICS_TOKEN in the
+  # env Secret and set tokenKey to that key: the pods check it and the ServiceMonitor scrapes with it. An ingress or
+  # httpRoute that serves /metrics isn't rendered without one, unless allowOpen says the network is private enough.
   tokenKey: ""       # e.g. MERITORDER_METRICS_TOKEN
+  allowOpen: false
+  # Alerts for whoever runs Merit Order, as a PrometheusRule (Prometheus Operator; needs serviceMonitor). Each one's meaning
+  # and remedy: docs/guides/operations.md#alerts.
+  prometheusRule:
+    enabled: false
+    labels: {}                 # what your Prometheus selects rules by, e.g. release: kube-prometheus-stack
+    errorRate: 0.05            # the share of requests ending in a 5xx
+    backendUnavailableFor: 10m # a provider no gateway can use
+    workerStaleSeconds: 900    # since the worker last finished a cycle (one a minute)
+    extraRules: []
   # A ConfigMap with the Grafana dashboard (dashboards/meritorder.json in this chart), for Grafana's
   # sidecar to load. Or import the JSON by hand: Dashboards -> New -> Import.
   grafanaDashboard:
@@ -220,8 +301,7 @@ metrics:
     annotations: {}   # e.g. grafana_folder: LLM
 
 # NetworkPolicies limiting who may connect to each component (docs/guides/deployment.md, "Network policies"). Off by default:
-# it needs a CNI that enforces them (Calico, Cilium, the cloud's). Only inbound traffic is limited; outbound stays open,
-# since the gateway calls providers, the database, Redis and the GPU replicas wherever they are.
+# it needs a CNI that enforces them (Calico, Cilium, the cloud's). Outbound traffic stays open unless egress.enabled.
 networkPolicy:
   enabled: false
   # Who may reach the gateway's port (8080): NetworkPolicy peers, e.g. the ingress controller's namespace
@@ -234,6 +314,16 @@ networkPolicy:
   #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
   # Empty: any source on the worker's metrics port; nothing added to gatewayFrom.
   metricsFrom: []
+  # Limit where the gateway, the worker, the compressor and the embedder may connect: DNS, this release's own pods, and
+  # `ports` at `cidrs`. A NetworkPolicy knows addresses, not names, so to allow only certain hosts use an egress proxy or
+  # firewall, with the list in docs/guides/deployment.md#proxies-private-certificates-and-egress. The controller isn't limited.
+  egress:
+    enabled: false
+    ports: [443, 5432, 6379]        # Azure Managed Redis: 10000. ClickHouse: 8443
+    cidrs: [0.0.0.0/0, "::/0"]      # your egress proxy's address alone, if everything goes through it
+    except: [169.254.169.254/32]    # the cloud's metadata service, which hands out the node's credentials. GKE Workload
+                                    # Identity needs it: set [] there
+    extra: []                       # more egress rules as they are, e.g. your GPU replicas' port
 
 podSecurityContext:
   runAsNonRoot: true
@@ -246,6 +336,7 @@ securityContext:
   readOnlyRootFilesystem: true
   capabilities: {drop: [ALL]}
 
+# For every pod; each component's own replace them.
 nodeSelector: {}
 tolerations: []
 affinity: {}

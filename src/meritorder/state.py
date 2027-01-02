@@ -223,6 +223,20 @@ class MemoryState:
     async def recent_alerts(self, limit: int = 50) -> list[dict]:
         return list(self._alerts)[:limit]
 
+    async def announce(self, news: list[tuple[str, str]]) -> None:
+        """Tell the other gateways (stops.Announcements). There are none without Redis."""
+
+    async def announced(self, after: str | None) -> tuple[str | None, list[tuple[str, str]]]:
+        return after, []
+
+    async def push_refusal(self, row: dict, keep: int) -> None:
+        rows = self.__dict__.setdefault("_refusals", [])
+        rows.insert(0, row)
+        del rows[keep:]
+
+    async def recent_refusals(self, limit: int) -> list[dict]:
+        return self.__dict__.get("_refusals", [])[:limit]
+
     async def record_backend(self, backend: str, ok: bool, latency_ms: int | None, ttft_ms: int | None) -> None:
         minute = int(time.time() // 60)
         h = self._health.setdefault(f"{backend}:{minute}", dict.fromkeys(HEALTH_FIELDS, 0.0))
@@ -260,9 +274,20 @@ class MemoryState:
 class RedisState:
     def __init__(self, url: str) -> None:
         import redis.asyncio as redis
+        from redis.asyncio.retry import Retry
+        from redis.backoff import ExponentialBackoff
+        from redis.exceptions import ConnectionError as RedisConnectionError
 
+        # A command waits this long for Redis, then fails (the request gets a 503, outages.py): never for ever on a
+        # connection a failover left dead. A dropped connection is tried again at once; a timeout isn't, so a request
+        # waits for one. A retried command may have run already: a counter is then a request ahead until the worker's
+        # reconcile puts it right.
+        wait = float(os.environ.get("MERITORDER_REDIS_TIMEOUT_SECONDS") or 5)
         # A blocking pool waits for a free connection instead of failing under bursts.
         pool = redis.BlockingConnectionPool.from_url(url, decode_responses=True, timeout=10,
+                                                     socket_timeout=wait, socket_connect_timeout=min(wait, 3.0),
+                                                     health_check_interval=30,
+                                                     retry=Retry(ExponentialBackoff(cap=0.5, base=0.05), 2, (RedisConnectionError,)),
                                                      max_connections=int(os.environ.get("MERITORDER_REDIS_MAX_CONNECTIONS", "200")))
         self.r = redis.Redis(connection_pool=pool)
 
@@ -486,6 +511,33 @@ class RedisState:
 
     async def recent_alerts(self, limit: int = 50) -> list[dict]:
         return [json.loads(x) for x in await self.r.lrange("mo:alerts", 0, limit - 1)]
+
+    async def announce(self, news: list[tuple[str, str]]) -> None:
+        pipe = self.r.pipeline()
+        for kind, name in news:
+            pipe.xadd("mo:announce", {"kind": kind, "name": name}, maxlen=10_000, approximate=True)
+        await pipe.execute()
+
+    async def announced(self, after: str | None) -> tuple[str | None, list[tuple[str, str]]]:
+        """What was announced after an id, with the newest id; a gateway that just started has nothing to drop."""
+        def text(v):
+            return v.decode() if isinstance(v, bytes) else v
+
+        if after is None:
+            newest = await self.r.xrevrange("mo:announce", count=1)
+            return (text(newest[0][0]) if newest else "0-0"), []
+        rows = await self.r.xrange("mo:announce", min=f"({after}", count=1000)
+        got = [{text(k): text(v) for k, v in fields.items()} for _, fields in rows]
+        return (text(rows[-1][0]) if rows else after), [(g["kind"], g["name"]) for g in got]
+
+    async def push_refusal(self, row: dict, keep: int) -> None:
+        pipe = self.r.pipeline()
+        pipe.lpush("mo:refusals", json.dumps(row, default=str))
+        pipe.ltrim("mo:refusals", 0, keep - 1)
+        await pipe.execute()
+
+    async def recent_refusals(self, limit: int) -> list[dict]:
+        return [json.loads(x) for x in await self.r.lrange("mo:refusals", 0, limit - 1)]
 
     async def record_backend(self, backend: str, ok: bool, latency_ms: int | None, ttft_ms: int | None) -> None:
         key = f"mo:bh:{backend}:{int(time.time() // 60)}"

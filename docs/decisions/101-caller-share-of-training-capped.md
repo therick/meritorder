@@ -10,7 +10,7 @@ held-out check.
 
 ## Decision
 A user's requests are at most `routing.learned.max_user_share` (5%) of a training run and a team's at most
-`max_team_share` (50%), of requests and of failure-labelled requests, applied in the query before the `train_requests`
+`max_team_share` (50%), of requests and of failure-labeled requests, applied in the query before the `train_requests`
 cut, in training and in the held-out fifth. A capped caller keeps requests spread evenly over the period. The cap is
 never under twice an equal share. The success predictor's fitted layer ([62](062-route-by-expected-total-cost.md)) uses
 the same rows.

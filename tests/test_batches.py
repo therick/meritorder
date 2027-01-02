@@ -1,5 +1,5 @@
 """Batches end to end through the official OpenAI and Anthropic SDKs, on the mock backends' batch API: routing each request,
-splitting, the budget reservation, the worker settling results into the ledger, joining them back, cancelling, and keeping
+splitting, the budget reservation, the worker settling results into the ledger, joining them back, canceling, and keeping
 content out of the gateway."""
 
 import io

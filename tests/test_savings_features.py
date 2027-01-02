@@ -184,6 +184,7 @@ async def test_alerts(gateway):
     from meritorder.alerts import check_budgets, check_spikes, weekly_digest
 
     now = datetime.now(UTC)
+    gateway.cfg.safeguards.spend_spikes.min_usd, gateway.cfg.safeguards.spend_spikes.new_person_days = 5, 0
     for _ in range(12):
         await gateway.store.record({"id": uuid.uuid4(), "tags": {}, "ts": now, "user_id": "alice", "team": "default", "actual_cost": 1.0, "baseline_cost": 2.0,
                                     "savings_routing": 1.0, "status": 200})
@@ -193,7 +194,7 @@ async def test_alerts(gateway):
     budget = await check_budgets(gateway.cfg, gateway.store, gateway.state)
     assert any(m.startswith("Alice A (default)") and "120%" in m for m in budget)  # $12 of a $10 user budget
     assert await check_budgets(gateway.cfg, gateway.store, gateway.state) == []  # deduped
-    spikes = await check_spikes(gateway.store, gateway.state)
+    spikes = await check_spikes(gateway.cfg, gateway.store, gateway.state)
     assert spikes and spikes[0].startswith("Spend spike: Alice A spent")
     digest = await weekly_digest(gateway.cfg, gateway.store, gateway.state, force=True)
     assert "Saved $12.00" in digest[0]

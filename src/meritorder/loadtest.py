@@ -137,7 +137,7 @@ _LOG = "".join(f"\x1b[32mPASSED\x1b[0m tests/test_router.py::test_case_{i % 7}  
 
 def _texts() -> tuple[str, list[str]]:
     """The chat turn's context and the agent turn's twelve tool results (about 100k characters): prose, source code,
-    and a test log with terminal colours and repeated lines (what compression's rules shorten). The same every time."""
+    and a test log with terminal colors and repeated lines (what compression's rules shorten). The same every time."""
     rng = random.Random(7)
     system = "You are a coding agent working in a large repository. Follow the project's conventions. " + _prose(rng, 3600)
     results = []

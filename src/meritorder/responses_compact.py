@@ -120,7 +120,7 @@ class ResponsesTools:
         model = self.gw.cfg.model(str(body.get("model") or ""))
         try:
             if model is not None and not team.allows_model(model.name):
-                raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+                raise GatewayError(403, team.model_refusal(model.name), "permission_error")
             await self.gw.admit(principal, team, 0)  # budgets and request-rate limits; counting uses no tokens
             items = await self.items(principal, body)
             rest = {k: v for k, v in body.items() if k not in ("previous_response_id", "conversation")}

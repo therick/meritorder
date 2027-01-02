@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 536" width="960" height="536" role="img" aria-labelledby="t d">
   <title id="t">Merit Order's processes and what each owns</title>
   <desc id="d">Harnesses, apps and the web console call the gateway, which handles auth, budgets, routing, translation and metering, and calls API providers and GPU replicas. The gateway, the worker and the GPU controller share Redis and Postgres. The controller starts and stops GPU replicas. ClickHouse, the compressor and the embedder are optional.</desc>
-  <!-- Copy this <style> and <defs> block verbatim into every diagram. Colours come only from these classes.
-       The website re-colours the same classes from its own theme (sync-docs.mjs inlines the SVG). -->
+  <!-- Copy this <style> and <defs> block verbatim into every diagram. Colors come only from these classes.
+       The website re-colors the same classes from its own theme (sync-docs.mjs inlines the SVG). -->
   <style>
     .bg{fill:#FFFFFF}
     .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}

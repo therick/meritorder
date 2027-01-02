@@ -24,6 +24,74 @@ teams:
 together: requests by screening finding, sessions that read untrusted content, secrets redacted (and written by
 models), tool calls held back, moderation's categories, the audit's injection rate, and each team's settings.
 
+## Kill switches
+
+When a key leaks, an agent runs away or a provider misbehaves, an admin stops it on the **Controls** page or from a terminal
+([decision 125](../decisions/125-kill-switches-reach-every-gateway.md)):
+
+```bash
+meritorder login --admin                                          # once: a sign-in with your admin role
+meritorder stop user pat@example.com --reason "lost laptop"
+meritorder stop model kimi-k3 --minutes 60                        # runs again by itself
+meritorder stop all --reason "incident 4711"
+meritorder stop                                                   # what's stopped
+meritorder resume all
+```
+
+| Stop | New requests | Answers under way |
+|---|---|---|
+| `all`, `user`, `team` | Refused with a 403 and your reason | Cut. Over a WebSocket, the turn under way finishes |
+| `model`, `backend` | Go to another model or provider; refused if none can take them | Finish |
+| `tool-server` | Refused | Finish |
+
+- **How fast:** at once on the gateway you reach, and within about two seconds on the others.
+- **Batch work on your GPUs** waits while its person, team or model is stopped, and goes on when you lift it, until the batch's
+  deadline.
+- **What keeps working:** the console and the admin API, so you can lift it. Provider batch jobs already sent keep running,
+  and GPUs have [their own switch](gpus.md).
+- **It lasts** through restarts and an emptied Redis, until you lift it or its time is up.
+
+**To end credentials** rather than pause someone, `meritorder revoke --user pat@example.com` (or `--team`, or `--everyone --yes`)
+ends their keys, console sessions and laptop sign-ins. They can sign in again. To keep someone out, disable them on the People
+page, or in your identity provider. Keys written in the config file aren't ended; the command names them.
+
+Each of these is in the [audit trail](#audit-trail) and raises an alert.
+
+| What happened | Do |
+|---|---|
+| A laptop is lost | `revoke --user` |
+| Someone's account is taken over | `stop user`, then disable them in the identity provider, then `revoke --user` |
+| A service's key is in a public repository | Revoke that key on the Keys page and make another |
+| You don't know how far it goes | `stop all`, look at the audit trail, then `revoke --everyone --yes` |
+
+## Audit trail
+
+Every sign-in, and every change to people, keys, settings and GPUs, is recorded with who, when, from where and what
+changed, the refused attempts too ([decision 124](../decisions/124-every-change-leaves-a-trail.md)). Nothing to turn on.
+
+| Where | What for |
+|---|---|
+| **Reports → Audit trail** (admins) | Looking something up: filter by kind and person. `GET /v1/admin/audit` is the same |
+| The gateway's log, logger `meritorder.audit` | Your log system (Splunk, Sentinel, Datadog). Set `MERITORDER_LOG_FORMAT=json` for one JSON object a line |
+| `GET /v1/admin/audit/export?after=<last id>` | A collector that pulls on a schedule: JSON lines, oldest first |
+
+Events can only be added: Postgres refuses to change or remove them. Whoever owns the database can still get around
+that, so for evidence nobody here can touch, send the log to a system they don't run.
+
+These also raise an alert, on the console and the alert webhook: an admin key made, someone made an admin, a change to
+`auth`, `backends`, `mcp` or `safeguards`, two-factor reset for someone, a setup key used on the console where SSO is set up, and
+ten failed sign-ins in ten minutes from one address or for one account.
+
+Changes made with `meritorder keys` and `meritorder accounts` on the server are recorded too, as `command line`. Direct
+changes to the database aren't. Prompts, keys, passwords and links never appear in an event.
+
+### Why was this request refused?
+
+Every answer carries `x-meritorder-request-id`. For a request stopped before it reached a model (a budget, a limit, a
+policy, a bad key), **Reports → Refused** shows the latest 2,000 by that id, with the reason: admins see all, team leads
+their team's. They're also logged, as `meritorder.requests`. A process records at most 20 a second and counts the rest in
+`meritorder_rejected_requests_total`. A request that did reach a model is in Reports → Requests.
+
 ## Data policy
 
 Each backend says who receives what's sent to it and what your agreement with that provider says, so a caller can keep

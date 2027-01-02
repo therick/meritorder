@@ -5,7 +5,7 @@
 {{- $k8s := and (eq $component "controller") $.Values.controller.kubernetes.enabled }}
 {{- /* With SkyPilot, the controller gets a writable home (~/.sky) and its cloud credentials (values: controller.skypilot). */}}
 {{- $sky := and (eq $component "controller") $.Values.controller.skypilot.enabled }}
-{{- $pod := dict "root" $ "hook" false }}
+{{- $pod := dict "root" $ "hook" false "own" $v "clusterToken" (eq $component "controller") }}
 {{- if $k8s }}{{ $_ := set $pod "serviceAccount" (include "meritorder.controllerServiceAccount" $) }}{{ end }}
 {{- if $sky }}{{ $_ := set $pod "skypilot" $.Values.controller.skypilot }}{{ end }}
 {{- $env := dict }}
@@ -45,13 +45,24 @@ spec:
       {{- include "meritorder.podCommon" $pod | nindent 6 }}
       containers:
         - name: {{ $component }}
-          image: {{ include "meritorder.image" $ }}{{ $v.imageSuffix | default "" }}
+          image: {{ include "meritorder.image" (dict "root" $ "suffix" $v.imageSuffix "digest" $v.imageDigest) }}
           {{- include "meritorder.containerCommon" $ctr | nindent 10 }}
           {{- if $metrics }}
           {{- /* The batch requests the worker settles, as Prometheus metrics (docs/guides/reporting.md#prometheus-and-grafana). */}}
           ports:
             - name: metrics
               containerPort: {{ $v.metricsPort }}
+          {{- /* The worker answers on its metrics port while its event loop runs. A long step isn't a reason to restart
+               it: five minutes without an answer is. */}}
+          startupProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 10
           {{- end }}
           args: ["meritorder", {{ $component | quote }}]
           resources: {{- toYaml $v.resources | nindent 12 }}

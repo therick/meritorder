@@ -23,10 +23,10 @@ const YES_NO = [{ value: "", label: "Any" }, { value: "true", label: "Yes" }, { 
 const STATUSES = ["success", "error", "4xx", "5xx", "400", "401", "403", "413", "429", "500", "502", "529"];
 const FORMATS = ["anthropic", "openai", "responses", "gemini", "embeddings", "ocr", ...MEDIA_KINDS];
 // Filter keys kept in the URL, beside preset, tags (comma-separated tag filters), limit, sort, order and cursor.
-const TEXT_KEYS = ["start", "end", "team", "user", "key", "session", "requested_model", "served_model", "backend", "format", "status", "task",
+const TEXT_KEYS = ["start", "end", "team", "user", "id", "key", "session", "requested_model", "served_model", "backend", "format", "status", "task",
   "level", "reason", "min_cost", "max_cost", "min_savings", "max_savings", "savings_cause", "min_latency", "max_latency", "stream", "batch",
   "cache_hit", "failover"] as const;
-const MORE_KEYS = ["key", "session", "requested_model", "backend", "format", "task", "level", "min_cost", "max_cost", "min_savings", "max_savings",
+const MORE_KEYS = ["id", "key", "session", "requested_model", "backend", "format", "task", "level", "min_cost", "max_cost", "min_savings", "max_savings",
   "savings_cause", "min_latency", "max_latency", "stream", "batch", "cache_hit", "failover"];
 const DEFAULTS: Record<string, string> = { preset: "24h", limit: "50", sort: "time", order: "desc" };
 type State = Record<string, string>;
@@ -47,6 +47,7 @@ function writeUrl(s: State) {
 
 /** The time range a state stands for: a preset counts back from when the filters were set. */
 function timeRange(s: State, now = Date.now()): { start?: string; end?: string } {
+  if (s.id) return {}; // one request, whenever it was
   if (s.preset === "custom") return { start: s.start || undefined, end: s.end || undefined };
   if (s.preset === "all") return {};
   if (s.preset === "month") {
@@ -145,7 +146,7 @@ export function RequestsView({ api, me }: { api: Api; me: Me }) {
   const [page, setPage] = useState<number | null>(state.cursor ? null : 1);  // unknown after opening a link to a later page
   const [open, setOpen] = useState<LedgerRow | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const range = useMemo(() => timeRange(state), [state.preset, state.start, state.end]);
+  const range = useMemo(() => timeRange(state), [state.preset, state.start, state.end, state.id]);
   const sortRange = 7;  // the gateway's SORT_RANGE: cost, savings and latency sort only within this many days
   const days = useMemo(() => (range.start ? ((range.end ? Date.parse(range.end) : Date.now()) - Date.parse(range.start)) / 864e5 : Infinity), [range]);
   const sortable = days <= sortRange;
@@ -231,6 +232,7 @@ export function RequestsView({ api, me }: { api: Api; me: Me }) {
           <Group gap="sm" align="flex-end" wrap="wrap" mt="sm">
             {text("requested_model", "Model asked for", "auto, a name")}
             {text("backend", "Backend", "any", 150)}
+            {text("id", "Request id", "x-meritorder-request-id", 190)}
             {text("key", "Key id", "key_...", 150)}
             {text("session", "Session id", "any", 170)}
             <Select size="xs" label="Task" data={[{ value: "", label: "Any" }, { value: "coding", label: "coding" }, { value: "general", label: "general" }]}

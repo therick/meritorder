@@ -245,6 +245,7 @@ class RequestFilter:
     user_id: str | None = None
     team: str | None = None
     key_id: str | None = None
+    id: uuid.UUID | None = None  # one request, by the id its caller got (x-meritorder-request-id)
     session_id: str | None = None
     requested_model: str | None = None
     served_model: str | None = None
@@ -275,6 +276,7 @@ class RequestFilter:
         checks = [
             self.start is None or r["ts"] >= self.start, self.end is None or r["ts"] < self.end,
             *[want is None or r.get(col) == want for col, want in self._equal()],
+            self.id is None or str(r.get("id")) == str(self.id),
             self.status is None or _status_matches(self.status, status),
             self.task is None or (bool(r.get("floor")) and floor[0] == self.task),
             self.level is None or (bool(r.get("floor")) and floor[2] == str(self.level)),
@@ -313,6 +315,8 @@ class RequestFilter:
         if self.end is not None:
             out.append(f"ts < {p(self.end)}")
         out += [f"{col} = {p(want)}" for col, want in self._equal() if want is not None]
+        if self.id is not None:
+            out.append(f"id = {p(self.id)}")
         if self.status is not None:
             out.append(_status_sql(self.status, p))
         if self.task is not None:
@@ -406,6 +410,18 @@ KEEP = object()  # update_user: leave this field as it is (None clears a person'
 ANY_VERSION = object()  # save_config: save whatever the latest version is (no base_version check)
 
 
+def file_decides() -> bool:
+    """MERITORDER_CONFIG_SOURCE=file: the YAML file (from Git, a Helm value) is the configuration. Versions saved on the console
+    are ignored, and none can be saved."""
+    return os.environ.get("MERITORDER_CONFIG_SOURCE", "").strip().lower() == "file"
+
+
+class ConfigLocked(Exception):
+    def __str__(self) -> str:
+        return ("this gateway's configuration comes from its file (MERITORDER_CONFIG_SOURCE=file), so it can't be changed here; change "
+                "the file and deploy it")
+
+
 class ConfigConflict(Exception):
     """A config save based on a version that's no longer the latest: someone else saved since it was read."""
 
@@ -470,7 +486,7 @@ class MemoryStore(MemoryBatches, MemoryStored):
         return dict(u) if u else None
 
     async def update_user(self, user_id: str, team: str | None = None, role: str | None = None, disabled: bool | None = None,
-                          managed: str | None = None, budget_usd_month=KEEP) -> dict | None:
+                          managed: str | None = None, budget_usd_month=KEEP, disabled_by: str | None = None) -> dict | None:
         u = self.users.get(user_id)
         if u is None:
             return None
@@ -485,8 +501,16 @@ class MemoryStore(MemoryBatches, MemoryStored):
         if managed is not None:
             u["managed"] = managed
         if disabled is not None:
+            if not disabled:
+                u["disabled_by"] = None
+            elif not u.get("disabled_at") or u.get("disabled_by") in (None, "scim"):  # an admin's decision outranks the directory's
+                u["disabled_by"] = disabled_by
             u["disabled_at"] = datetime.now(UTC) if disabled else None
         return dict(u)
+
+    async def set_attributes(self, user_id: str, attributes: dict) -> None:
+        if user_id in self.users:
+            self.users[user_id]["attributes"] = dict(attributes)
 
     async def find_user_by_email(self, email: str) -> dict | None:
         return next((dict(u) for u in self.users.values() if (u.get("email") or "").lower() == email.lower()), None)
@@ -530,6 +554,12 @@ class MemoryStore(MemoryBatches, MemoryStored):
 
     async def list_keys(self, user_id: str | None = None, team: str | None = None) -> list[dict]:
         return [dict(k) for k in self.keys.values() if (user_id is None or k["user_id"] == user_id) and (team is None or k["team"] == team)]
+
+    async def expire_key(self, key_id: str, at: datetime) -> None:
+        """Let a key end at ``at``, unless it ends sooner already."""
+        for k in self.keys.values():
+            if k["id"] == key_id:
+                k["expires_at"] = min(k["expires_at"] or at, at)
 
     async def get_key(self, key_id: str) -> dict | None:
         return next((dict(k) for k in self.keys.values() if k["id"] == key_id), None)
@@ -664,6 +694,37 @@ class MemoryStore(MemoryBatches, MemoryStored):
             "created_at": datetime.now(UTC), "last_used_at": None, "revoked_at": None, "prev_access_hash": None,
             "prev_access_expires_at": None}
         return gid
+
+    async def revoke_credentials(self, user_id: str | None = None, team: str | None = None, keep_key: str | None = None,
+                                 keep_session: str | None = None) -> dict[str, int]:
+        """Ends every key, console session and tool sign-in of a person, a team (its people's, and keys issued for it), or
+        with neither, everyone."""
+        now, d = datetime.now(UTC), self.__dict__
+
+        def theirs(row: dict) -> bool:
+            person = self.users.get(row["user_id"]) or {}
+            return (user_id is None and team is None) or row["user_id"] == user_id or (team is not None and team in (person.get("team"), row.get("team")))
+
+        def end(rows, keep) -> int:
+            hit = [r for r in rows if r.get("revoked_at") is None and theirs(r) and not keep(r)]
+            for r in hit:
+                r["revoked_at"] = now
+            return len(hit)
+
+        return {"keys": end(self.keys.values(), lambda r: r["id"] == keep_key),
+                "sessions": end([r for h, r in d.setdefault("sessions", {}).items() if h != keep_session], lambda r: False),
+                "sign_ins": end(d.setdefault("grants", {}).values(), lambda r: False)}
+
+    async def add_audit_event(self, event: dict) -> None:
+        rows = self.__dict__.setdefault("audit_trail", [])
+        rows.append({"id": len(rows) + 1, **{k: event.get(k) for k in AUDIT_FIELDS}})
+
+    async def audit_events(self, actor=None, action=None, target=None, outcome=None, start=None, end=None, before=None, after=None,
+                           limit: int = 100) -> list[dict]:
+        rows = [dict(r) for r in self.__dict__.get("audit_trail", []) if actor in (None, r["actor"]) and target in (None, r["target"])
+                and outcome in (None, r["outcome"]) and (not action or r["action"].startswith(action)) and (not start or r["ts"] >= start)
+                and (not end or r["ts"] < end) and (before is None or r["id"] < before) and (after is None or r["id"] > after)]
+        return (rows if after is not None else rows[::-1])[:limit]
 
     async def find_grant(self, access_hash: str) -> dict | None:
         """The sign-in with this access token: its current one, or the one before it (``access_expires_at`` is then that
@@ -1122,6 +1183,8 @@ class MemoryStore(MemoryBatches, MemoryStored):
     async def save_config(self, body: dict, author: str, comment: str | None, base_version: object = ANY_VERSION) -> int:
         """``base_version``: the version the change was made to (None: the file, before any was saved). Another latest
         version raises ConfigConflict, so two editors can't silently overwrite each other's change."""
+        if file_decides():
+            raise ConfigLocked()
         self.__dict__.setdefault("configs", [])
         latest = self.configs[-1]["id"] if self.configs else None
         if base_version is not ANY_VERSION and base_version != latest:
@@ -1131,6 +1194,8 @@ class MemoryStore(MemoryBatches, MemoryStored):
         return vid
 
     async def active_config(self) -> dict | None:
+        if file_decides():
+            return None
         return (self.__dict__.get("configs") or [None])[-1]
 
     async def config_versions(self, limit: int = 50) -> list[dict]:
@@ -1317,7 +1382,7 @@ class MemoryStore(MemoryBatches, MemoryStored):
 
     # Load tests (loadtest.py): one at a time across the deployment, run by the worker against a built-in fake provider.
     async def create_load_test(self, run: dict) -> dict | None:
-        """A queued run; None while another is queued, running or cancelling (one at a time)."""
+        """A queued run; None while another is queued, running or canceling (one at a time)."""
         runs = self.__dict__.setdefault("load_tests", {})
         if any(r["status"] in LOAD_TEST_ACTIVE for r in runs.values()):
             return None
@@ -1819,12 +1884,48 @@ ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_access_hash text;
 ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_access_expires_at timestamptz;
 CREATE INDEX IF NOT EXISTS oauth_grants_prev ON oauth_grants (prev_access_hash) WHERE prev_access_hash IS NOT NULL;
 """
+# The audit trail (trail.py, decision 124). Rows can't be changed or removed through SQL without dropping the trigger first,
+# which is the database owner's to do; the copy that no one here can touch is the one the logs carry away.
+SCHEMA_V34 = """
+CREATE TABLE IF NOT EXISTS audit_events (
+    id bigserial PRIMARY KEY,
+    ts timestamptz NOT NULL DEFAULT now(),
+    action text NOT NULL,
+    outcome text NOT NULL,
+    status int,
+    actor text,
+    actor_role text,
+    via text,
+    key_id text,
+    target text,
+    ip text,
+    user_agent text,
+    request_id text,
+    detail jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS audit_events_actor ON audit_events (actor, id DESC);
+CREATE INDEX IF NOT EXISTS audit_events_action ON audit_events (action text_pattern_ops, id DESC);
+CREATE INDEX IF NOT EXISTS audit_events_target ON audit_events (target, id DESC);
+CREATE OR REPLACE FUNCTION audit_events_keep() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'audit events can only be added'; END $$;
+DROP TRIGGER IF EXISTS audit_events_keep ON audit_events;
+CREATE TRIGGER audit_events_keep BEFORE UPDATE OR DELETE ON audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_keep();
+"""
+# What the directory says about someone for charge-back: department, cost_center (scim.py).
+SCHEMA_V36 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS attributes jsonb;"
+# Who disabled someone: an admin's id, or "scim". For people disabled earlier that isn't known, so the directory doesn't enable
+# them by itself: an admin does, once.
+SCHEMA_V35 = """
+ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by text;
+UPDATE users SET disabled_by = 'before this was kept' WHERE disabled_at IS NOT NULL AND disabled_by IS NULL;
+"""
+AUDIT_FIELDS = ("ts", "action", "outcome", "status", "actor", "actor_role", "via", "key_id", "target", "ip", "user_agent", "request_id", "detail")
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
               (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32),
-              (33, SCHEMA_V33)]
+              (33, SCHEMA_V33), (34, SCHEMA_V34), (35, SCHEMA_V35), (36, SCHEMA_V36)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
 LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
@@ -1873,6 +1974,9 @@ class PostgresStore(PostgresBatches, PostgresStored):
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
         self.pool = None
+        # Seconds a statement may take, set by the long-running processes before ``init`` (gateway, worker), so one on a
+        # connection a failover left dead ends. None, for commands such as `meritorder migrate`: no limit.
+        self.command_timeout: float | None = None
         self.clickhouse = None  # clickhouse.Reporting, with reporting.clickhouse set
 
     def use_clickhouse(self, cfg) -> None:
@@ -1906,9 +2010,13 @@ class PostgresStore(PostgresBatches, PostgresStored):
             await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
 
         # Reports group by day/hour/month in UTC regardless of the database server's timezone.
-        # Per process. Behind many gateway processes, put PgBouncer in front so the total stays within max_connections.
+        # Per process. Behind many gateway processes, put PgBouncer in front so the total stays within max_connections; in
+        # its transaction mode asyncpg's prepared statements must be off (MERITORDER_DB_STATEMENT_CACHE=0).
         size = int(os.environ.get("MERITORDER_DB_POOL_SIZE", "10"))
-        self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=size, init=setup, server_settings={"timezone": "UTC"})
+        cache = int(os.environ.get("MERITORDER_DB_STATEMENT_CACHE") or 100)  # asyncpg's own default
+        limit = self.command_timeout and float(os.environ.get("MERITORDER_DB_COMMAND_TIMEOUT") or self.command_timeout)
+        self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=size, init=setup, server_settings={"timezone": "UTC"},
+                                              timeout=10, command_timeout=limit, statement_cache_size=cache)
 
     async def close(self) -> None:
         if self.clickhouse:
@@ -2003,7 +2111,8 @@ class PostgresStore(PostgresBatches, PostgresStored):
             row = await c.fetchrow("SELECT * FROM users WHERE id=$1", user_id)
         return dict(row) if row else None
 
-    async def update_user(self, user_id, team=None, role=None, disabled=None, managed=None, budget_usd_month=KEEP) -> dict | None:
+    async def update_user(self, user_id, team=None, role=None, disabled=None, managed=None, budget_usd_month=KEEP,
+                          disabled_by=None) -> dict | None:
         sets, args = [], [user_id]
         if budget_usd_month is not KEEP:
             args.append(budget_usd_month)
@@ -2020,12 +2129,19 @@ class PostgresStore(PostgresBatches, PostgresStored):
             args.append(managed)
             sets.append(f"managed=${len(args)}")
         if disabled is not None:
-            sets.append("disabled_at=now()" if disabled else "disabled_at=NULL")
+            if disabled:  # an admin's decision outranks the directory's
+                args.append(disabled_by)
+                sets.append(f"disabled_by=CASE WHEN disabled_at IS NULL OR coalesce(disabled_by, 'scim')='scim' THEN ${len(args)} ELSE disabled_by END")
+            sets.append("disabled_at=now()" if disabled else "disabled_at=NULL, disabled_by=NULL")
         if not sets:
             return await self.get_user(user_id)
         async with self.pool.acquire() as c:
             row = await c.fetchrow(f"UPDATE users SET {', '.join(sets)}, updated_at=now() WHERE id=$1 RETURNING *", *args)
         return dict(row) if row else None
+
+    async def set_attributes(self, user_id: str, attributes: dict) -> None:
+        async with self.pool.acquire() as c:
+            await c.execute("UPDATE users SET attributes=$2, updated_at=now() WHERE id=$1", user_id, attributes)
 
     async def find_user_by_email(self, email: str) -> dict | None:
         async with self.pool.acquire() as c:
@@ -2091,6 +2207,11 @@ class PostgresStore(PostgresBatches, PostgresStored):
         async with self.pool.acquire() as c:
             rows = await c.fetch(sql, *args)
         return [dict(r) for r in rows]
+
+    async def expire_key(self, key_id: str, at: datetime) -> None:
+        """Let a key end at ``at``, unless it ends sooner already."""
+        async with self.pool.acquire() as c:
+            await c.execute("UPDATE api_keys SET expires_at=least(coalesce(expires_at, $2), $2) WHERE id=$1", key_id, at)
 
     async def get_key(self, key_id: str) -> dict | None:
         async with self.pool.acquire() as c:
@@ -2216,6 +2337,37 @@ class PostgresStore(PostgresBatches, PostgresStored):
                                                          access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
                             gid, user_id, team, role, client_id, client_name, access_hash, refresh_hash, access_expires_at, expires_at)
         return gid
+
+    async def revoke_credentials(self, user_id=None, team=None, keep_key=None, keep_session=None) -> dict[str, int]:
+        whose = "($1::text IS NULL AND $2::text IS NULL OR user_id=$1 OR user_id IN (SELECT id FROM users WHERE team=$2){})"
+        async with self.pool.acquire() as c, c.transaction():
+            keys = await c.execute("UPDATE api_keys SET revoked_at=now() WHERE revoked_at IS NULL AND id IS DISTINCT FROM $3 AND "
+                                   + whose.format(" OR team=$2"), user_id, team, keep_key)
+            sessions = await c.execute("UPDATE console_sessions SET revoked_at=now() WHERE revoked_at IS NULL AND token_hash IS DISTINCT FROM $3 AND "
+                                       + whose.format(""), user_id, team, keep_session)
+            grants = await c.execute("UPDATE oauth_grants SET revoked_at=now() WHERE revoked_at IS NULL AND " + whose.format(" OR team=$2"), user_id, team)
+        return {k: int(r.split()[-1]) for k, r in (("keys", keys), ("sessions", sessions), ("sign_ins", grants))}
+
+    async def add_audit_event(self, event: dict) -> None:
+        values = [json.dumps(event.get(k) or {}, default=str) if k == "detail" else event.get(k) for k in AUDIT_FIELDS]
+        async with self.pool.acquire() as c:
+            await c.execute(f"INSERT INTO audit_events ({', '.join(AUDIT_FIELDS)}) VALUES "
+                            f"({', '.join(f'${i + 1}' for i in range(len(values)))})", *values)
+
+    async def audit_events(self, actor=None, action=None, target=None, outcome=None, start=None, end=None, before=None, after=None,
+                           limit: int = 100) -> list[dict]:
+        """Newest first, or with ``after`` (an id) oldest first from there. ``action``: a name or the start of one."""
+        where, args = [], []
+        for clause, value in (("actor = {}", actor), ("starts_with(action, {})", action), ("target = {}", target), ("outcome = {}", outcome),
+                              ("ts >= {}", start), ("ts < {}", end), ("id < {}", before), ("id > {}", after)):
+            if value is not None:
+                args.append(value)
+                where.append(clause.format(f"${len(args)}"))
+        args.append(limit)
+        async with self.pool.acquire() as c:
+            rows = await c.fetch(f"SELECT * FROM audit_events {'WHERE ' + ' AND '.join(where) if where else ''} "
+                                 f"ORDER BY id {'ASC' if after is not None else 'DESC'} LIMIT ${len(args)}", *args)
+        return [{**dict(r), "detail": json.loads(r["detail"]) if isinstance(r["detail"], str) else r["detail"]} for r in rows]
 
     async def find_grant(self, access_hash: str) -> dict | None:
         async with self.pool.acquire() as c:
@@ -2739,6 +2891,8 @@ class PostgresStore(PostgresBatches, PostgresStored):
     async def save_config(self, body: dict, author: str, comment: str | None, base_version: object = ANY_VERSION) -> int:
         """``base_version`` (see MemoryStore.save_config) is checked and the version inserted under a transaction-level
         advisory lock, so of two saves based on the same version exactly one wins."""
+        if file_decides():
+            raise ConfigLocked()
         async with self.pool.acquire() as c:
             async with c.transaction():
                 await c.execute("SELECT pg_advisory_xact_lock($1::int4, 0)", CONFIG_LOCK)
@@ -2750,6 +2904,8 @@ class PostgresStore(PostgresBatches, PostgresStored):
                                         author, comment, body)
 
     async def active_config(self) -> dict | None:
+        if file_decides():
+            return None
         async with self.pool.acquire() as c:
             row = await c.fetchrow("SELECT * FROM config_versions ORDER BY id DESC LIMIT 1")
         return dict(row) if row else None

@@ -62,10 +62,10 @@ class Engine(Protocol):
         ``labels_many(texts, ...)``, the same for several texts in one pass, which the app then uses."""
 
 
-def parse_labels(labelled: str) -> list[tuple[str, int]]:
+def parse_labels(labeled: str) -> list[tuple[str, int]]:
     """llmlingua's ``fn_labeled_original_prompt``: ``word label`` pairs joined by WORD_SEP."""
     out = []
-    for part in labelled.split(WORD_SEP) if labelled else []:
+    for part in labeled.split(WORD_SEP) if labeled else []:
         word, _, label = part.rpartition(LABEL_SEP)
         out.append((word, 1 if label.strip() != "0" else 0))
     return out
@@ -77,7 +77,7 @@ def _loose(s: str) -> str:
 
 
 def drops(text: str, words: list[tuple[str, int]]) -> list[list[int]]:
-    """Where in ``text`` the words labelled 0 are, as [start, end) ranges. The words come from the tokenizer, which may
+    """Where in ``text`` the words labeled 0 are, as [start, end) ranges. The words come from the tokenizer, which may
     have normalized characters, changed case, or skipped characters it can't represent, so they're matched loosely,
     in order. A word that can't be found stops the matching: the rest of the text stays as it is. A word that covers
     only part of a character (… is three dots) is never dropped."""
@@ -214,10 +214,10 @@ def create_app(engine: Engine, api_key: str | None = None, max_body_bytes: int |
         texts = [t for t in req.texts if t.strip()]
         many = getattr(engine, "labels_many", None)  # all texts at once, when the engine can (LLMLingua2 can)
         if many is not None and texts:
-            labelled = iter(many(texts, req.rate, req.force_tokens, req.force_digits))
+            labeled = iter(many(texts, req.rate, req.force_tokens, req.force_digits))
         else:
-            labelled = iter([engine.labels(t, req.rate, req.force_tokens, req.force_digits) for t in texts])
-        return [{"drop": drops(text, next(labelled)) if text.strip() else []} for text in req.texts]
+            labeled = iter([engine.labels(t, req.rate, req.force_tokens, req.force_digits) for t in texts])
+        return [{"drop": drops(text, next(labeled)) if text.strip() else []} for text in req.texts]
 
     @app.get("/healthz")
     async def healthz():

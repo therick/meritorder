@@ -94,7 +94,7 @@ gateway tracks **which replica** served its last turn and **how much of its pref
 | Source, best first | When | How |
 |---|---|---|
 | **KV events** | `serve.kv_events: true`, vLLM 0.30+, the controller reaches each replica's events (`kv-events` extra) | vLLM's own record of what it stored and evicted |
-| **Estimate from KV-cache metrics** | The replica's `/metrics` report cache size and token counters | Labelled *estimate* everywhere |
+| **Estimate from KV-cache metrics** | The replica's `/metrics` report cache size and token counters | Labeled *estimate* everywhere |
 | **Cache TTL** | Neither | Warm for `cache_ttl_seconds`, as for an API |
 
 **KV events.** vLLM publishes block stores and removals over ZeroMQ (`--kv-events-config`), tagged with the

@@ -10,8 +10,8 @@ what has been checked against the real thing, and what 0.2.0 still waits for ([R
 
 ## Tests
 
-3,899 tests (3,033 run anywhere; the other 866, mostly the real Redis and Postgres variants, run in CI; CI fails below
-95% line coverage). Each gateway, storage and state test runs against both in-memory stores and real Redis and
+4,435 tests, 927 of them the real Redis and Postgres variants, which run in CI (CI fails below 95% line
+coverage). Each gateway, storage and state test runs against both in-memory stores and real Redis and
 Postgres. Provider HTTP and streaming are parsed from real wire bytes; retries, failover and the circuit breaker are
 tested in CI.
 
@@ -56,13 +56,14 @@ how to run each one.
 | Gemini | With a key and on Vertex: `thinkingLevel`, thought signatures, mid-stream errors |
 | Bills | Anthropic caching savings against an invoice; each provider's real cost data in Reports → Bills; a broken-off stream's estimate against the bill |
 | Batches | Each provider's real batch API (file shapes, Bedrock's S3 layout, Azure's v1 fields); vLLM preempting batch work |
-| Stored responses | OpenAI's behaviour for an expired `previous_response_id`, earlier turns in `input_items`, deleting mid-chain |
+| Stored responses | OpenAI's behavior for an expired `previous_response_id`, earlier turns in `input_items`, deleting mid-chain |
 | Codex CLI | A real session over WebSocket; `apply_patch` on Claude or Kimi; OpenAI taking `namespace` and `tool_search` tools; Claude's web search live |
 | pi | A real coding session |
+| Company rollout | The sign-in helper on Windows and pushed by a device manager; department and cost center from a real Entra tenant; kill switches and the audit trail with several gateways under real traffic |
 | Sign-in | `meritorder login` (browser and device code) and Entra tokens as bearer tokens on a real tenant; Google Workspace sign-in and Google Groups |
 | MCP | A token refresh; servers that need a credential; a deployed gateway over HTTPS |
 | GPUs | A full SkyPilot cycle on Lambda, then another cloud (scale, spot preemption, lease, autodown, prices vs. the bill); real vLLM beyond one start; replica affinity and KV events on real replicas; the weights cache on RunPod and a Kubernetes PVC; Azure's self-delete path; Vast's ports |
-| Kubernetes | The sweep on a real cluster; llm-d's Gateway and endpoint picker; device plugin and autoscaler; NetworkPolicies; EKS, GKE and AKS sign-in; Helm with External Secrets, Reloader and workload identity |
+| Kubernetes | The sweep on a real cluster; llm-d's Gateway and endpoint picker; device plugin and autoscaler; NetworkPolicies; EKS, GKE and AKS sign-in; Helm with External Secrets, Reloader and workload identity; the chart's HTTPRoute, separate hosts and egress policy behind a real load balancer; [Azure's values file](../guides/deployment.md#azure-aks); a restore and a rollback ([Operations](../guides/operations.md)) |
 | Media | Azure Document Intelligence, Cohere, Voyage and Jina |
 | Routing on real traffic | Token calibration; cost-per-success chances; what a failure puts at stake; outcome signals and coding signals; exploration; judged labels against people; measured eval scores |
 | Compression | Whether agents still succeed on compressed results in real work (they did in a [scripted test](../decisions/121-only-cut-what-saves-a-quarter.md)); line picking beyond a few [live sessions](../decisions/122-a-cheap-model-picks-the-lines.md) on made-up tasks; the compressor's latency on an NVIDIA GPU and an x86 CPU |
@@ -73,7 +74,7 @@ how to run each one.
 - **The level rules are word lists.** A listed word sets a coding task's level whatever it's about: "security" in
   "update the security page's footer" makes it level 4. A task described in other words gets the ordinary level 3.
   A client that knows better can send `X-Route-Floor` or `X-Route-Hint`.
-- **A compacted conversation is levelled again from its summary,** which Claude Code puts in a user message, so the
+- **A compacted conversation is leveled again from its summary,** which Claude Code puts in a user message, so the
   next task's level can be higher than the task had.
 - **The learned router learns from weak signals.** Most answers get no signal, and it can move requests between levels
   but can't tell that every level is too low. Exploration (opt-in) measures that, only where a team turns it on.

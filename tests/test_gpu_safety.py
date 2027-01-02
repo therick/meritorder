@@ -1,4 +1,4 @@
-"""GPU lifecycle and cost safety: what the controller and provisioners once got wrong, each as the behaviour they now
+"""GPU lifecycle and cost safety: what the controller and provisioners once got wrong, each as the behavior they now
 have. A GPU that may bill is never left running unseen, uncounted or uncapped."""
 
 from __future__ import annotations

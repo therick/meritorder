@@ -519,6 +519,10 @@ export function TeamsEditor({ draft, setDraft, modelNames, backendNames, compres
         {SECTION.teams} People get their team from the sign-in mappings (Entra or Google groups, email addresses and domains: Access tab) or on the People page.
         Anyone in a team that isn't listed here uses the <b>default</b> team's settings.
       </Text>
+      {[["team_defaults", "Every team starts from these, where it sets nothing else"], ["team_rules", "No team can change these"]].map(([k, what]) => (
+        Object.keys(draft[k] ?? {}).length > 0 && <Alert key={k} color="gray" variant="light" title={what}>
+          <Text size="xs" className="mono" style={{ overflowWrap: "anywhere" }}>{JSON.stringify(draft[k])}</Text>
+          <Text size="xs" c="dimmed" mt={4}>The list and the forms below show only what each team sets itself. Edit this on the YAML tab ({k}).</Text></Alert>))}
       <Table.ScrollContainer minWidth={760}>
         <Table highlightOnHover verticalSpacing={6} fz="sm">
           <Table.Thead><Table.Tr><Table.Th>Team</Table.Th><Table.Th ta="right">Budget / month</Table.Th><Table.Th ta="right">Per person</Table.Th>

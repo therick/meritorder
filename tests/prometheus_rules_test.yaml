@@ -1,0 +1,125 @@
+# What the chart's alert rules (charts/meritorder/templates/prometheus-rule.yaml) fire on, and what they don't, for
+# `promtool test rules`. CI renders the rules, leaves out the annotations and puts them next to this file as rules.yaml.
+rule_files:
+- rules.yaml
+evaluation_interval: 1m
+tests:
+- name: healthy
+  interval: 1m
+  input_series:
+  - series: up{namespace="llm",service="mo-meritorder",pod="a"}
+    values: 1x200
+  - series: up{namespace="llm",service="mo-meritorder-worker-metrics",pod="w"}
+    values: 1x200
+  - series: meritorder_requests_total{namespace="llm",service="mo-meritorder",status="200",pod="a"}
+    values: 0+100x200
+  - series: meritorder_rejected_requests_total{namespace="llm",service="mo-meritorder",status="429",pod="a"}
+    values: 0+50x200
+  - series: meritorder_backend_available{namespace="llm",service="mo-meritorder",backend="anthropic",pod="a"}
+    values: 1x200
+  - series: meritorder_backend_available{namespace="llm",service="mo-meritorder",backend="nokey",pod="a"}
+    values: '0x200'
+  - series: meritorder_backend_available{namespace="llm",service="mo-meritorder",backend="gpu",pod="a"}
+    values: 1x20 0x200
+  - series: meritorder_gpu_replicas{namespace="llm",service="mo-meritorder",backend="gpu",pod="a"}
+    values: 1x20 0x200
+  alert_rule_test:
+  - eval_time: 100m
+    alertname: MeritOrderGatewayDown
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderServerErrors
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderBackendUnavailable
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderLedgerRowsLost
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderLedgerRowsWaiting
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderWorkerDown
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderWorkerStale
+    exp_alerts: []
+  - eval_time: 100m
+    alertname: MeritOrderBatchChecksFailing
+    exp_alerts: []
+- name: broken
+  interval: 1m
+  input_series:
+  - series: up{namespace="llm",service="mo-meritorder",pod="a"}
+    values: 1x100 0x40
+  - series: up{namespace="llm",service="mo-meritorder-worker-metrics",pod="w"}
+    values: 1x100 0x40
+  - series: meritorder_requests_total{namespace="llm",service="mo-meritorder",status="200",pod="a"}
+    values: 0+100x100
+  - series: meritorder_rejected_requests_total{namespace="llm",service="mo-meritorder",status="503",pod="a"}
+    values: 0+50x100
+  - series: meritorder_backend_available{namespace="llm",service="mo-meritorder",backend="anthropic",pod="a"}
+    values: 1x20 0x200
+  - series: meritorder_backend_available{namespace="llm",service="mo-meritorder",backend="bedrock",pod="a"}
+    values: 1x20 0x200
+  - series: meritorder_backend_available{namespace="llm",service="mo-meritorder",backend="bedrock",pod="b"}
+    values: 1x200
+  - series: meritorder_ledger_rows_dropped_total{namespace="llm",service="mo-meritorder",reason="full",pod="a"}
+    values: 0x40 5x100
+  - series: meritorder_ledger_rows_retried_total{namespace="llm",service="mo-meritorder",pod="a"}
+    values: 0x40 50x100
+  - series: meritorder_batch_poll_errors_total{namespace="llm",service="mo-meritorder-worker-metrics",backend="openai",status="500",pod="w"}
+    values: 0+1x200
+  - series: meritorder_worker_last_cycle_timestamp_seconds{namespace="llm",service="mo-meritorder-worker-metrics",pod="w"}
+    values: 0+60x30 1800x200
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: MeritOrderServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 60m
+    alertname: MeritOrderBackendUnavailable
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        backend: anthropic
+  - eval_time: 45m
+    alertname: MeritOrderLedgerRowsLost
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        reason: full
+  - eval_time: 45m
+    alertname: MeritOrderLedgerRowsWaiting
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 75m
+    alertname: MeritOrderBatchChecksFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        backend: openai
+  - eval_time: 40m
+    alertname: MeritOrderWorkerStale
+    exp_alerts: []
+  - eval_time: 60m
+    alertname: MeritOrderWorkerStale
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 101m
+    alertname: MeritOrderGatewayDown
+    exp_alerts: []
+  - eval_time: 110m
+    alertname: MeritOrderGatewayDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 120m
+    alertname: MeritOrderWorkerDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical

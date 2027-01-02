@@ -181,7 +181,7 @@ export type CompressionReport = {
 };
 /** How often later turns come 5-60 minutes after the last (decision 60). Counts halve weekly. */
 export type PauseShare = {
-  /** What routing uses: shrunk towards the organization's share, and that towards the prior. */
+  /** What routing uses: shrunk toward the organization's share, and that toward the prior. */
   share: number;
   /** The plain ratio of the counts; null before there are any. */
   measured: number | null;
@@ -592,6 +592,8 @@ export type ConfigSource = { source: "file" | "database"; version: number | null
 export type Validation = { ok: boolean; error?: string; summary?: ConfigSummary; document?: Doc; yaml?: string };
 export type Person = { id: string; email: string | null; display_name: string | null; team: string; role: string; managed: "idp" | "local";
   disabled: boolean; active_keys: number; last_seen: string | null; spend_month: number; requests_month: number;
+  /** From the directory, on every request they make: department, cost_center (decision 127). */
+  attributes?: Record<string, string>;
   /** Signs in with a password kept here; has two-factor on (decision 73). */
   has_password?: boolean; two_factor?: boolean;
   /** This person's own monthly limit; null means default_budget_usd_month applies (null there too: no per-person limit). */
@@ -828,6 +830,22 @@ export type AgentRequest = { client: string; scope: "mcp" | "models"; returns_to
 /** A tool signed in as you (GET /v1/me/agents). */
 export type AgentSignIn = { id: string; client: string; scope: "mcp" | "models"; created_at: string; last_used_at: string | null; expires_at: string };
 
+export type StopKind = "all" | "user" | "team" | "model" | "backend" | "tool_server";
+/** Something an admin stopped (GET /v1/admin/stops). Times are in seconds. */
+export type Stop = { kind: StopKind; name: string; by: string; at: number; until: number | null; reason: string | null };
+
+/** One entry of the audit trail (GET /v1/admin/audit). */
+export type AuditEvent = {
+  id: number; ts: string; action: string; outcome: "ok" | "denied" | "failed"; status: number | null; actor: string | null; actor_role: string | null;
+  via: string | null; key_id: string | null; target: string | null; ip: string | null; user_agent: string | null; request_id: string | null;
+  detail: Record<string, unknown>;
+};
+/** A request stopped before it reached a model (GET /v1/admin/refusals). */
+export type Refusal = {
+  ts: string; request_id: string; status: number; kind: string; reason: string; limit: string | null; user_id: string | null; team: string | null;
+  key_id: string | null; path: string | null; ip: string | null; user_agent: string | null;
+};
+
 export class Api {
   /** `key`: only the demo passes one. The console itself is signed in by its session cookie. */
   constructor(public key: string | null = null) {}
@@ -984,6 +1002,10 @@ export class Api {
     return (await this.request("/v1/admin/keys", { method: "POST", body: JSON.stringify(body) })).json() as Promise<NewKeyResult>;
   }
 
+  async rotateKey(id: string, overlap_hours = 24) {
+    return (await this.request(`/v1/admin/keys/${encodeURIComponent(id)}/rotate`, { method: "POST", body: JSON.stringify({ overlap_hours }) })).json() as Promise<NewKeyResult>;
+  }
+
   async revokeKey(id: string) {
     return (await this.request(`/v1/admin/keys/${encodeURIComponent(id)}`, { method: "DELETE" })).json();
   }
@@ -1093,16 +1115,31 @@ export class Api {
   refreshPrices() {
     return this.send<{ priced_routes: number; missing: string[]; updated: string; changed: string[]; disagreements: PriceStatus["disagreements"] }>("POST", "/v1/admin/prices/refresh");
   }
-  async downloadLedger(range: Range) {
-    const q = new URLSearchParams({ start: range.start, end: range.end });
-    const blob = await (await this.request(`/v1/reports/export.jsonl?${q}`)).blob();
+  private async download(path: string, name: string) {
+    const blob = await (await this.request(path)).blob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `meritorder-ledger-${range.start}.jsonl`;
+    a.download = name;
     a.click();
     URL.revokeObjectURL(a.href);
   }
+  downloadLedger(range: Range) {
+    return this.download(`/v1/reports/export.jsonl?${new URLSearchParams({ start: range.start, end: range.end })}`, `meritorder-ledger-${range.start}.jsonl`);
+  }
+  auditTrail(q: { action?: string; actor?: string; before?: number }) {
+    const p = new URLSearchParams({ limit: "50" });
+    for (const [k, v] of Object.entries(q)) if (v) p.set(k, String(v));
+    return this.get<{ events: AuditEvent[]; next: number | null }>(`/v1/admin/audit?${p}`);
+  }
+  downloadAuditTrail() { return this.download("/v1/admin/audit/export", "meritorder-audit.jsonl"); }
+  refusals() { return this.get<{ refusals: Refusal[] }>("/v1/admin/refusals?limit=2000"); }
 
+  stops() { return this.get<{ stops: Stop[] }>("/v1/admin/stops"); }
+  stop(body: { kind: StopKind; name: string; reason?: string; minutes?: number }) { return this.send<{ stops: Stop[] }>("POST", "/v1/admin/stops", body); }
+  resume(kind: StopKind, name: string) { return this.send<{ stops: Stop[] }>("DELETE", `/v1/admin/stops/${kind}/${encodeURIComponent(name)}`); }
+  revokeCredentials(body: { user?: string; team?: string; everyone?: boolean }) {
+    return this.send<{ keys: number; sessions: number; sign_ins: number; not_ended: string[] }>("POST", "/v1/admin/revoke", body);
+  }
   controls() { return this.get<Controls>("/v1/admin/controls"); }
   gpuEvents(limit = 100) { return this.get<{ events: GpuEvent[] }>(`/v1/admin/gpu/events?limit=${limit}`); }
   gpuControl(backend: string, body: { mode: "auto" | "off" | "on"; replicas?: number; drain?: boolean; hours?: number; reason?: string }) {

@@ -76,14 +76,20 @@ async def maintain_stored(ctx: WorkerContext, cfg: Config) -> dict | None:
         return None
 
 
-async def step(name: str, job) -> bool:
-    """One step of the worker's cycle. A step that raises is logged and the cycle goes on to the next one: Redis being
-    away must not stop retention deletes, and one bad training run must not stop alerts."""
+LAST_CYCLE = "meritorder_worker_last_cycle_timestamp_seconds"
+STEP_FAILURES = "meritorder_worker_step_failures_total"
+
+
+async def step(name: str, job, metrics=None) -> bool:
+    """One step of the worker's cycle. A step that raises is logged and counted, and the cycle goes on to the next one:
+    Redis being away must not stop retention deletes, and one bad training run must not stop alerts."""
     try:
         await job()
         return True
     except Exception:
         log.exception("worker: %s failed; the rest of the cycle goes on", name)
+        if metrics is not None:
+            metrics.inc(STEP_FAILURES, {"step": name})
         return False
 
 
@@ -93,6 +99,7 @@ async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None 
     if store.kind != "postgres":
         raise SystemExit("the worker needs Postgres: set MERITORDER_DATABASE_URL")
     state = make_state(os.environ.get("MERITORDER_REDIS_URL"))
+    store.command_timeout = None if backfill else 900.0  # a full rollup can take longer
     await store.init()
     follower = ConfigFollower(store, path=path, cfg=cfg)
     prices = PriceRefresher()
@@ -113,6 +120,11 @@ async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None 
     # them); --once does one pass. The batch requests this worker settles are its metrics.
     ctx = WorkerContext(store, state)
     port = metrics_port if metrics_port is not None else int(os.environ.get("MERITORDER_WORKER_METRICS_PORT") or 0)
+    finished = time.time()  # the end of the last cycle; the worker's start until then
+    if port and not once:
+        ctx.metrics.help[STEP_FAILURES] = "Steps of the worker's cycle that failed, by step; the rest of the cycle went on."
+        ctx.metrics.gauges = lambda: [(LAST_CYCLE, "When the worker last finished a cycle (its start, before the first), in Unix "
+                                       "time. Older than a few minutes: alerts, prices and reconciling have stopped.", {}, finished)]
     server = await serve_metrics(ctx.metrics, port) if port and not once else None
     if server is not None:
         log.info("worker metrics on :%d/metrics", port)
@@ -141,31 +153,33 @@ async def run_worker(once: bool = False, interval: int = 60, cfg: Config | None 
 
                 # Each step on its own: one that fails (Redis away, a query that times out, a training error) is logged
                 # and the rest of the cycle still runs.
-                await step("partitions", store.ensure_partitions)
-                await step("rollup", rollup)
+                await step("partitions", store.ensure_partitions, ctx.metrics)
+                await step("rollup", rollup, ctx.metrics)
                 # Redis's counters back to the ledger
-                await step("spend reconcile", lambda: reconcile_spend(store, state, cfg, lease_seconds=max(5, interval - 5)))
-                await step("alert webhook retries", lambda: retry_undelivered(state))  # the ones the webhook didn't take
-                await step("budget alerts", lambda: check_budgets(cfg, store, state))
-                await step("unpriced alerts", lambda: check_unpriced(cfg, state))
-                await step("spike alerts", lambda: check_spikes(store, state))
-                await step("prices", lambda: prices.maybe(cfg, store, state, time.monotonic()))
-                await step("quality scores", lambda: quality.maybe(cfg, store, state, time.monotonic()))
-                await step("bills", lambda: bills.maybe(cfg, store, state))
-                await step("router training", lambda: router.maybe(cfg, store, state))
-                await step("benchmark", bench)
-                await step("stored responses", lambda: maintain_stored(stored, cfg))
+                await step("spend reconcile", lambda: reconcile_spend(store, state, cfg, lease_seconds=max(5, interval - 5)), ctx.metrics)
+                await step("alert webhook retries", lambda: retry_undelivered(state), ctx.metrics)  # the ones the webhook didn't take
+                await step("budget alerts", lambda: check_budgets(cfg, store, state), ctx.metrics)
+                await step("unpriced alerts", lambda: check_unpriced(cfg, state), ctx.metrics)
+                await step("spike alerts", lambda: check_spikes(cfg, store, state), ctx.metrics)
+                await step("prices", lambda: prices.maybe(cfg, store, state, time.monotonic()), ctx.metrics)
+                await step("quality scores", lambda: quality.maybe(cfg, store, state, time.monotonic()), ctx.metrics)
+                await step("bills", lambda: bills.maybe(cfg, store, state), ctx.metrics)
+                await step("router training", lambda: router.maybe(cfg, store, state), ctx.metrics)
+                await step("benchmark", bench, ctx.metrics)
+                await step("stored responses", lambda: maintain_stored(stored, cfg), ctx.metrics)
                 # the MCP tool-call log
-                await step("MCP call log purge", lambda: store.purge_mcp_calls(datetime.now(UTC) - timedelta(days=cfg.mcp.log_days)))
+                await step("MCP call log purge", lambda: store.purge_mcp_calls(datetime.now(UTC) - timedelta(days=cfg.mcp.log_days)), ctx.metrics)
                 if once_batches is not None:
-                    await step("batches", once_pass)
+                    await step("batches", once_pass, ctx.metrics)
                 if once:
-                    await step("ClickHouse copy", lambda: copy_once(store))  # after the batch pass, so the rows it settled are copied too
+                    await step("ClickHouse copy", lambda: copy_once(store), ctx.metrics)  # after the batch pass, so the rows it settled are copied too
                 now = datetime.now(UTC)
                 if now.weekday() == 0 and now.hour >= 9:  # Monday morning, once per week
-                    await step("weekly digest", lambda: weekly_digest(cfg, store, state, now))
+                    await step("weekly digest", lambda: weekly_digest(cfg, store, state, now), ctx.metrics)
+                finished = time.time()
             except Exception:
                 log.exception("worker cycle failed")
+                ctx.metrics.inc(STEP_FAILURES, {"step": "configuration"})
             if once:
                 return
             await asyncio.sleep(interval)

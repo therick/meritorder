@@ -55,7 +55,8 @@ password gets a reset link. A password is checked against `auth.local.min_passwo
 
 > [!WARNING]
 > A static admin key from the environment or the config file keeps working after people have accounts. Outside a
-> laptop, remove it and restart the gateway: anyone who has it can do anything.
+> laptop, remove it and restart the gateway: anyone who has it can do anything. With SSO on, the gateway's log names
+> each one at start-up.
 
 ### Passwords, invites and sessions
 
@@ -76,8 +77,8 @@ password gets a reset link. A password is checked against `auth.local.min_passwo
   them and revokes the keys `meritorder login` got with the old password.
 - **Keys in the console.** "Sign in with an API key instead" opens a session tied to the key; revoking the key ends it.
 - **Cross-site requests.** A cookie request that changes something must carry the `x-meritorder-console` header and,
-  when the browser sends `Origin`, come from the gateway's own address (behind a renaming proxy, send
-  `X-Forwarded-Host`). The model APIs never accept the cookie.
+  when the browser sends `Origin`, come from the gateway's own address (behind a renaming proxy, set
+  `MERITORDER_PUBLIC_URL`). The model APIs never accept the cookie.
 
 ### SSO in the browser
 
@@ -94,8 +95,10 @@ the link or the provider; the full reason is in the gateway's log.
 | Google | A second OAuth client of type **Web application** with that redirect URI. Its ID in `MERITORDER_OIDC_BROWSER_CLIENT_ID`, its secret in `MERITORDER_OIDC_BROWSER_CLIENT_SECRET`. The button shows only when both are set |
 | Other OIDC providers | A client allowed the authorization-code flow with that redirect URI, and its secret if it's confidential |
 
-The redirect URI is built from the address the browser used (with `X-Forwarded-Proto` and `X-Forwarded-Host`); set
-`auth.oidc.redirect_uri` if that isn't what you registered. Where everyone should use SSO, set
+The redirect URI is the gateway's public address. Set `MERITORDER_PUBLIC_URL=https://llm.example.com` (several,
+comma-separated, if it has several) and requests can only choose among those. Without it, the address comes from each
+request's `X-Forwarded-Proto` and `X-Forwarded-Host`, whoever sent them. Set `auth.oidc.redirect_uri` if you registered
+something else. Where everyone should use SSO, set
 `auth.local.enabled: false`: the password form and invite links go away, and keys still work.
 
 ### Two-factor sign-in
@@ -119,12 +122,46 @@ six-digit code from an authenticator app, on the console and in `meritorder logi
 | `auth.local.enabled` | `true` | Password sign-in and invite links. Off: SSO and keys only |
 | `auth.local.min_password_length` | `12` | 8 to 128 |
 | `auth.local.invite_hours` | `72` | How long an invite or reset link works |
+| `auth.local.only` | everyone | The only addresses that may have a password ([Emergency access](#emergency-access)) |
+| `auth.local.require_two_factor` | `false` | A password alone acts as a user; the person's own role needs two-factor |
 | `auth.session_hours` | `12` | How long a console sign-in lasts |
 | `auth.agent_sign_in_days` | `30` | How long an agent's sign-in to the MCP gateway lasts ([Security](security.md)) |
 | `auth.oidc.browser` | `true` | The console's SSO button |
 | `auth.oidc.browser_client_id` | `client_id` | The client the browser signs in with (Google: the Web application client) |
 | `auth.oidc.browser_client_secret_env` | | Variable holding that client's secret (`MERITORDER_OIDC_BROWSER_CLIENT_SECRET` in the shipped config) |
 | `auth.oidc.redirect_uri` | browser's address + `/auth/sso/callback` | Set it if a proxy hides the public address |
+
+### Emergency access
+
+With SSO for everyone, keep one or two accounts for the day the identity provider is down:
+
+```yaml
+auth:
+  local:
+    only: [break.glass@example.com]   # nobody else may have a password
+    require_two_factor: true          # without it, a password acts as a user, not an admin
+```
+
+Create it with `meritorder accounts create break.glass@example.com --role admin`, sign in, turn on two-factor, and keep the
+password and recovery codes in your vault. Then remove the static admin key. Every sign-in is in the
+[audit trail](security.md#audit-trail).
+
+## Limits on keys
+
+```yaml
+auth:
+  keys:
+    max_days: 90              # no new key lasts longer, or for ever
+    allow_admin_role: false   # admins sign in (meritorder login --admin) instead of holding a key
+    known_people_only: true   # only for people who have signed in or come from your directory
+```
+
+These bind admins on the Keys page and the admin API. Keys that exist already keep their dates.
+
+**Changing a key** without an outage: **Replace** on the Keys page (or `POST /v1/admin/keys/{id}/rotate`) makes a new key with the
+same person, role, label and length, and lets the old one work for another 24 hours.
+
+`meritorder login` ends the key this computer got the last time.
 
 ## Signing in with Entra
 
@@ -140,6 +177,17 @@ One Entra application does sign-in and SCIM:
    `email` and `offline_access`, or people see "Need admin approval".
 5. For the console button, register the redirect URI ([SSO in the browser](#sso-in-the-browser)). For
    `meritorder login --device`, turn on Authentication → "Allow public client flows". The browser sign-in doesn't need it.
+
+**Who may come in.** By default, everyone in your tenant can sign in. Close that in one of these ways:
+
+| Way | What it does |
+|---|---|
+| Entra: Enterprise applications → your app → Properties → **Assignment required: Yes** | Entra refuses anyone not assigned to the app. Do this first |
+| `auth.oidc.required_groups: [<group object ID>]` | The gateway refuses a token that lists none of these groups |
+| `auth.oidc.require_provisioned: true` | The gateway refuses anyone SCIM (or an admin) hasn't created |
+
+Both settings also apply to Entra tokens that services send as their bearer token. They're checked when someone signs in, so
+use SCIM too: it ends access when someone leaves.
 
 Then map group object IDs to teams and roles in `auth.oidc` (`team_from_groups`, `role_from_groups`). A person's
 record is keyed by their object ID (`oid`); the email shown is `preferred_username`, since Entra sends no `email` for
@@ -159,7 +207,10 @@ With `MERITORDER_SCIM_TOKEN` set, Entra pushes people and group changes to `/sci
 recompute team and role with the sign-in mappings (an admin's pin still wins). Anyone deactivated or removed in Entra
 is disabled at once: their keys stop within a minute (spend history stays), their console sessions and agents'
 sign-ins end, and their stored responses are deleted. `active` works both ways: if Entra sends them as active again,
-they're enabled, even if an admin disabled them here.
+they're enabled, unless an admin here disabled them. Then only an admin can enable them.
+
+**Changing the secret:** put the new one in `MERITORDER_SCIM_TOKEN` and the old one in `MERITORDER_SCIM_TOKEN_PREVIOUS`, restart,
+give Entra the new one, then remove the old.
 
 Setup, in Entra → Enterprise applications → your app → Provisioning:
 
@@ -302,7 +353,7 @@ No domain-wide delegation is needed. The gateway asks for one read-only scope,
 `https://www.googleapis.com/auth/cloud-identity.groups.readonly` (a `cloud-platform` token from Workload Identity also
 works). Keys and tokens are never logged or stored.
 
-| Behaviour | Detail |
+| Behavior | Detail |
 |---|---|
 | When groups are read | At sign-in, and for anyone who used the gateway since their last read, once `refresh_seconds` (60) passed. A removal reaches every gateway in about two minutes |
 | Nested groups | `searchTransitiveGroups` where the edition has it (Workspace Enterprise, Cloud Identity Premium); else direct groups followed one call per group |
@@ -404,8 +455,46 @@ gateway or worker write for you (eval scores, an applied level, `auto_apply`) ar
 
 A save is applied at once on the gateway that took it; others check a Redis token every 5 seconds, and the worker and
 controller on each pass. **Config → History** lists versions and restores any as the newest. Saving needs Postgres
-(`MERITORDER_DATABASE_URL`). If a stored version can't be loaded, a starting gateway logs it and runs on the YAML
-file; the worker and controller keep what they had.
+(`MERITORDER_DATABASE_URL`). If a stored version can't be loaded, a starting gateway isn't ready, and the worker and
+controller don't run ([decision 128](../decisions/128-what-runs-while-a-store-is-away.md)).
+
+### Settings for every team
+
+```yaml
+team_defaults:                  # what every team starts from; its own settings win
+  user_budget_usd_month: 200
+  max_session_usd: 25
+  rate_limits: {user_rpm: 60}
+team_rules:                     # what no team can change
+  data_policy: {zero_retention: required}
+  allowed_backends: ["*", "!openrouter*"]
+routing:
+  backend_order: [foundry-claude, anthropic, bedrock*]
+```
+
+- **Defaults and rules** take any setting a team has, and also hold for teams that aren't listed. A team that sets
+  something else than a rule is an error when you save, and so is a misspelled rule.
+- **`backend_order`**: where a model with several backends goes first. The next one is used when that one is full or failing.
+  A session under way stays where its prompt cache is. A team can have its own order;
+  `["*"]` means by price.
+
+Edit these on Config → YAML.
+
+### The configuration in Git
+
+```bash
+meritorder login --admin
+meritorder config export gateway.yaml     # no secrets in it, only the names of their variables
+meritorder config diff gateway.yaml       # the file against what runs now
+meritorder config apply gateway.yaml --comment "Cap sessions at $25"
+```
+
+To allow changes only through the file, set `MERITORDER_CONFIG_SOURCE=file` on every process. The gateways then ignore saved
+versions, and the console can't save. People, keys, limits on a person and kill switches still work.
+
+`MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com` limits which hosts backends, tool servers, bill
+sources, the sign-in provider, the compressor and ClickHouse may be on. A configuration that names another is refused.
+Buckets for batch files go in the same list, as `s3://my-bucket` or `gs://my-bucket`.
 
 ## Budgets
 
@@ -461,6 +550,18 @@ teams:
 
 </details>
 
+### Discounts and cost centers
+
+- **A negotiated discount:** `backends.<name>.discount_pct: 12` takes 12% off every price there, a route's own `price:` too.
+  Routing, budgets and reports then count what you pay. Compare with the invoice in Reports → Bills.
+- **Cost centers:** `teams.<name>.tags: {cost_center: "4711"}` labels every request of a team. With SCIM, map
+  `department` and `employeeOrgData.costCenter` in Entra's provisioning to the enterprise attributes `department` and `costCenter`,
+  and each person's requests carry `department` and `cost_center`. A person's win over their team's, and neither can be changed by a
+  key or a request header.
+- **Where nothing sets one,** a client can still name its own in `X-MeritOrder-Tags`. Close that with a value for everyone:
+  `team_defaults: {tags: {cost_center: none, department: none}}`.
+- **Reports** group and filter by these like any [tag](reporting.md).
+
 ## Limits that stop runaway spend
 
 | Setting (per team) | What it does |
@@ -468,6 +569,8 @@ teams:
 | `budget_usd_month`, `user_budget_usd_month` | Monthly caps for the team, and the default for each person on it. Refused at 100%, alerts at 80% |
 | `max_session_usd` | Stops one session (typically an agent stuck in a loop) once it has spent this much. A Claude Code session's subagents and side requests count toward it |
 | `rate_limits: {user_rpm, user_tpm, team_rpm, team_tpm}` | Requests and prompt tokens per minute; 429 with `Retry-After` |
+| `spend_spikes` | When a person's hour of spend raises an alert, in place of the [organization's rule](#organization-wide-safeguards) |
+| `alert_webhook_env` | Name of the variable holding the team's own webhook URL, `MERITORDER_TEAM_WEBHOOK_<NAME>`, set on the worker. The team's budget, spike and digest messages go there instead of the organization's webhook; the console still lists the alerts |
 
 ## Organization-wide safeguards
 
@@ -484,6 +587,7 @@ backstop for traffic that doesn't go through the gateway.
 | `max_gpu_replicas` | `MERITORDER_MAX_GPU_REPLICAS` | no limit | Replica cap across all deployments |
 | `max_request_usd` | `MERITORDER_MAX_REQUEST_USD` | 25 | Per-request worst case ([below](#the-per-request-limit)) |
 | `alert_at` | | `[0.8, 1.0]` | Fractions of the org and GPU budgets that send alerts |
+| `spend_spikes` | | `{factor: 5, min_usd: 20, new_person_days: 7}` | Alerts when a person's last hour cost at least `min_usd` and `factor` times their average hour over 7 days, at most once a day. People who started in the last `new_person_days` have no average yet, so none for them. `enabled: false` turns it off |
 
 A variable is read only while its field still holds the `${...}` reference
 ([Where budgets and limits are set](#where-budgets-and-limits-are-set)). GPUs can also be stopped, pinned or stopped

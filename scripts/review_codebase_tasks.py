@@ -38,7 +38,7 @@ Judge two things, strictly:
 1. Underspecified: for every assert in every test, could a strong engineer who reads only the issue and the
    repository (as it was before the commit) write code that passes it? List each assertion that depends on
    something the issue doesn't state and the existing code wouldn't suggest: an exact string, number, order,
-   name, signature, default, or behaviour. Things the repository's existing conventions make clear, or
+   name, signature, default, or behavior. Things the repository's existing conventions make clear, or
    documented public formats (such as a provider's published API) a strong engineer knows, are fine.
 2. Gives away: list each place where the issue tells how to implement the change rather than what it must do:
    files or internal functions to edit, helpers to reuse, data structures, the reference's structure, or a

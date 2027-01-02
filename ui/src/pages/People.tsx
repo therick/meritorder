@@ -235,7 +235,8 @@ export function People({ api, me }: { api: Api; me: Me }) {
             <Table.Tbody>
               {rows.map((u) => (
                 <Table.Tr key={u.id} style={{ opacity: u.disabled ? 0.55 : 1 }}>
-                  <Table.Td><Text size="sm" fw={600}>{u.display_name ?? u.email ?? u.id}</Text>{(u.display_name || u.email) && <Text size="xs" c="dimmed">{u.email ?? u.id}</Text>}</Table.Td>
+                  <Table.Td><Text size="sm" fw={600}>{u.display_name ?? u.email ?? u.id}</Text>{(u.display_name || u.email) && <Text size="xs" c="dimmed">{u.email ?? u.id}</Text>}
+                    {Object.values(u.attributes ?? {}).length > 0 && <Text size="xs" c="dimmed" title="From the directory; on every request they make, for charge-back">{[u.attributes?.department, u.attributes?.cost_center].filter(Boolean).join(" · ")}</Text>}</Table.Td>
                   <Table.Td>
                     {admin ? <Select size="xs" data={[...new Set([...(res.data?.teams ?? []), u.team])]} value={u.team} allowDeselect={false} w={150} aria-label={`Team for ${u.id}`}
                       onChange={(v) => v && v !== u.team && patch(u, { team: v }, `Moved to ${v}.`)} /> : u.team}

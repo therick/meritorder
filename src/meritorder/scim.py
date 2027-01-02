@@ -33,6 +33,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from . import trail
 from . import alerts
 from .auth import ROLE_RANK, assign
 from .state import claim
@@ -41,6 +42,8 @@ log = logging.getLogger("meritorder.scim")
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+KEPT = {"department": "department", "costcenter": "cost_center"}  # its attributes kept here, and the tag each becomes
 GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
@@ -59,6 +62,7 @@ def ok(body: Any, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, media_type="application/scim+json")
 
 
+SCIM = "scim"  # who disabled someone (users.disabled_by), when the directory did
 GROUP_URN = "urn:ietf:params:scim:schemas:core:2.0:group:"
 
 
@@ -92,16 +96,23 @@ def truthy(v: Any) -> bool:
     return v.strip().lower() == "true" if isinstance(v, str) else bool(v)
 
 
+# The audit trail's name for a change, by (deletes, is about a group).
+ACTION = {(False, False): "scim.user", (True, False): "scim.user_removed", (False, True): "scim.group", (True, True): "scim.group_removed"}
+
+
 def build_router(gateway) -> APIRouter:
     router = APIRouter(prefix="/scim/v2", tags=["scim"])
 
     def authorized(request: Request) -> JSONResponse | None:
-        token = os.environ.get("MERITORDER_SCIM_TOKEN")
-        if not token:
+        # Two at once while the secret is changed: the new one here, the old one in _PREVIOUS until Entra has the new one.
+        tokens = [t for t in (os.environ.get("MERITORDER_SCIM_TOKEN"), os.environ.get("MERITORDER_SCIM_TOKEN_PREVIOUS")) if t]
+        if not os.environ.get("MERITORDER_SCIM_TOKEN"):
             return scim_error(404, "SCIM provisioning isn't enabled (set MERITORDER_SCIM_TOKEN)")
         sent = request.headers.get("authorization", "")
-        if not hmac.compare_digest(sent.encode(), f"Bearer {token}".encode()):
+        if not any([hmac.compare_digest(sent.encode(), f"Bearer {t}".encode()) for t in tokens]):
             return scim_error(401, "invalid SCIM token")
+        trail.note(actor="SCIM", via="scim", action=ACTION[request.method == "DELETE", "/Groups" in request.url.path]
+                   if request.method not in ("GET", "HEAD") else None)
         return None
 
     def base_url(request: Request) -> str:
@@ -126,6 +137,11 @@ def build_router(gateway) -> APIRouter:
             team, role = found.team, found.role
         await gateway.store.upsert_user(user_id, team, role, source="idp")
         gateway.authn.forget_user(user_id)
+        now = await gateway.store.get_user(user_id) or user  # an admin's pin may have kept them where they were
+        if (now["team"], now["role"]) != (user["team"], user["role"]):
+            trail.add("people", {"id": user_id, "team": now["team"], "role": now["role"], "was": f"{user['team']}, {user['role']}"})
+            if now["role"] == "admin" and user["role"] != "admin":
+                trail.add("made_admin", user_id)
         # The record sign-in made for the same person, when the ids didn't meet: a role these groups no longer give is
         # taken away there too. Only ever lowered: the match is by email address, and an address must never raise
         # anyone (their next sign-in sets team and role from their own token's groups). An admin's pin still wins.
@@ -156,12 +172,13 @@ def build_router(gateway) -> APIRouter:
         email address (the one sign-in made, when the ids didn't meet), whose keys are revoked: SCIM's ``active`` can
         bring back only the record it knows, so those stay off until an admin enables them or the person signs in to
         a fixed mapping."""
-        user = await gateway.store.update_user(user_id, disabled=True)
+        user = await gateway.store.update_user(user_id, disabled=True, disabled_by=SCIM)
         if not user:
             return False
+        trail.note(user_id, disabled=True)
         await end_access(user_id)
         for other in await same_email(user):
-            await gateway.store.update_user(other["id"], disabled=True)
+            await gateway.store.update_user(other["id"], disabled=True, disabled_by=SCIM)
             for k in await gateway.store.list_keys(user_id=other["id"]):
                 if not k.get("revoked_at"):
                     await gateway.store.revoke_key(k["id"])
@@ -225,8 +242,21 @@ def build_router(gateway) -> APIRouter:
         user = await gateway.store.get_user(user_id)
         await gateway.store.upsert_user(user_id, user["team"] if user else "default", user["role"] if user else "user",
                                         email=email, display_name=attrs.get("displayName"), source="ensure")
+        trail.note(user_id, email=email)
+        org = {KEPT[k.lower()]: str(v or "").strip()[:200] for k, v in (attrs.get(ENTERPRISE) or {}).items() if k.lower() in KEPT}
+        if org:  # on everything they do from now on (auth._for_use)
+            had = (user or {}).get("attributes") or {}
+            now = {k: v for k, v in {**had, **org}.items() if v}
+            if now != had:
+                await gateway.store.set_attributes(user_id, now)
+                gateway.authn.forget_user(user_id)
+                trail.note(attributes=now)
         if "active" in attrs:
-            if truthy(attrs["active"]):
+            if truthy(attrs["active"]) and user and user.get("disabled_at") and user.get("disabled_by") not in (None, SCIM):
+                # An admin here shut them out: the directory, which sends "active" with every change, doesn't undo that.
+                trail.note(kept_disabled=True)
+                log.warning("SCIM says %s is active; they stay disabled, as %s set on the People page", user_id, user["disabled_by"])
+            elif truthy(attrs["active"]):
                 await gateway.store.update_user(user_id, disabled=False)
                 gateway.authn.forget_user(user_id)
             else:
@@ -316,17 +346,26 @@ def build_router(gateway) -> APIRouter:
             return scim_error(404, "no such user")
         attrs: dict[str, Any] = {}
         for op in (await request.json()).get("Operations") or []:
-            if str(op.get("op", "")).lower() not in ("replace", "add"):
-                continue
             path, value = op.get("path"), op.get("value")
+            if str(op.get("op", "")).lower() == "remove" and str(path or "").lower().startswith(ENTERPRISE.lower() + ":"):
+                value = None  # no longer in a department
+            elif str(op.get("op", "")).lower() not in ("replace", "add"):
+                continue
             if path:
                 key = {"active": "active", "displayname": "displayName", "username": "userName"}.get(path.lower())
                 if key:
                     attrs[key] = value
                 elif path.lower().startswith("emails"):
                     attrs["emails"] = [{"value": value, "primary": True}] if isinstance(value, str) else value
+                elif path.lower().startswith(ENTERPRISE.lower()):
+                    name = path[len(ENTERPRISE):].lstrip(":")
+                    attrs.setdefault(ENTERPRISE, {}).update({name: value} if name else value if isinstance(value, dict) else {})
             elif isinstance(value, dict):
-                attrs.update(value)
+                for k, v in value.items():  # Entra also writes an extension's attribute as one long name
+                    if k.lower().startswith(ENTERPRISE.lower() + ":"):
+                        attrs.setdefault(ENTERPRISE, {})[k[len(ENTERPRISE) + 1:]] = v
+                    else:
+                        attrs[k] = v
         await apply_user_attrs(user_id, attrs)
         return ok(await user_resource(await gateway.store.get_user(user_id), request))
 
@@ -368,6 +407,7 @@ def build_router(gateway) -> APIRouter:
         group = {"id": uuid.uuid4().hex, "display_name": body["displayName"], "external_id": body.get("externalId"),
                  "members": [m["value"] for m in body.get("members") or [] if m.get("value")]}
         await gateway.store.save_scim_group(group)
+        trail.note(group["display_name"], external_id=group["external_id"], members=len(group["members"]))
         for uid in group["members"]:
             await recompute(uid)
         return ok(group_resource(group, request), 201)
@@ -385,6 +425,8 @@ def build_router(gateway) -> APIRouter:
         before = set(g.get("members") or [])
         g["members"] = list(dict.fromkeys(members))
         await gateway.store.save_scim_group(g)
+        trail.note(g["display_name"], external_id=g.get("external_id"), members=len(g["members"]),
+                   added=sorted(set(g["members"]) - before)[:50] or None, removed=sorted(before - set(g["members"]))[:50] or None)
         changed = before ^ set(g["members"]) if g.get("external_id") == external_id else before | set(g["members"])
         for uid in sorted(changed):
             await recompute(uid)
@@ -441,6 +483,7 @@ def build_router(gateway) -> APIRouter:
         if not g:
             return scim_error(404, "no such group")
         await gateway.store.delete_scim_group(gid)
+        trail.note(g["display_name"], external_id=g.get("external_id"))
         for uid in g.get("members") or []:
             await recompute(uid)
         return Response(status_code=204)

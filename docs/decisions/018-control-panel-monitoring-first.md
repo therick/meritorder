@@ -11,6 +11,6 @@ what needs attention); configuration is one page among several. Mantine gives a 
 dependencies; charts stay hand-written SVG.
 
 The look ("Clean technical"): Geist and Geist Mono bundled, so the strict CSP and offline use hold; one indigo accent
-for the current place, the primary action and the series that matters; other series muted grey; green, amber and red
+for the current place, the primary action and the series that matters; other series muted gray; green, amber and red
 only for status, always with an icon and a word. Both schemes are designed; the console opens dark. Tokens live in
 `ui/src/theme.ts`.

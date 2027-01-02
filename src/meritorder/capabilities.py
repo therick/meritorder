@@ -23,7 +23,7 @@ FEATURES: dict[str, dict[str, set[str]]] = {
         "vision": set(),
     },
     "transcription": {
-        # OpenAI's API as Whisper and the servers modelled on it take it; OpenAI's own newer models declare their own
+        # OpenAI's API as Whisper and the servers modeled on it take it; OpenAI's own newer models declare their own
         # (config/models-media.yaml), since each takes a different part of it.
         "openai": {"timestamps", "word_timestamps", "prompt", "temperature", "language", "stream"},
         "mistral": {"timestamps", "diarization", "known_speakers", "keywords", "temperature", "language"},

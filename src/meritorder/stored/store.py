@@ -136,7 +136,7 @@ class MemoryStored:
         return copy.deepcopy(r) if r else None
 
     async def update_stored_response(self, rid: str, unless_status: tuple[str, ...] = (), **fields) -> dict | None:
-        """``unless_status``: leave the row as it is when its status is one of these (a cancelled background response
+        """``unless_status``: leave the row as it is when its status is one of these (a canceled background response
         isn't marked completed by the turn that was still running)."""
         r = self._responses.get(rid)
         if r is None or r["status"] in unless_status:

@@ -8,7 +8,7 @@ finding where a change belongs in a large codebase and not breaking anything.
 
 ## Decision
 Each task is a commit from Merit Order's history: the repository before it (6,000–17,000 lines, 50–630 tests), an issue
-describing the behaviour and the names the tests use, file tools, and pytest in a sandbox. Grading follows SWE-bench:
+describing the behavior and the names the tests use, file tools, and pytest in a sandbox. Grading follows SWE-bench:
 the commit's added or changed tests must pass, and so must every test that passed before. Snapshots share file texts,
 stored once.
 

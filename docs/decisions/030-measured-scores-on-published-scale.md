@@ -18,5 +18,5 @@ says which changes routing.
 
 **Rejected:**
 - Fitting an Epoch-style ability scale to a few dozen tasks: mostly noise.
-- Counting easy tasks: every model passes them, squeezing scores towards 5.
+- Counting easy tasks: every model passes them, squeezing scores toward 5.
 - Scaling each run on its own: a run of weak models would make the best of them a 5.

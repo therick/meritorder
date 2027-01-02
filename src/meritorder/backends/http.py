@@ -141,6 +141,9 @@ class HTTPBackend(Backend):
     def client(self, client: httpx.AsyncClient) -> None:  # tests: one client of their own (a MockTransport)
         self.pools = PoolSet.of(client)
 
+    def open_requests(self) -> int:
+        return self.pools.open()
+
     async def close(self) -> None:
         await self.pools.aclose()
 
