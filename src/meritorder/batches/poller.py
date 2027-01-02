@@ -9,7 +9,7 @@ the wait doubling while nothing changes (and after errors) up to ``max_poll_seco
 time instead, and asked again within seconds while it has requests waiting and the deployment has room.
 
 A job a GPU handed on (gpu.py) got a fresh 24-hour window at its provider when it was submitted, which ends after the
-batch's own. So it's asked again no later than the batch's deadline (``expires_at``), cancelled if it's still running
+batch's own. So it's asked again no later than the batch's deadline (``expires_at``), canceled if it's still running
 then, and what the provider hadn't run settles as expired: the client's 24 hours hold.
 
 Settling reads the job's results once, as they stream from the provider, and keeps none of their content: each request
@@ -91,7 +91,7 @@ def past_deadline(b: dict, job: dict, now: datetime | None = None) -> bool:
 
 
 def cut_at_deadline(b: dict, job: dict) -> bool:
-    """The gateway cancelled this job at its batch's deadline (not the client): what it hadn't run expired."""
+    """The gateway canceled this job at its batch's deadline (not the client): what it hadn't run expired."""
     return handed_on(job) and bool(job.get("cancel_sent")) and not b.get("cancel_requested_at")
 
 
@@ -146,7 +146,7 @@ def ledger_row(cfg: Config, b: dict, job: dict, line: dict, o: Outcome, ts: date
     gpu = self_cost(usage) if self_cost is not None and usage.total_tokens else None
     costs = line_costs(cfg, b, line, job.get("prices") or {}, usage, gpu) if usage.total_tokens else Costs(0, 0, 0, 0, 0, 0, 0)
     bc = cfg.backend(job["backend"])
-    error = None if o.status == "succeeded" else (o.message or {"canceled": "cancelled before it ran", "expired": "the provider didn't run it in time"}
+    error = None if o.status == "succeeded" else (o.message or {"canceled": "canceled before it ran", "expired": "the provider didn't run it in time"}
                                                    .get(o.status, "failed"))
     return {"id": uuid.uuid4(), "ts": ts, "user_id": b["user_id"], "team": b["team"], "key_id": b.get("key_id"), "session_id": None,
             "tags": {**(b.get("tags") or {}), **({"usage": "estimated"} if estimated else {})}, "client_format": "embeddings" if line["kind"] == "embeddings" else b["client_format"],
@@ -194,7 +194,7 @@ class BatchPoller:
             raise LostLease(job["id"])
 
     async def hold(self, every: float = LEASE_SECONDS / 3) -> None:
-        """Renew the leases of the jobs being worked on, until cancelled."""
+        """Renew the leases of the jobs being worked on, until canceled."""
         while True:
             await asyncio.sleep(every)
             for job_id in list(self.held):
@@ -322,10 +322,10 @@ class BatchPoller:
                 log.warning("couldn't cancel batch job %s, which has no requests: %s", job["id"], e.message)
             log.warning("batch job %s on %s holds no requests of batch %s: cancelled at the provider", job["id"], job["backend"], b["id"])
             await alerts.notify(f"Batch job {job['id']} on {job['backend']} (batch {b['id']}) was running requests that another job "
-                                f"also has. It was cancelled; what {job['backend']} ran of it before that is billed and is not in "
+                                f"also has. It was canceled; what {job['backend']} ran of it before that is billed and is not in "
                                 "the ledger.", state=self.ctx.state, title="Batch job submitted twice", page="reports", team=b.get("team"))
             await store.update_batch_job(job["id"], self.owner, release=True, status="failed", ended_at=datetime.now(UTC), cancel_sent=True,
-                                         error="it held no requests (they were handed on twice), so it was cancelled")
+                                         error="it held no requests (they were handed on twice), so it was canceled")
             await self.finish(b["id"])
             return
         if job["status"] == "running":

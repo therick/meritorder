@@ -11,7 +11,7 @@
   commands use `meritorder login --admin`. Keys from earlier logins keep their role until they expire or you revoke them.
 - **Settings for every team at once:** `team_defaults` (each team may change them) and `team_rules` (none can).
   `backend_order` says which provider comes first at the same price, `discount_pct` counts a negotiated discount, and
-  `teams.<name>.tags` with the department and cost centre from SCIM label every request for charge-back
+  `teams.<name>.tags` with the department and cost center from SCIM label every request for charge-back
   ([guide](docs/guides/access-and-budgets.md#settings-for-every-team),
   [decision 127](docs/decisions/127-one-place-for-what-every-team-gets.md)).
 - `meritorder config export`, `diff` and `apply`; `MERITORDER_CONFIG_SOURCE=file` makes the file the only configuration;
@@ -228,7 +228,7 @@ migrations 21 to 31 (`meritorder migrate`); read the upgrade notes below first, 
     - `strict` only for schemas OpenAI's strict mode takes.
     - Schemas sent to Claude are closed, or asked for in words when Claude can't take them.
     - The refusal says which models are known to give the option and which may.
-  - **SCIM.** `excludedAttributes` takes the URN form, and `attributes=` is honoured.
+  - **SCIM.** `excludedAttributes` takes the URN form, and `attributes=` is honored.
 - The gaps left after the third audit, and live checks on a real GPU and a real Entra tenant (#66–#71):
   - **Upgrade notes.**
     - A batch job whose create call got no clear answer (a timeout, a 502/504) is no longer sent to the next route.
@@ -248,12 +248,12 @@ migrations 21 to 31 (`meritorder migrate`); read the upgrade notes below first, 
     - CI runs the chart on a kind cluster.
   - **GPUs.** KV-cache affinity follows a hybrid model's full-attention group. On Qwen3.5 it followed a Mamba group
       and saw 528 cached tokens where vLLM reused 6,336. Found on a Lambda A10.
-  - **SCIM.** Reading one group honours `excludedAttributes=members`. The Entra setup in docs/06 is checked against
+  - **SCIM.** Reading one group honors `excludedAttributes=members`. The Entra setup in docs/06 is checked against
     a real tenant.
   - **Codex.** The "Model metadata for `auto` not found" warning stays. docs/04 says why, and gives a Codex-side
     workaround.
 - A third audit: six code reviews and three end-to-end tests with the real SDKs, Claude Code and Codex (#59–#64). The
-  ones that change behaviour:
+  ones that change behavior:
   - **Upgrade notes.**
     - `meritorder` commands a person runs (`usage`, `setup`, `batch`, `export`, ...) no longer read a `.env` from the
       folder they're run in, so a cloned repository can't point them, or Claude Code, at another host (decision 105).
@@ -311,7 +311,7 @@ migrations 21 to 31 (`meritorder migrate`); read the upgrade notes below first, 
     - Anthropic `search_result` blocks become text.
     - Codex's model-list request is answered in Codex's format.
 - A second audit: the first audit's fixes reviewed again, and the learned router, reports, the console, batches and
-  the Responses WebSocket read for the first time (#53–#57). The ones that change behaviour:
+  the Responses WebSocket read for the first time (#53–#57). The ones that change behavior:
   - **Upgrade note: KV events on Kubernetes.** `serve.kv_events: true` with `provisioner: kubernetes` no longer loads
     unless `serve.kv_events_private_network: true` says a NetworkPolicy keeps the events port private: the events
     carry every request's token ids. On SkyPilot the events no longer leave the replica except through its keyed gate
@@ -351,7 +351,7 @@ migrations 21 to 31 (`meritorder migrate`); read the upgrade notes below first, 
   Azure Document Intelligence add-ons that cost extra are refused unless the route prices them
   (`price.per_page_addons`, decision 97).
 - An audit of the whole gateway (security, routing, the proxy path, scaling, media, the MCP gateway, the console and
-  docs), with every finding fixed and covered by a test (#44–#49). The ones that change behaviour:
+  docs), with every finding fixed and covered by a test (#44–#49). The ones that change behavior:
   - **Keys.** A team lead creates keys only for themselves or for people already on their team as users; a lead's key
     stops working if its person moves team. Batches and their files belong to a person on a team. A password link
     asks for the two-factor code when two-factor is on (decision 96).
@@ -776,7 +776,7 @@ Licensed under the GNU AGPL-3.0-only.
 - **A GPU with no known price never starts.** A billed replica priced at 0 or unknown is never launched, and a
   Kubernetes deployment without a priced node type is refused when the config loads.
 - **Kubernetes deployments are stopped and swept.** A deployment dropped or moved by a config change is stopped, and
-  each cycle deletes this install's labelled resources that no deployment owns. A stop waits until the pods are gone.
+  each cycle deletes this install's labeled resources that no deployment owns. A stop waits until the pods are gone.
 - **Leases hold through outages.** The controller renews leases before it touches Postgres, renews what it can with
   Redis down, and times out a hung SkyPilot call, so a store or SkyPilot outage doesn't stop healthy replicas.
 - **Other fixes.** Ending a pin no longer undoes a Stop all. The burn cap counts actual burn, not only the expected
@@ -859,7 +859,7 @@ Licensed under the GNU AGPL-3.0-only.
 - A new Claude session is priced as the gateway sends it: its first turn's cache writes at the 5-minute price, not
   the hour's. A new Claude Haiku session on the direct Claude backends looked 44% dearer than on OpenRouter; now the
   only difference is the hour's premium on later turns, about 5%.
-- Batch work a GPU hands to a provider is cancelled at the batch's 24-hour deadline if it's still running, so the
+- Batch work a GPU hands to a provider is canceled at the batch's 24-hour deadline if it's still running, so the
   client's deadline holds; OpenRouter, which can't cancel, is no longer a GPU's fallback.
 - A GPU without `max_concurrency` whose controller sample is stale still has its queue bounded.
 - The level rules read the last messages a person wrote, skipping user messages made only of tool results (the
@@ -871,7 +871,7 @@ Licensed under the GNU AGPL-3.0-only.
 
 - Not checked against live accounts: providers other than OpenRouter, Anthropic and OpenAI; real cloud GPUs
   beyond one Lambda replica (no scaling, preemption, lease expiry or bill on a real cloud yet, and the per-cloud
-  behaviour is read from SkyPilot's source); Entra,
+  behavior is read from SkyPilot's source); Entra,
   Google sign-in and SCIM; batch APIs; bill sources; the Responses API's stored mode, its WebSocket transport and
   Codex's tools with a real Codex CLI; Claude's web search. They're tested against payloads written from each
   provider's docs.

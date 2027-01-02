@@ -396,7 +396,7 @@ async def test_xai_batches_add_requests_in_pieces_and_page_through_results():
     fake.on("GET", r"/v1/batches/xb_2$", httpx.Response(200, json={"state": {"num_requests": 2, "num_pending": 2}, "cancel_time": "t"}))
     assert (await api.poll({**job, "provider_id": "xb_2"})).provider_status == "cancelling"
     fake.on("POST", r"/v1/batches/xb_1/requests$", httpx.Response(400, json={"error": "model not supported for batch"}))
-    with pytest.raises(BackendError, match="not supported for batch"):  # the half-made batch is cancelled
+    with pytest.raises(BackendError, match="not supported for batch"):  # the half-made batch is canceled
         await api.submit(JOB, [("r0", {"model": "grok-2", "messages": []})])
     assert len(fake.sent("POST", r":cancel$")) == 2
 

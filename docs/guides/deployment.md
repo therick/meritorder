@@ -640,7 +640,7 @@ file in its address, `?sslmode=verify-full&sslrootcert=/etc/meritorder/ca/ca-bun
 | Models for the compressor and embedder | `huggingface.co` and the download hosts it redirects to | Those pods don't start |
 | Your own | Postgres (5432), Redis (6379, or 10000 on Azure), MCP servers, a telemetry collector | |
 
-Nothing is sent to Merit Order's authors: there's no telemetry, licence check or update check.
+Nothing is sent to Merit Order's authors: there's no telemetry, license check or update check.
 
 ## Configuration
 

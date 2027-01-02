@@ -56,7 +56,7 @@ how to run each one.
 | Gemini | With a key and on Vertex: `thinkingLevel`, thought signatures, mid-stream errors |
 | Bills | Anthropic caching savings against an invoice; each provider's real cost data in Reports → Bills; a broken-off stream's estimate against the bill |
 | Batches | Each provider's real batch API (file shapes, Bedrock's S3 layout, Azure's v1 fields); vLLM preempting batch work |
-| Stored responses | OpenAI's behaviour for an expired `previous_response_id`, earlier turns in `input_items`, deleting mid-chain |
+| Stored responses | OpenAI's behavior for an expired `previous_response_id`, earlier turns in `input_items`, deleting mid-chain |
 | Codex CLI | A real session over WebSocket; `apply_patch` on Claude or Kimi; OpenAI taking `namespace` and `tool_search` tools; Claude's web search live |
 | pi | A real coding session |
 | Sign-in | `meritorder login` (browser and device code) and Entra tokens as bearer tokens on a real tenant; Google Workspace sign-in and Google Groups |

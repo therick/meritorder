@@ -4,7 +4,7 @@ import { usd } from "../api";
 import { Icon, type IconName } from "./icons";
 
 /** A panel: a header row (title, an optional dimmed hint, controls on the right), a hairline, the body, and an
- * optional grey footer for notes, "Answered by" and links. `flush` drops the body's padding, for tables. */
+ * optional gray footer for notes, "Answered by" and links. `flush` drops the body's padding, for tables. */
 export function Panel({ title, hint, right, footer, flush, children, ...rest }:
   { title: ReactNode; hint?: ReactNode; right?: ReactNode; footer?: ReactNode; flush?: boolean; children?: ReactNode } & Record<string, unknown>) {
   return (

@@ -18,7 +18,7 @@ with httpx. The learned router's tables stay in Postgres.
 - Gateways writing both: buffered rows lost on a crash, and racing writers.
 - Moving the ledger to ClickHouse: budgets would depend on an eventually consistent store.
 - ReplacingMergeTree: needs `FINAL` on every query.
-- JSON rows: ClickHouse 26.3 parsed some 17-digit costs to the neighbouring double.
+- JSON rows: ClickHouse 26.3 parsed some 17-digit costs to the neighboring double.
 - Auto-dropping old Postgres partitions: destructive; the operator decides.
 
 ## Consequences

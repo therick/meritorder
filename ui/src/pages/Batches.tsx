@@ -22,7 +22,7 @@ function Counts({ b }: { b: BatchRow }) {
   const parts = [
     c.processing ? `${num(c.processing)} waiting` : "",
     c.errored ? `${num(c.errored)} failed` : "",
-    c.canceled ? `${num(c.canceled)} cancelled` : "",
+    c.canceled ? `${num(c.canceled)} canceled` : "",
     c.expired ? `${num(c.expired)} expired` : "",
   ].filter(Boolean);
   return <span title={b.errors.join("\n")}>{num(c.succeeded)} / {num(b.requests)}{parts.length ? <Text span size="xs" c="dimmed"> ({parts.join(", ")})</Text> : null}</span>;
@@ -67,7 +67,7 @@ export function Batches({ api, me, range }: { api: Api; me: Me; range: Range }) 
     setBusy(b.id);
     try {
       await api.cancelBatch(b);
-      notifications.show({ color: "green", title: "Batch cancelled", message: `${b.id}: the providers stop what hasn't run yet.` });
+      notifications.show({ color: "green", title: "Batch canceled", message: `${b.id}: the providers stop what hasn't run yet.` });
       await res.reload();
     } catch (e) {
       notifications.show({ color: "red", title: "Couldn't cancel the batch", message: e instanceof Error ? e.message : String(e) });

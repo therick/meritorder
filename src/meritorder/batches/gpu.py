@@ -112,7 +112,7 @@ class GpuBatches(BatchAPI):
                               str(r.get("message") or ""))
 
     async def cancel(self, job):
-        return None  # the runner stops at its next slice, when it sees the batch was cancelled
+        return None  # the runner stops at its next slice, when it sees the batch was canceled
 
     async def purge(self, job):
         if self.content is not None:

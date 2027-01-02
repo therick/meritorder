@@ -7,7 +7,7 @@ client's format when it asks for them. The worker polls the jobs until they end 
 
 * ``store``: the tables (metadata only, plus encrypted uploads until they're submitted), as mixins of the stores.
 * ``providers``: each provider's batch API.
-* ``service``: creating, reading, cancelling and joining batches; settling their results into the ledger.
+* ``service``: creating, reading, canceling and joining batches; settling their results into the ledger.
 * ``poller``: the worker's loop over provider jobs.
 * ``api``: the HTTP endpoints.
 """

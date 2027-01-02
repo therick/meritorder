@@ -481,7 +481,7 @@ async def test_running_skipped_tasks_again_fills_them_in():
     view = await jobs.latest_view(store)
     hard = view["kimi"]["tasks"]["coding"]["hard"]
     # 10 from the first run (c5-0 replaced by the second run's fail), c5-x from the second; c5-y never graded (a
-    # cancelled run doesn't count), so it's still skipped.
+    # canceled run doesn't count), so it's still skipped.
     assert hard == {"passed": 9, "runs": 11} and view["kimi"]["skipped"] == 1 and view["kimi"]["tasks"]["coding"]["score"] == 5.0
     assert view["kimi"]["run_id"] == "ev_2" and view["kimi"]["runs"] == ["ev_2", "ev_1"]
     assert {f["id"] for f in view["kimi"]["failed"]} == {"c5-0", "c5-x"}
@@ -820,7 +820,7 @@ async def test_eval_api_estimate_start_cancel_and_report(gateway, client):
     assert progress.json() == {"id": cli["id"], "status": "running"}
     await client.post(f"/v1/admin/evals/runs/{cli['id']}/cancel", headers=admin)
     seen = await client.patch(f"/v1/admin/evals/runs/{cli['id']}", headers=admin, json={"progress": {"done": 2, "total": 8}})
-    assert seen.json()["status"] == "cancelling"  # the CLI learns the console cancelled it
+    assert seen.json()["status"] == "cancelling"  # the CLI learns the console canceled it
     scores = {"small": {"tasks": {"general": {"suggested": 1, "levels": {"1": 1.0}, "pass_rate": 1.0}}, "pass_rate": 1.0, "cost": 0.01}}
     done = await client.patch(f"/v1/admin/evals/runs/{cli['id']}", headers=admin, json={"status": "done", "scores": scores, "results": []})
     assert done.json()["status"] == "done"

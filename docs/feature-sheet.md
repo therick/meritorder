@@ -279,7 +279,7 @@ savings split by cause, and costs checked against several providers' bills (Lite
 ## Honest limits
 
 Merit Order is 0.1.0. About 3,900 tests run in CI (95% line coverage floor), each gateway, storage and state test
-against both in-memory stores and real Redis and Postgres. But most provider behaviour is tested against mocks written
+against both in-memory stores and real Redis and Postgres. But most provider behavior is tested against mocks written
 from the providers' docs.
 
 **Checked live so far:** OpenRouter, Anthropic and OpenAI (smoke tests, `auto` routing, prompt caching in real

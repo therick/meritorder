@@ -188,7 +188,7 @@ async def test_files_pages_on_either_store(store):
 
 
 async def test_a_batch_cancelled_while_its_rows_are_built_reserves_nothing(setup, monkeypatch):  # noqa: F811
-    """The rows were put together after the reservation, with a turn for other tasks between them: a request cancelled
+    """The rows were put together after the reservation, with a turn for other tasks between them: a request canceled
     at one of those turns (the client went away) kept its reservation, and no batch was there to give it back."""
     import pytest
 

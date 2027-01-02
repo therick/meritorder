@@ -92,7 +92,7 @@ class PoolSet:
         client = self._clients[i]
         if client is None:
             if self._ssl is None and "transport" not in self.kwargs:
-                self._ssl = httpx.create_ssl_context()  # verifies, and honours SSL_CERT_FILE / SSL_CERT_DIR
+                self._ssl = httpx.create_ssl_context()  # verifies, and honors SSL_CERT_FILE / SSL_CERT_DIR
             extra = {} if "transport" in self.kwargs else {"verify": self._ssl}
             client = self._clients[i] = _Client(timeout=self.timeout, limits=self.limits, **extra, **self.kwargs)
         return client

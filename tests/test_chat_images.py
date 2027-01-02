@@ -47,7 +47,7 @@ def test_prompt_and_images_from_the_conversation():
     with pytest.raises(chat_images.MediaError, match="no text"):
         chat_images.image_request({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": PNG}}]}]})
     with pytest.raises(chat_images.MediaError, match="unknown image_config"):
-        chat_images.image_request({"messages": [user("x")], "image_config": {"colour": "red"}})
+        chat_images.image_request({"messages": [user("x")], "image_config": {"color": "red"}})
 
 
 # --------------------------------------------------------------- the endpoints

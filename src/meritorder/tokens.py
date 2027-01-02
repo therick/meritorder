@@ -54,7 +54,7 @@ _CLASSES = _class_table()
 # from swinging with the mix of prose, code, data and languages in a conversation.
 W_LETTER = 0.28  # ASCII letters: common words are one token, so prose is about 4 characters a token
 W_DIGIT = 0.4  # digits go in groups of up to three, or one at a time
-W_PUNCT = 0.5  # symbols often merge with a neighbour ("):", '{"')
+W_PUNCT = 0.5  # symbols often merge with a neighbor ("):", '{"')
 W_SPACE = 0.05  # a space usually belongs to the next word's token
 W_NEWLINE = 1.0
 W_INDENT = 1.0  # an indented line's leading spaces are a token of their own

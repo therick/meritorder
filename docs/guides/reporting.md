@@ -496,7 +496,7 @@ repaired is missing between its delete and its insert, usually for under a secon
 |---|---|
 | Most of them (2 of 3) | Goes on. A replica that comes back catches up by itself |
 | Half or fewer (1 of 2) | Waits; Postgres answers the reports, and nothing is lost. Use 3 replicas to ride out one |
-| One is gone for good | Run `SYSTEM DROP REPLICA '<name>' FROM DATABASE <database>` on another, so it no longer counts towards the majority, and take it out of the cluster's definition |
+| One is gone for good | Run `SYSTEM DROP REPLICA '<name>' FROM DATABASE <database>` on another, so it no longer counts toward the majority, and take it out of the cluster's definition |
 | One is added | It gets the tables and rows when the worker next starts |
 
 **Moving an existing copy.** Setting `cluster` on a database with plain tables is refused, and they're left as they are.

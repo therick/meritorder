@@ -84,7 +84,7 @@ def chat_body() -> dict:
 
 def agent_body(marker: str = "") -> dict:
     """An agent's turn with 12 tool results (about 100k characters, 28k tokens) and 8 tools: docs pages (prose), source
-    files, and a test log with terminal colours and repeated lines (what the rules shorten). ``marker`` goes into the
+    files, and a test log with terminal colors and repeated lines (what the rules shorten). ``marker`` goes into the
     last result, so each request can bring a new one."""
     docs = "".join(_read(os.path.join("docs/decisions", f)) for f in sorted(os.listdir(os.path.join(ROOT, "docs/decisions")))
                    if f[:3].isdigit()) + _read("docs/concepts.md")

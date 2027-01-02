@@ -495,7 +495,7 @@ class Batches:
     def _shape(self, line: Line, batch_id: str) -> None:
         """The request as the chosen route's provider takes it, and its estimated cost. On a GPU, also its fallback: the
         next route with a provider batch API that takes a job of any size (not Bedrock's, which needs 100 requests) and can
-        be cancelled (not OpenRouter's: a job handed on late is cancelled at the batch's deadline), shaped for it now, so the
+        be canceled (not OpenRouter's: a job handed on late is canceled at the batch's deadline), shaped for it now, so the
         worker can hand the request on without routing it again. What's reserved is the fallback's estimate, since the
         request may end up there."""
         c = line.cand
@@ -654,7 +654,7 @@ class Batches:
              "reserved_cost": planned, "reserve_month": month_key(now),
              "output_file_id": new_id("file-") if client_fmt == "openai" else None, "error_file_id": new_id("file-") if client_fmt == "openai" else None}
         # The rows are put together before anything is reserved: this gives turns to other requests, and a request
-        # cancelled at one of them (the client went away) after the reservation would have kept it, with no batch.
+        # canceled at one of them (the client went away) after the reservation would have kept it, with no batch.
         rows = []
         for ln in lines:
             await turn()
@@ -776,7 +776,7 @@ class Batches:
         await asyncio.gather(*(one(j) for j in jobs))
         return failed
 
-    # ------------------------------------------------------------ reading, cancelling
+    # ------------------------------------------------------------ reading, canceling
 
     def visible(self, p: Principal, b: dict | None, fmt: str | None = None) -> dict:
         """The batch, if this caller may see it (its owner, or an admin) and it was made through this API."""
@@ -854,7 +854,7 @@ class Batches:
                     if line is None or o.key in seen or line["job_id"] != j["id"]:
                         continue
                     seen.add(o.key)
-                    if o.status == "canceled" and line["status"] == "expired":  # cancelled at the batch's deadline (poller.py)
+                    if o.status == "canceled" and line["status"] == "expired":  # canceled at the batch's deadline (poller.py)
                         o = replace(o, status="expired")
                     if want == "succeeded" and o.status != "succeeded" or want == "failed" and o.status == "succeeded":
                         continue

@@ -175,7 +175,7 @@ context length don't change the level (decision 61).
 asks: find where a change belongs in a large codebase, fit its conventions, break nothing.
 
 Each task is one commit (22 to 1,100 lines, median about 200; 18 at level 5). The model gets the repository as it was
-before (6,000–17,000 lines of Python, 50–630 tests) and an issue describing the behaviour wanted and the names the tests
+before (6,000–17,000 lines of Python, 50–630 tests) and an issue describing the behavior wanted and the names the tests
 call, never how. It works through `list_files`, `read_file`, `search`, `edit_file`, `write_file`, `delete_file`,
 `apply_patch`, `shell` (read-only copy) and `run_tests`. Then `tests/` is replaced by the commit's tests, graded by:
 

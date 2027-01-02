@@ -5,7 +5,7 @@ when something it depends on fails. Installing it is in [Deployment](deployment.
 the namespace `meritorder`.
 
 > [!NOTE]
-> Nobody has run Merit Order in production yet. The behaviour below is from the code and its tests. The restore and
+> Nobody has run Merit Order in production yet. The behavior below is from the code and its tests. The restore and
 > rollback steps haven't been rehearsed on a managed database: rehearse yours before you depend on them.
 
 ## What holds what

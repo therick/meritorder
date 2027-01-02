@@ -147,7 +147,7 @@ async def test_errors(client):
     assert r.status_code == 404 and "transcription model 'nobody'" in r.text
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "gpt-4o"})
     assert r.status_code == 404  # a chat model isn't a transcription model
-    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "colour": "red"})
+    r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "color": "red"})
     assert r.status_code == 400 and "unknown field" in r.text
     r = await client.post("/v1/audio/transcriptions", headers=auth(), files=upload(), data={"model": "listener", "stream": "true",
                                                                                            "response_format": "srt"})

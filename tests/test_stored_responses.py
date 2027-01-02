@@ -260,7 +260,7 @@ async def test_background_responses_are_polled_and_cancelled(http, gateway):
     with pytest.raises(openai.BadRequestError, match="streamed"):
         await client.responses.create(model="small", input="x", background=True, stream=True)
 
-    # Cancelled while it runs: it ends cancelled, and the answer that comes later isn't kept.
+    # Canceled while it runs: it ends canceled, and the answer that comes later isn't kept.
     gate = asyncio.Event()
     original = gateway.backends["mock-openai"].send
 

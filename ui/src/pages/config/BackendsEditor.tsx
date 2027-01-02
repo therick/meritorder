@@ -87,7 +87,7 @@ function BackendForm({ b, models, onChange }: { b: Doc; models: string[]; onChan
         </>
       )}
       <Divider />
-      <SectionTitle title="Behaviour" />
+      <SectionTitle title="Behavior" />
       <SimpleGrid cols={2}>
         <Select {...lbl("Reasoning effort parameter", H.effort_format)} allowDeselect={false} value={b.effort_format ?? "auto"} onChange={(v) => set(["effort_format"], v === "auto" ? undefined : v)}
           data={["auto", "anthropic", "openai", "openrouter", "none"]} description="auto: detected from the format and URL." />

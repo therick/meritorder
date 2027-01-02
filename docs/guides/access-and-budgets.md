@@ -353,7 +353,7 @@ No domain-wide delegation is needed. The gateway asks for one read-only scope,
 `https://www.googleapis.com/auth/cloud-identity.groups.readonly` (a `cloud-platform` token from Workload Identity also
 works). Keys and tokens are never logged or stored.
 
-| Behaviour | Detail |
+| Behavior | Detail |
 |---|---|
 | When groups are read | At sign-in, and for anyone who used the gateway since their last read, once `refresh_seconds` (60) passed. A removal reaches every gateway in about two minutes |
 | Nested groups | `searchTransitiveGroups` where the edition has it (Workspace Enterprise, Cloud Identity Premium); else direct groups followed one call per group |
@@ -550,11 +550,11 @@ teams:
 
 </details>
 
-### Discounts and cost centres
+### Discounts and cost centers
 
 - **A negotiated discount:** `backends.<name>.discount_pct: 12` takes 12% off every price there, a route's own `price:` too.
   Routing, budgets and reports then count what you pay. Compare with the invoice in Reports → Bills.
-- **Cost centres:** `teams.<name>.tags: {cost_center: "4711"}` labels every request of a team. With SCIM, map
+- **Cost centers:** `teams.<name>.tags: {cost_center: "4711"}` labels every request of a team. With SCIM, map
   `department` and `employeeOrgData.costCenter` in Entra's provisioning to the enterprise attributes `department` and `costCenter`,
   and each person's requests carry `department` and `cost_center`. A person's win over their team's, and neither can be changed by a
   key or a request header.

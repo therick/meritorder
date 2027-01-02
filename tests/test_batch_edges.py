@@ -160,7 +160,7 @@ async def test_a_job_settled_long_after_it_ended_lands_in_the_ledger_when_it_is_
 
 async def test_cancelling_a_batch_the_providers_have_finished_changes_nothing(setup):  # noqa: F811
     """Once every job has ended (the batch is finalizing: its results are being settled), there's nothing left to stop. A
-    cancel then leaves it as it is: it completes, and its requests aren't called cancelled."""
+    cancel then leaves it as it is: it completes, and its requests aren't called canceled."""
     from meritorder.batches.poller import BatchPoller
 
     gw, fake, c = setup()

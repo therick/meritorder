@@ -198,7 +198,7 @@ UNCLEAR = frozenset({408, 502, 504, 520, 521, 522, 523, 524})
 
 def _maybe_made(e: BaseException) -> bool:
     """Whether the provider may have made the job though the call that makes it failed: no answer came back (a time
-    limit, a cancelled task, a connection dropped after the request went out), or a gateway in between gave up (UNCLEAR).
+    limit, a canceled task, a connection dropped after the request went out), or a gateway in between gave up (UNCLEAR).
     A connection never made, and any other answer from the provider (a 4xx, a 500, a 503), means it didn't."""
     if isinstance(e, BackendError):
         return not e.unreachable and e.status in UNCLEAR
@@ -208,7 +208,7 @@ def _maybe_made(e: BaseException) -> bool:
 def account_of(backend: Backend) -> str:
     """Which provider account a backend's batch API reaches: its API, address and credentials (the key's source, never
     the key itself). Backends with the same account see each other's batches, so a lookup without a tag counts them
-    together. Two key settings that hold the same key aren't recognised as one account."""
+    together. Two key settings that hold the same key aren't recognized as one account."""
     c, a = backend.cfg, backend.cfg.auth
     parts = (getattr(backend, "batch_api", None), (c.base_url or "").rstrip("/"), a.type, a.header, a.value_env, a.value_file,
              hashlib.sha256((a.value or "").encode()).hexdigest(), a.region, a.profile, getattr(c, "project", None))
@@ -578,7 +578,7 @@ class AnthropicBatches(BatchAPI):
 
     async def cancel(self, job):
         await self._request("POST", f"{self._base()}/v1/messages/batches/{job['provider_id']}/cancel", headers=self._headers(),
-                            what="cancelling a batch")
+                            what="canceling a batch")
 
     async def purge(self, job):
         await self._request("DELETE", f"{self._base()}/v1/messages/batches/{job['provider_id']}", headers=self._headers(),
@@ -752,7 +752,7 @@ class OpenAIBatches(BatchAPI):
                 yield o
 
     async def cancel(self, job):
-        await self._request("POST", f"{self._base()}/batches/{job['provider_id']}/cancel", what="cancelling a batch")
+        await self._request("POST", f"{self._base()}/batches/{job['provider_id']}/cancel", what="canceling a batch")
 
     async def purge(self, job):
         p = job.get("provider") or {}
@@ -852,7 +852,7 @@ class MistralBatches(OpenAIBatches):
                       expired=status == "TIMEOUT_EXCEEDED", failed=why)
 
     async def cancel(self, job):
-        await self._request("POST", f"{self._base()}/batch/jobs/{job['provider_id']}/cancel", what="cancelling a batch job")
+        await self._request("POST", f"{self._base()}/batch/jobs/{job['provider_id']}/cancel", what="canceling a batch job")
 
     async def purge(self, job):
         await super().purge(job)
@@ -866,7 +866,7 @@ class MistralBatches(OpenAIBatches):
 class OpenRouterBatches(BatchAPI):
     """OpenRouter's batch API: the requests inline in one call (``requests`` last: it reads the body as a stream), the
     results on the batch once it's done. Only models with a batch variant take it (others are refused, and their requests
-    move to their next route). It has no cancel: a cancelled batch runs to its end, and what ran is billed."""
+    move to their next route). It has no cancel: a canceled batch runs to its end, and what ran is billed."""
 
     name = "openrouter"
     embeddings = True
@@ -979,7 +979,7 @@ class XaiBatches(BatchAPI):
                 await self._json("POST", f"{self._base()}/batches/{bid}/requests", body={"batch_requests": rows}, what="adding batch requests")
         except BaseException:  # a refusal, and a submission cut short: a half-filled batch isn't left to run
             try:
-                await self._request("POST", f"{self._base()}/batches/{bid}:cancel", body={}, what="cancelling a batch")
+                await self._request("POST", f"{self._base()}/batches/{bid}:cancel", body={}, what="canceling a batch")
             except BackendError:
                 pass
             raise
@@ -1013,7 +1013,7 @@ class XaiBatches(BatchAPI):
                 return
 
     async def cancel(self, job):
-        await self._request("POST", f"{self._base()}/batches/{job['provider_id']}:cancel", body={}, what="cancelling a batch")
+        await self._request("POST", f"{self._base()}/batches/{job['provider_id']}:cancel", body={}, what="canceling a batch")
 
     async def purge(self, job):
         return None  # xAI has no call to delete a batch: its results stay with xAI under its own retention
@@ -1135,7 +1135,7 @@ class GeminiBatches(BatchAPI):
             yield _chat_outcome(key, gemini.gemini_to_chat_completion(d.get("response") or {}, job.get("model") or ""))
 
     async def cancel(self, job):
-        await self._request("POST", f"{self._base()}/{job['provider_id']}:cancel", body={}, what="cancelling a batch")
+        await self._request("POST", f"{self._base()}/{job['provider_id']}:cancel", body={}, what="canceling a batch")
 
     async def purge(self, job):
         p = job.get("provider") or {}
@@ -1426,7 +1426,7 @@ class VertexBatches(BucketBatches):
                     yield _chat_outcome(key, gemini.gemini_to_chat_completion(resp, job.get("model") or ""))
 
     async def cancel(self, job):
-        await self._request("POST", f"{self._host()}/v1/{job['provider_id']}:cancel", body={}, what="cancelling a batch prediction job")
+        await self._request("POST", f"{self._host()}/v1/{job['provider_id']}:cancel", body={}, what="canceling a batch prediction job")
 
     async def purge(self, job):
         await super().purge(job)
@@ -1493,7 +1493,7 @@ APIS: dict[str, type[BatchAPI]] = {"anthropic": AnthropicBatches, "openai": Open
 
 async def submit_within(api: BatchAPI, job: dict, requests: list[tuple[str, dict]], seconds: float) -> Submitted:
     """``api.submit`` with a time limit (TimeoutError past it). A submission that doesn't finish after the provider made the
-    job (the limit, a cancelled task) cancels the provider's job, where the API can: nothing is left running untracked."""
+    job (the limit, a canceled task) cancels the provider's job, where the API can: nothing is left running untracked."""
     job.pop("_made", None)
     job.pop("_unsure", None)
     try:

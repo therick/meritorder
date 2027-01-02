@@ -101,7 +101,7 @@ function RunnerBadge({ runner }: { runner: LoadTestRunner | null | undefined }) 
 
 type Line = { label: string; color: string; values: (number | null)[]; dash?: boolean };
 
-/** Steps along the bottom (labelled by how many requests were in flight at once), a value up the side. */
+/** Steps along the bottom (labeled by how many requests were in flight at once), a value up the side. */
 function frame(n: number, max: number) {
   const W = 660, H = 236, L = 58, R = 14, T = 14, B = 38;
   const plotW = W - L - R, plotH = H - T - B;

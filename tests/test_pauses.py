@@ -1,4 +1,4 @@
-"""How often sessions pause 5-60 minutes (decision 60): counted per team, shrunk towards the organization's share and a
+"""How often sessions pause 5-60 minutes (decision 60): counted per team, shrunk toward the organization's share and a
 prior, decayed over time, and shared between gateways through the store."""
 
 import pytest

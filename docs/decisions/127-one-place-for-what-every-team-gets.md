@@ -16,7 +16,7 @@ Negotiated discounts weren't counted. Spend could be charged back only by team, 
 - **`backend_order`** (organization or team) decides which backend a model goes to first. It doesn't decide the model, and a
   session stays where its prompt cache is warm. Empty, the default: the cheapest, then the fastest.
 - **`discount_pct`** on a backend comes off every price there, as the fee for credits goes on.
-- **Tags from `teams.<name>.tags`, and the department and cost centre SCIM sends**, go on every request. They win over what a key
+- **Tags from `teams.<name>.tags`, and the department and cost center SCIM sends**, go on every request. They win over what a key
   or a client says: charge-back mustn't be something the spender can edit.
 - **The configuration can live in a file**: `meritorder config export`, `diff` and `apply`, or `MERITORDER_CONFIG_SOURCE=file`, where
   nothing can be saved on the console.

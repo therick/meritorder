@@ -149,7 +149,7 @@ hasn't been measured at a whole company's volume.
 ## 8. Run it
 
 - **On call:** the [alerts](operations.md#alerts) and a page for [each thing that fails](operations.md#when-something-fails).
-- **An incident:** [kill switches](security.md#kill-switches) stop a person, team, model, provider or everything. Practise once.
+- **An incident:** [kill switches](security.md#kill-switches) stop a person, team, model, provider or everything. Practice once.
 - **Support:** ask people for the `x-meritorder-request-id` or the time. Reports → Refused has the reason.
 - **Auditors:** the [audit trail](security.md#audit-trail) records changes and refusals, and can be sent to your SIEM.
 - **The way back:** remove the pushed Claude Code settings, and people sign in with their own accounts again. They need those

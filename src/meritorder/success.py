@@ -20,7 +20,7 @@ escalate (``routing.cascade.max_escalations``). After the last allowed attempt a
 3. the fitted layer (``SuccessModel``, opt-in with ``routing.success.mode``): a calibration of the prior to what this
    organization's outcomes count as success, each model's own ability on its work, and offsets per team, repository and
    project, plus the triage features of the task's opening prompt (hashed word triples and the paths it mentions). Every
-   part is shrunk towards the prior by a normal prior, so a model, team or repository with few outcomes keeps the prior.
+   part is shrunk toward the prior by a normal prior, so a model, team or repository with few outcomes keeps the prior.
 
 Inside a task, ``posterior`` moves the task model's chance by what its tool results show (outcomes.py): failing tests and
 builds after edits, fix loops, error results, a correction, and the scope growing. ``escalate`` compares continuing with
@@ -509,7 +509,7 @@ _W = [math.exp(-x * x / 2) for x in _GRID]
 
 
 def _curve(p: float) -> list[float]:
-    """An option's chance of success at each point of the spread, centred so that its mean is about ``p``."""
+    """An option's chance of success at each point of the spread, centered so that its mean is about ``p``."""
     zc = _logit(p) * math.sqrt(1 + math.pi * SPREAD ** 2 / 8)
     return [sigmoid(zc - SPREAD * x) for x in _GRID]
 
@@ -643,10 +643,10 @@ def _rows_examples(rows: list[dict], cfg: Any, gave_up: set[str]) -> list[tuple[
 def examples(rows: list[dict], cfg: Any) -> list[Example]:
     """What the fitted layer trains on: the rows' task starts with an outcome, each user's and team's share of them within
     routing.learned's limits (learned_jobs.fair_share), so one caller's outcomes can't set a model's ability for everyone."""
-    from .learned_jobs import abandoned, fair_share, labelled
+    from .learned_jobs import abandoned, fair_share, labeled
 
     gave_up = abandoned(rows)  # on every row: whether a session went on doesn't depend on which rows train
-    return [e for _, e in _rows_examples(fair_share(rows, cfg.routing.learned, signal=labelled(gave_up))[0], cfg, gave_up)]
+    return [e for _, e in _rows_examples(fair_share(rows, cfg.routing.learned, signal=labeled(gave_up))[0], cfg, gave_up)]
 
 
 def reliability(pairs: list[tuple[float, float]], bins: int = 10) -> list[dict]:

@@ -61,7 +61,7 @@ class Pauses:
 
     def share(self, team: str | None = None) -> float:
         """The expected share of a session's later turns that come after a 5-60 minute pause: the team's own, shrunk
-        towards the organization's (the answer without a team), which is shrunk towards ``PRIOR`` (each counting as
+        toward the organization's (the answer without a team), which is shrunk toward ``PRIOR`` (each counting as
         ``PSEUDO`` turns)."""
         turns, paused = self.counts()
         org = (paused + PSEUDO * PRIOR) / (turns + PSEUDO)

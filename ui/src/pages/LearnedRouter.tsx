@@ -35,7 +35,7 @@ function Judged({ j, weightInUse }: { j: RouterJudged; weightInUse: number | nul
         <Kpi label="Judged labels" value={num(j.labels)} sub={`${num(j.samples)} samples taken`} />
         <Kpi label="Not good enough" value={share(notGood)} sub={`${num(j.not_good_enough)} answers, next to the stronger one`} />
         <Kpi label="Cost in this period" value={usd(j.cost.total)} sub={`replays ${usd(j.cost.replay)} · judging ${usd(j.cost.judge)}`} />
-        <Tooltip multiline w={340} label="Of the judged answers with a failure signal (sent again, a raised floor, asked again elsewhere), the share the judge also failed, less the share of the rest it failed: 0 means its verdicts are unrelated to what people did, 1 that they match. It sets the labels' weight in training, shrunk towards 0.3 while few judged answers have a signal.">
+        <Tooltip multiline w={340} label="Of the judged answers with a failure signal (sent again, a raised floor, asked again elsewhere), the share the judge also failed, less the share of the rest it failed: 0 means its verdicts are unrelated to what people did, 1 that they match. It sets the labels' weight in training, shrunk toward 0.3 while few judged answers have a signal.">
           <div><Kpi label="Agreement with outcome signals" value={j.agreement == null ? "–" : `${j.agreement > 0 ? "+" : ""}${j.agreement.toFixed(2)}`}
             sub={j.agreement == null ? (j.labels ? "no judged answer has a signal yet" : "no labels yet")
               : `caught ${share(j.caught)} · false alarms ${share(j.false_alarm)}`} /></div>

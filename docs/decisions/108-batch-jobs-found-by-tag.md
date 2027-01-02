@@ -19,9 +19,9 @@ uploads.
 
 **Rejected:**
 - Sending an unsure job's requests elsewhere: they could run twice.
-- Cancelling a job found late: its requests ran and billed.
+- Canceling a job found late: its requests ran and billed.
 - Treating a provider's 500 or 503 as unsure: an answering provider didn't make the job.
-- Cancelling or guessing among ambiguous candidates: one is likely the job's own.
+- Canceling or guessing among ambiguous candidates: one is likely the job's own.
 
 ## Consequences
 An account with more than 2,000 Gemini batch operations can't be searched; such a job fails after a day with an alert.

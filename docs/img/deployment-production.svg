@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 528" width="960" height="528" role="img" aria-labelledby="t d">
   <title id="t">Production: Kubernetes with the Helm chart</title>
   <desc id="d">Harnesses reach a load balancer, which spreads requests over several stateless gateways. Gateways call API providers and GPU servers, and share managed Postgres and Redis with the worker and the GPU controller, of which one is active. ClickHouse, the compressor and the embedder are optional.</desc>
-  <!-- Copy this <style> and <defs> block verbatim into every diagram. Colours come only from these classes.
-       The website re-colours the same classes from its own theme (sync-docs.mjs inlines the SVG). -->
+  <!-- Copy this <style> and <defs> block verbatim into every diagram. Colors come only from these classes.
+       The website re-colors the same classes from its own theme (sync-docs.mjs inlines the SVG). -->
   <style>
     .bg{fill:#FFFFFF}
     .card{fill:#FFFFFF;stroke:#D6D6DE;stroke-width:1.25}

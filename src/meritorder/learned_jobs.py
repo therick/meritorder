@@ -11,7 +11,7 @@ The labels are weak, and the weights below say how weak (docs/guides/routing.md#
 
 * the client raised X-Route-Floor (or sent X-Route-Hint: smart) on the next request: it said the level was too low;
 * the client sent the same request again after an answer: often a regenerated answer, sometimes a client's own retry;
-* the person stopped the answer (the stream was cancelled): often a wrong direction, sometimes they'd read enough;
+* the person stopped the answer (the stream was canceled): often a wrong direction, sometimes they'd read enough;
 * the person left the session and asked something with mostly the same words in a new one within 15 minutes;
 * a model refused: a policy decision more than a sign the work was too hard for it.
 
@@ -207,7 +207,7 @@ def judged_agreement(rows: list[dict], gave_up: set[str]) -> dict:
     0 when the judge's verdicts are unrelated to what people did, and 1 when they match. "No signal" isn't a success, so a
     judge that catches failures nobody noticed looks worse than it is: J errs low.
 
-    The judged labels' weight is J (never below 0), shrunk towards JUDGED_PRIOR while few judged answers have a signal:
+    The judged labels' weight is J (never below 0), shrunk toward JUDGED_PRIOR while few judged answers have a signal:
     (with signal x J + JUDGED_PSEUDO x prior) / (with signal + JUDGED_PSEUDO). Signals count by their own weights."""
     n, sig, caught, quiet, alarms, failed_j = 0, 0.0, 0.0, 0.0, 0.0, 0
     for r in rows:
@@ -262,10 +262,10 @@ def _spread(idx: list[int], keep: int) -> list[int]:
 
 def _within(items: list, key, share: float | None, signal) -> tuple[list, dict]:
     """``items`` (in time order) with each group (``key``) within ``share`` of them, and within ``share`` of those with a
-    failure label (``signal``). A group over either limit keeps the smaller number the two allow: of its labelled items
+    failure label (``signal``). A group over either limit keeps the smaller number the two allow: of its labeled items
     and of the rest in the proportion it had them, so how often its requests fail stays what it was, and each spread
     evenly over time, so the limit never decides which period is kept."""
-    groups: dict[Any, tuple[list[int], list[int]]] = defaultdict(lambda: ([], []))  # each group's labelled items, and the rest
+    groups: dict[Any, tuple[list[int], list[int]]] = defaultdict(lambda: ([], []))  # each group's labeled items, and the rest
     for i, x in enumerate(items):
         groups[key(x)][0 if signal is not None and signal(x) else 1].append(i)
     cap = share_cap([len(bad) + len(rest) for bad, rest in groups.values()], share)
@@ -297,7 +297,7 @@ def fair_share(items: list, settings: Any, user=lambda r: r.get("user_id") or ""
     return kept, {"read": len(items), "dropped": len(items) - len(kept), "user": users, "team": teams}
 
 
-def labelled(gave_up: set[str]):
+def labeled(gave_up: set[str]):
     """Whether a row carries a failure label: an outcome signal on its answer, or a model that refused it."""
     return lambda r: bool(r.get("refused_scores")) or any(signals(r, gave_up).values())
 
@@ -535,7 +535,7 @@ def train(rows: list[dict], cfg: Any, fv: str, now: datetime | None = None, min_
     now = now or datetime.now(UTC)
     s = cfg.routing.learned
     gave_up = abandoned(rows)  # on every row read: whether a session went on doesn't depend on which rows train
-    rows, shares = fair_share(rows, s, signal=labelled(gave_up))
+    rows, shares = fair_share(rows, s, signal=labeled(gave_up))
     rows = rows[-s.train_requests:]
     obs = sorted(observations(rows, gave_up), key=lambda o: o.ts)
     with_signal = sum(1 for o in obs if o.y > 0)

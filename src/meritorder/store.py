@@ -1382,7 +1382,7 @@ class MemoryStore(MemoryBatches, MemoryStored):
 
     # Load tests (loadtest.py): one at a time across the deployment, run by the worker against a built-in fake provider.
     async def create_load_test(self, run: dict) -> dict | None:
-        """A queued run; None while another is queued, running or cancelling (one at a time)."""
+        """A queued run; None while another is queued, running or canceling (one at a time)."""
         runs = self.__dict__.setdefault("load_tests", {})
         if any(r["status"] in LOAD_TEST_ACTIVE for r in runs.values()):
             return None

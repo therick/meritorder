@@ -110,7 +110,7 @@ SERVER_CUT = "graceful shutdown exceeded"  # in the message uvicorn cancels a re
 
 
 def server_cut(e: BaseException) -> bool:
-    """Whether a request's task was cancelled by the server stopping (and not by its client going away)."""
+    """Whether a request's task was canceled by the server stopping (and not by its client going away)."""
     return isinstance(e, asyncio.CancelledError) and any(SERVER_CUT in str(a) for a in e.args)
 
 
@@ -119,7 +119,7 @@ class Stopping:
     (`serve --shutdown-seconds`) and it cancels the request's task.
 
     It notes that on the gateway (``stopping``) the moment the cancellation arrives, before anything inside has seen
-    it: a stream's ledger row then says "gateway stopping", not "client disconnected" (the stream itself is cancelled
+    it: a stream's ledger row then says "gateway stopping", not "client disconnected" (the stream itself is canceled
     by Starlette's task group, with no word of why). And it ends the request quietly: a response not yet started is
     answered 503, one under way is ended, and the cancellation stops here, where the server would log it as an
     "Exception in ASGI application" with a traceback for every open request."""
@@ -159,7 +159,7 @@ class Stopping:
                                      else (503, "overloaded_error", "this gateway is stopping; send the request again"))
             task = asyncio.current_task()
             while task is not None and task.cancelling():
-                task.uncancel()  # taken here: the request ends below, and nothing further is to be cancelled
+                task.uncancel()  # taken here: the request ends below, and nothing further is to be canceled
             try:
                 async with asyncio.timeout(2):
                     if not sent["started"]:

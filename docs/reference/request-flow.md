@@ -377,7 +377,7 @@ the providers' half price. Each request keeps its next provider batch route as a
 - **Live traffic first**: vLLM `priority: 20` (`batches.gpu.priority`), after free upgrades (10) and live requests (0).
 - **Handed on before the deadline.** After `batches.gpu.handoff_hours` (12), or when the deployment stops, drains or
   leaves the config, or the GPU refuses a request or fails it twice, the request goes to its fallback, once, under the
-  worker's lease. A handed-on job is cancelled at the batch's deadline (OpenRouter has no cancel, so it's never a
+  worker's lease. A handed-on job is canceled at the batch's deadline (OpenRouter has no cancel, so it's never a
   fallback). With no fallback, a request waits until the deadline, then expires (504).
 - **No GPU starts for it.** The controller sizes GPUs on live demand only (decision 49).
 
@@ -408,7 +408,7 @@ discount (`batch.discount`), or a `price.batch` on the route.
 - **Reserved when submitted.** The estimate must fit every budget (organization, team, person), counting other running
   batches, or the batch gets a 429 naming the budget. The estimate joins the month's spend counters.
 - **Settled from the results.** One ledger row per request (`service_tier: batch`, `batch_id`) at the submitted batch
-  price. Failed, cancelled (499) and expired (504) requests get a row with no cost. The rest of the reservation is
+  price. Failed, canceled (499) and expired (504) requests get a row with no cost. The rest of the reservation is
   released when the batch ends.
 - **Savings.** The batch discount is its own cause (`savings_batch`); on a GPU, what it took off the batch price is
   `savings_self_hosting`.
@@ -466,7 +466,7 @@ meritorder batch job bj_… --fail               # give up: the job's requests f
 
 Batch statuses follow OpenAI's: `in_progress`, `cancelling`, `finalizing`, then `completed`, `cancelled`, `expired` or
 `failed`. What ran before a cancel or expiry is kept and billed. Anthropic's `processing_status` is `in_progress`,
-`canceling` or `ended`. OpenRouter has no cancel: a cancelled batch there runs to its end.
+`canceling` or `ended`. OpenRouter has no cancel: a canceled batch there runs to its end.
 
 ### Configuration
 

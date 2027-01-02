@@ -10,8 +10,8 @@ whatever the pauses.
 
 ## Decision
 Every gateway counts its sessions' later turns per team and those 5–60 minutes after the previous (`pauses.py`), halves
-counts every 7 days, and saves them each minute (setting `session_pauses`). A team's share is its own, shrunk towards
-the organization's, shrunk towards a prior of 0.10, each by 100 turns. `Router.estimate` adds that share of a rebuild
+counts every 7 days, and saves them each minute (setting `session_pauses`). A team's share is its own, shrunk toward
+the organization's, shrunk toward a prior of 0.10, each by 100 turns. `Router.estimate` adds that share of a rebuild
 (cached tokens × (write − read)) to later turns on routes whose cache lasts under an hour; not to hour routes, GPUs or
 batches.
 

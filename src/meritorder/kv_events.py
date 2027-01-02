@@ -65,7 +65,7 @@ def _key(h: Any) -> Any:
 
 
 def decode_event(raw: Any) -> dict | None:
-    """One event as a dict with ``type``, from either encoding. None for anything unrecognised."""
+    """One event as a dict with ``type``, from either encoding. None for anything unrecognized."""
     if isinstance(raw, dict):
         kind = raw.get("type")
         return {**raw, "type": kind} if kind in ("BlockStored", "BlockRemoved", "AllBlocksCleared") else None

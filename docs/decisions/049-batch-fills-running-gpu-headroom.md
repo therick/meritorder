@@ -36,5 +36,5 @@ and cold start are for steady demand, and counting it would let batch work keep 
 ## Consequences
 Revisit if batch work routinely waits for full GPUs, or vLLM's priority scheduling stops preempting.
 
-**History:** for 0.0.1, a handed-on job is checked at the batch's deadline and cancelled if still running, so a GPU's
+**History:** for 0.0.1, a handed-on job is checked at the batch's deadline and canceled if still running, so a GPU's
 fallback is always a cancellable batch API (OpenRouter's is excluded).

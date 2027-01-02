@@ -181,7 +181,7 @@ export type CompressionReport = {
 };
 /** How often later turns come 5-60 minutes after the last (decision 60). Counts halve weekly. */
 export type PauseShare = {
-  /** What routing uses: shrunk towards the organization's share, and that towards the prior. */
+  /** What routing uses: shrunk toward the organization's share, and that toward the prior. */
   share: number;
   /** The plain ratio of the counts; null before there are any. */
   measured: number | null;

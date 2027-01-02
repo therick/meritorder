@@ -319,11 +319,11 @@ async def test_drain_waits_for_a_cut_streams_ledger_write_to_start(monkeypatch):
         try:
             await real_stop(self)
         finally:
-            until = time.monotonic() + 0.2  # giving the read up takes a moment (here a long one), cancelled or not
+            until = time.monotonic() + 0.2  # giving the read up takes a moment (here a long one), canceled or not
             while time.monotonic() < until:
                 try:
                     await asyncio.sleep(0.01)
-                except asyncio.CancelledError:  # the request's task is cancelled: every wait in it ends at once
+                except asyncio.CancelledError:  # the request's task is canceled: every wait in it ends at once
                     pass
 
     monkeypatch.setattr(failover.Reader, "stop", stop)

@@ -263,7 +263,7 @@ async def test_a_finished_reply_without_usage_is_charged_at_an_estimate_and_budg
     ask = {
         "model": "p",
         "stream": stream,
-        "messages": [{"role": "user", "content": "please summarise this. " * 3000}],
+        "messages": [{"role": "user", "content": "please summarize this. " * 3000}],
     }
     r = await c.post("/v1/chat/completions", headers=BEARER, json=ask)
     assert r.status_code == 200, r.text
