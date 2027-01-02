@@ -7,7 +7,7 @@
 Anything over `max_chars` (24,000) lost its middle, however little that saved. An agent that sees the gap often reads what
 was in it, and that turn sends the whole conversation again.
 
-Measured on 1 January 2027 with a scripted agent, Claude Haiku 5.5 and made-up tasks, half the sessions uncompressed:
+Measured on January 1, 2027 with a scripted agent, Claude Haiku 5.5 and made-up tasks, half the sessions uncompressed:
 
 - **Finding a cause in logs of about 24,500 characters** (21 sessions a side; the agent told to print files whole, the
   line it needed put where the cut falls): each cut took out about 9%. Compressed sessions took 5.5 turns against 4.2

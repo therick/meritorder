@@ -385,7 +385,7 @@ SkyPilot's `create_instance_kwargs`, and the public port is read from Vast. It h
 
 `serve.clouds` limits where a deployment may launch, and `serve.regions` where in them; each region pairs only with
 the clouds whose catalog has these GPUs there, so the launch and the price agree. Empty `clouds`: any cloud `sky check`
-enables. The shipped config has two examples, off by default: `gpu-qwen-coder` (spot H100s on AWS or GCP,
+enables. The shipped config has two examples, off by default: `gpu-qwen-coder` (H100s: spot on AWS or GCP, or on demand there or on Lambda,
 `MERITORDER_SKYPILOT=true`) and `gpu-small` (gpt-oss-20b on one A10 on Lambda, `MERITORDER_SKYPILOT_SMALL=true`).
 
 A replica needs three things from a cloud: SkyPilot runs the vLLM Docker image there, the machine deletes itself when
@@ -786,7 +786,7 @@ the cheaper hour of service: spot price plus λ × its start cost, against on-de
 
 | Cloud | What's published | λ used |
 |---|---|---|
-| AWS | [Spot Instance Advisor](https://aws.amazon.com/ec2/spot/instance-advisor/) monthly interruption bands; the g6 and g5 GPU types were in >20% (12 December 2026) | >20% a month taken as 50%: −ln(0.5) / 730 h ≈ 0.00095 |
+| AWS | [Spot Instance Advisor](https://aws.amazon.com/ec2/spot/instance-advisor/) monthly interruption bands; the g6 and g5 GPU types were in >20% (December 12, 2026) | >20% a month taken as 50%: −ln(0.5) / 730 h ≈ 0.00095 |
 | Azure | [Eviction rate](https://learn.microsoft.com/azure/virtual-machines/spot-vms) per size and region, per hour, in bands 0-5% … 20+% | 0.05 |
 | GCP | No rate published | One a day, 1/24 |
 | Others | Nothing published | 0.05 |

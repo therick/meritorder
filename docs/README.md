@@ -23,7 +23,7 @@ New here? Run the [Quickstart](quickstart.md), then read [Concepts](concepts.md)
 | [Access and budgets](guides/access-and-budgets.md) | Sign-in, people and teams, keys, roles, budgets and safeguards |
 | [Security](guides/security.md) | Data policy, request screening, moderation, audit, the MCP gateway |
 | [Set up on one server](guides/setup-one-server.md) | Six steps, each with a check: HTTPS, sign-in, a limit, a first answer |
-| [Set up on Azure](guides/setup-azure.md) | Eight steps on AKS with Entra, Foundry and Key Vault |
+| [Set up on Azure](guides/setup-azure.md) | Eight steps on AKS with Entra, Foundry and Key Vault; not yet tried on a real cluster |
 | [Deployment](guides/deployment.md) | Docker Compose or Kubernetes, configuration, secrets, scaling |
 | [Roll out to a company](guides/enterprise-rollout.md) | Eight steps, from terms and sign-in to a pilot and then everyone, with a gate after each |
 | [The help page for your people](guides/help-page.md) | The page on your gateway to send around, as a link or a PDF |
@@ -60,6 +60,7 @@ Outside docs/: [README](../README.md), [ROADMAP](../ROADMAP.md), [CONTRIBUTING](
 
 > [!NOTE]
 > **Pre-production: version 0.1.0.** Most of Merit Order is tested only against mocks of each provider's API.
+> These docs describe `main`; what the 0.1.0 images don't have yet is under [Unreleased](../CHANGELOG.md#unreleased).
 > [Status](reference/status.md) lists what has been checked live; 0.2.0 comes once the rest is
 > ([ROADMAP](../ROADMAP.md#020-the-live-checks)).
 

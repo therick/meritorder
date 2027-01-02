@@ -56,7 +56,7 @@ httpRoute:
 
 metrics:
   tokenKey: MERITORDER_METRICS_TOKEN
-  serviceMonitor: true
+  serviceMonitor: true             # this and prometheusRule need the Prometheus Operator; false without it, or the install fails
   prometheusRule: {enabled: true}
 
 networkPolicy:

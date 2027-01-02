@@ -8,10 +8,11 @@ with what it cost, what it would have cost without Merit Order, and why.
 
 > [!WARNING]
 > **Pre-production: version 0.1.0.** Everything below is built and tested in CI, but most of it only against mocks of
-> each provider's API ([Honest limits](#honest-limits)). Don't send it real traffic without an organization budget set.
+> each provider's API ([Honest limits](#honest-limits)). What the 0.1.0 images don't
+> have yet is under [Unreleased](../CHANGELOG.md#unreleased). Don't send it real traffic without an organization budget set.
 
 Numbers come from the shipped configuration (`config/meritorder.yaml`), its price list (`config/prices.json`,
-12 November 2026) and the worked examples in [Concepts](concepts.md). Where a number is an illustration rather than a
+November 12, 2026) and the worked examples in [Concepts](concepts.md). Where a number is an illustration rather than a
 measurement, it says so.
 
 ![Your tools send requests to the Merit Order gateway, which levels the work, keeps the models that qualify, and picks the cheapest route among your GPUs and provider APIs](img/overview-merit-order.svg)
@@ -24,7 +25,7 @@ measurement, it says so.
 | [Sticky sessions and caching](#sticky-sessions-and-prompt-caching) | Cache markers added, sessions kept where their cache is | $0.01 instead of $0.25 after a 20-minute pause |
 | [Expected total cost](#expected-total-cost-the-default) | Counts a failure's cost to a person; escalates a struggling task (opt-in) | $3.08 vs $3.68 per finished task |
 | [Reasoning effort](#reasoning-effort-by-level) | Low effort for simple work | $0.005 per 1,000 reasoning tokens not written |
-| [Compression](#tool-output-compression-that-keeps-the-cache) | Long tool output shortened the same way every turn | $0.10 less on a 100,000-character test log |
+| [Compression](#tool-output-compression-that-keeps-the-cache) | Long tool output shortened the same way every turn | $0.06 less on a 100,000-character test log |
 | [Batches](#batch-prices-and-spare-gpu-capacity) | Work that can wait at batch prices or on idle GPUs | $75 instead of $150 |
 | [GPUs at break-even](#self-hosted-gpus-at-break-even) | Open models on your GPUs when steady load pays | starts above $19.20 an hour of API spend |
 | [Response cache](#response-cache-opt-in) | Exact repeats answered for $0 | $0.48 a day instead of $100 |
@@ -38,13 +39,13 @@ each is priced for the rest of the session: `cost of a route = rebuild + expecte
 zero where the cache is already warm; expected turns are the turns so far, kept between 3 and 30
 (`routing.min_expected_turns`, `max_expected_turns`).
 
-**Worked example** (router estimates, prices of 12 November 2026). A new coding session at level 3, 30,000 tokens in,
+**Worked example** (router estimates, prices of November 12, 2026). A new coding session at level 3, 30,000 tokens in,
 priced for three turns:
 
 | Route | Score | Estimate for 3 turns |
 |---|---|---|
 | Claude Sonnet 5.6 on Anthropic (the shipped savings baseline, `baseline_model: claude-sonnet`) | 4.6 | $0.122 |
-| Gemini 4 Argon (Vertex, OpenRouter) | 3.4 | $0.102 |
+| Gemini 4 Argon (Vertex, Gemini API) | 3.4 | $0.102 |
 | GPT-6.1 Terra (Azure, OpenAI) | 4.2 | $0.051 |
 | **Claude Haiku 5.5 on Anthropic, Bedrock, Vertex or Foundry (chosen)** | 3.0 | **$0.0064** |
 | Claude Haiku 5.5 on OpenRouter | 3.0 | $0.0067 |
@@ -61,13 +62,13 @@ model always gets that model; Merit Order only picks the cheapest of its routes.
 Merit Order adds Claude's cache markers when the client set none, sets OpenAI's `prompt_cache_key`, and never changes
 the early part of the prompt, so the provider's cache keeps hitting. A session stays on its route unless moving saves
 at least 10% plus $0.01 (`routing.switch_margin_pct`, `switch_margin_usd`), and keeps its model outright within a task.
-On the shipped Claude backends (`cache_ttl_seconds: 3600`) a session's first turn gets a 5-minute cache and later turns
-a 1-hour one (decision 53). Subagents keep their own routing state.
+On the shipped Claude backends (`cache_ttl_seconds: 3600`) a session's first turn gets a 5-minute cache, and later turns
+a 1-hour one only where that's expected to be cheaper (decision 120). Subagents keep their own routing state.
 
 **Worked example** (arithmetic from Claude Sonnet 5.6's list prices). A 100,000-token conversation adding 2,000 tokens
 a turn: the 1-hour cache costs $0.003 more per turn, and after a 20-minute break the next turn reads the prefix for
 $0.01 instead of writing it again for $0.25. Moving an 80,000-token Claude Opus 5.5 session to a cold Claude backend
-would cost $0.61 to rebuild, against $0.044 a turn where it is. Checked live: gateway-added Claude caching, turns 2+ at
+would cost $0.37 to rebuild, against $0.038 a turn where it is. Checked live: gateway-added Claude caching, turns 2+ at
 a tenth of the price.
 
 ### Expected total cost (the default)
@@ -80,10 +81,10 @@ corrections lower the model's chance and the task escalates when continuing woul
 (opt-in) counts tokens only.
 
 **Worked example** ([Routing](guides/routing.md)). A 30,000-token coding:3 task puts $0.11 at stake: Claude Haiku
-($0.0064 a try, 70%) comes to ~$0.055 to finish, against GPT-6.1 Terra's ~$0.07 ($0.051 a try, 82%), so Haiku goes. A
-level-5 agent task goes to Gemini 4 Carbon ($0.26 a try) rather than Claude Fable ($1.07). With cost per success,
-DeepSeek V4.1 Flash (a 62% chance) costs $0.0018 a try and $0.0053 per success, against Haiku's $0.0091, and for
-level-5 coding Gemini 4 Carbon comes to $0.85 per success against Claude Fable 5.2's $1.53. On the routing simulator
+($0.0064 a try, 70%) comes to ~$0.04 to finish, against GPT-6.1 Terra's ~$0.07 ($0.051 a try, 82%), so Haiku goes. A
+level-5 agent task goes to Gemini 4 Carbon ($0.26 a try, at its launch price, which ended November 30, 2026) rather than Claude Fable ($1.22). With cost per success,
+DeepSeek V4.1 Flash (a 62% chance) costs $0.0019 a try and $0.0054 per success, against Haiku's $0.0091, and for
+level-5 coding Gemini 4 Carbon comes to $0.93 per success against Claude Fable 5.2's $1.74. On the routing simulator
 (2,000 tasks, $15 per failed attempt), expected total cost spends $0.41 in model spend per finished task against the
 threshold's $1.05, and no more on any kind of work; it finishes 97.7% of tasks against 97.5%, at $3.08 against $3.68
 per finished task in total ($3.46 for always-Sonnet). The cascade finishes 0.1 points more at $3.09 and a
@@ -110,7 +111,7 @@ whether it helps**, `compression.holdout` sends a random share of sessions uncom
 compares what whole sessions cost and how often their tasks succeed.
 
 Illustration: a 100,000-character test log becomes about 24,000 characters, roughly 25,000 fewer tokens: on Claude
-Sonnet 5.6, $0.10 less on the turn it arrives and $0.0025 less on every later turn. Measured on the published
+Sonnet 5.6, $0.06 less on the turn it arrives and $0.0025 less on every later turn. Measured on the published
 LLMLingua-2 models, the model removes 5 to 13% of a web page, docs or search result, and nearly nothing from code, logs
 and JSON. With Claude Haiku 5.5 picking lines for Claude Sonnet 5.6, live sessions on made-up tasks cost 31% to 43% less when the agent
 printed everything in full, with every task done right, and showed no clear difference when it shortened its own output. Nothing
@@ -134,7 +135,7 @@ renewing deletes its machine. Savings are reported after the GPU's cost, idle ti
 
 **Worked example** ([Concepts](concepts.md#your-gpus-baseload-and-peakers)). The shipped `gpu-qwen-coder` deployment
 (Qwen3 Coder Next on four H100s, fallback price $16 an hour) starts once its work would cost more than $19.20 an hour
-at API prices. On 11 November 2026 spot prices, only level-1 work could pay: gpt-oss-20b on one L4 ($0.12 an hour) from
+at API prices. On November 11, 2026 spot prices, only level-1 work could pay: gpt-oss-20b on one L4 ($0.12 an hour) from
 about 72,000 tokens a minute. Tested on a local kind cluster and one Lambda replica, not yet a full cloud cycle.
 
 ### Response cache (opt-in)
@@ -148,8 +149,8 @@ team turns it on.
 
 Monthly budgets for the organization, each team and each person, a GPU budget and fleet caps, rate limits, a
 per-session cap (`max_session_usd`) and a per-request ceiling (`max_request_usd`, $25 shipped), all checked before a
-request is sent. Illustration: 128,000 output tokens on Claude Fable 5.2 ($40 per million) with 500,000 tokens in ($8
-per million) has a worst case of $9.12, under the $25 ceiling; at $5, cheaper candidates are used or the request is
+request is sent. Illustration: 128,000 output tokens on Claude Fable 5.2 ($40 per million) with 500,000 tokens in ($10
+per million, written to the cache) has a worst case of $10.12, under the $25 ceiling; at $5, cheaper candidates are used or the request is
 refused with what it would have cost. A team's `max_session_usd: 20` stops a looping agent session at $20, subagents
 included.
 
@@ -166,7 +167,7 @@ only OpenRouter's costs have been compared with a real bill (they matched for ev
 - **Levels from the work, never length:** rules on wording and tools, no model call, visible on Reports → Levels.
   Tools say it's coding; hard wording ("race condition", "security") raises the level, the tool count doesn't.
 - **Scores against a fixed bar:** Epoch AI's benchmark data, daily. A 5 is 69.9% on FrontierSWE-hard coding tasks, so a
-  new model changes nobody else's score (decision 58). Fable 5.0, Terra 4.2, Sonnet 3.9, Haiku 3.0.
+  new model changes nobody else's score (decision 58). Fable 5.0, Terra 4.2, Sonnet 4.6, Haiku 3.0.
 - **Your own evals** (`meritorder eval`) and a **learned router** proven in shadow mode (opt-in) refine both.
 - **Every decision has a reason** in the ledger: `classified coding:4 (coding: 40 tools; hard wording (race
   condition): +1)`. How it all fits: [Concepts](concepts.md).
@@ -180,12 +181,12 @@ Compose or Helm; local accounts or SSO, SCIM, virtual keys and roles; no content
 security and an MCP gateway, opt-in and shadow first ([Security](guides/security.md)).
 
 For a company: laptops sign in through the browser, admins can stop a person, team, model, provider or everything in
-seconds, every change leaves a record, and one set of rules covers every team
+seconds, every change leaves a record, one set of rules covers every team, and a page at `/help` tells people how to start
 ([Roll out to a company](guides/enterprise-rollout.md)).
 
 ## How it compares
 
-Checked on 15 November 2026 against each product's current public docs. "Partial" means the product does part of it,
+Checked on November 15, 2026 against each product's current public docs. "Partial" means the product does part of it,
 or does it a different way; the numbered notes below the table say how, with sources. A ✓ for Merit Order means built
 and tested in CI, which for most rows means against mocks ([Honest limits](#honest-limits)).
 
@@ -246,7 +247,7 @@ offered.
    metadata name different licenses ([GitHub](https://github.com/Helicone/ai-gateway),
    [announcement](https://www.mintlify.com/blog/mintlify-acquires-helicone)).
 10. Shown on synthetic traffic only; how it does on real traffic is what its shadow report is for.
-11. Tested on a local kind cluster with a stand-in vLLM, not yet on real GPUs.
+11. Tested on a local kind cluster with a stand-in vLLM and one real Lambda replica, not yet a full cloud cycle.
 12. Seven bill sources. Only OpenRouter's costs have been compared with a real bill; the others run against mocks.
 13. "Spend capture rate" compares tracked spend with OpenAI's Organization Costs API; other providers are compared by
     hand ([spend capture rate](https://docs.litellm.ai/docs/proxy/spend_capture_rate)). Its auto-routing benchmark
@@ -256,7 +257,7 @@ offered.
 
 </details>
 
-**What this shows.** Of the tools we checked on 15 November 2026, none combines most of these rows, but several
+**What this shows.** Of the tools we checked on November 15, 2026, none combines most of these rows, but several
 aren't unique. OpenRouter's and Cloudflare's Auto Routers both judge the task and weigh losing a prompt cache before
 switching models; both are hosted only. Not Diamond trains routers on your data, with more history than Merit Order's
 learned router. Azure's Foundry model router
@@ -282,16 +283,16 @@ savings split by cause, and costs checked against several providers' bills (Lite
 
 ## Honest limits
 
-Merit Order is 0.1.0. About 3,900 tests run in CI (95% line coverage floor), each gateway, storage and state test
+Merit Order is 0.1.0. About 4,500 tests run in CI (95% line coverage floor), each gateway, storage and state test
 against both in-memory stores and real Redis and Postgres. But most provider behavior is tested against mocks written
 from the providers' docs.
 
-**Checked live so far:** OpenRouter, Anthropic and OpenAI (smoke tests, `auto` routing, prompt caching in real
+**Checked live so far:** OpenRouter, Anthropic, OpenAI, Mistral, Foundry, Azure OpenAI, Gemini on Vertex AI and Claude on Bedrock (smoke tests, `auto` routing, prompt caching in real
 sessions, OpenRouter's recorded costs against its bill), Claude Code sessions, the Docker Compose stack, GPUs on a
 local kind cluster with a stand-in vLLM, one SkyPilot replica on Lambda, model-based compression on a laptop, and
 ClickHouse reports at 20 million rows.
 
-**Still needs live accounts:** the other providers' smoke tests, real batch APIs and bills, Anthropic caching savings
+**Still needs live accounts:** smoke tests on Claude on Vertex, the Gemini API, xAI, DeepSeek, Moonshot, Z.ai and MiniMax, real batch APIs and bills, Anthropic caching savings
 against an invoice, a full GPU cycle on a real cloud, Entra device login and Google sign-in, real Codex CLI and pi
 sessions, and the routing signals (chances, outcome signals, judged labels, exploration) on real traffic.
 

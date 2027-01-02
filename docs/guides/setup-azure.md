@@ -8,8 +8,8 @@ after it. Then go on with [Roll out to a company](enterprise-rollout.md), which 
 > subscription, and expect to adjust something.
 
 **You need:** rights to create resources and role assignments in one resource group, someone who can create an Entra
-application, two DNS names (`llm.corp.example.com` inside, `llm-scim.example.com` on the internet), and `az`, `kubectl` and
-`helm`. In Foundry, deploy the Claude models you want and **ask for quota now**: it can take days.
+application, two DNS names (`llm.corp.example.com` inside, `llm-scim.example.com` on the internet), and `az`, `kubectl`,
+`helm` and Docker. In Foundry, deploy the Claude models you want and **ask for quota now**: it can take days.
 
 ## 1. Create the services
 
@@ -20,22 +20,29 @@ application, two DNS names (`llm.corp.example.com` inside, `llm-scim.example.com
 | Azure Managed Redis | **Non-clustered** policy, high availability on, persistence off, **access keys on** |
 | Key Vault | With [External Secrets Operator](https://external-secrets.io) on the cluster |
 | Container Registry | Attached to the cluster (`az aks update --attach-acr`) |
-| Gateway | The application routing add-on's Gateway API, or Application Gateway for Containers |
+| Gateway | The application routing add-on's Gateway API (`--enable-gateway-api --enable-app-routing-istio`), or Application Gateway for Containers |
 
 Why these: [Azure](deployment.md#azure-aks). Some defaults don't work, such as the clustered Redis policy.
 
-**Check:** `kubectl get nodes` lists your nodes as `Ready`.
+Then, in a namespace `gateways`, create two Gateways, each with an HTTPS listener named `https`, a certificate, and
+`allowedRoutes: {namespaces: {from: All}}`: `llm`, reachable inside your network only, and `llm-public` for SCIM. Point the two DNS
+names at them.
+
+**Check:** `kubectl get nodes` lists your nodes as `Ready`, and `kubectl -n gateways get gateway` shows both as programmed.
 
 ## 2. Build the image
 
-There is no published release yet, so build it into your registry:
+The published image, 0.1.0, lacks features this guide uses, such as the help page and sign-in through the browser. Until the next
+release, build it from `main`:
 
 ```bash
 git clone https://github.com/therick/meritorder && cd meritorder
-az acr build --registry <registry> --image meritorder:0.1.0 .
+TAG=main-$(git rev-parse --short HEAD); echo $TAG
+az acr login --name <registry>
+docker buildx build --platform linux/amd64 -t <registry>.azurecr.io/meritorder:$TAG --push .
 ```
 
-**Check:** `az acr repository show-tags --name <registry> --repository meritorder` lists `0.1.0`.
+**Check:** `az acr repository show-tags --name <registry> --repository meritorder` lists that tag.
 
 ## 3. Create the Entra application
 
@@ -63,10 +70,13 @@ az keyvault secret set --vault-name <vault> --name meritorder-database-url --fil
 | `meritorder-oidc-client-secret` | The client secret from step 3 |
 | `meritorder-auth-key`, `meritorder-metrics-token`, `meritorder-scim-token` | Each its own `openssl rand -hex 32` |
 
+Then create the [secret store](deployment.md#cloud-secret-stores) for Key Vault, named `azure-key-vault`. External Secrets' own
+identity needs *Key Vault Secrets User* on the vault.
+
 Delete the files afterwards. No file may end with a line break: write them with `printf '%s'`.
 
-**Check:** `az keyvault secret list --vault-name <vault> --query '[].name'` shows all six. Key Vault's
-[secret store](deployment.md#cloud-secret-stores) reports `Ready` in `kubectl get clustersecretstore`.
+**Check:** `az keyvault secret list --vault-name <vault> --query '[].name'` shows all six, and
+`kubectl get clustersecretstore` shows the store as ready.
 
 ## 5. Let it use Foundry without a key
 
@@ -84,7 +94,9 @@ az role assignment create --role "Cognitive Services User" --scope <the Foundry 
 ## 6. Install
 
 1. Copy `deploy/azure/values.yaml` to `values.yaml` and fill in everything in `<angle brackets>`, with your own host names.
-2. Set the image: `image: {repository: <registry>.azurecr.io/meritorder, tag: "0.1.0"}`.
+   Without the Prometheus Operator on the cluster, set `metrics.serviceMonitor` and `metrics.prometheusRule.enabled` to `false`, or
+   the install fails.
+2. Set the image: `image: {repository: <registry>.azurecr.io/meritorder, tag: "<the tag from step 2>"}`.
 3. Copy `config/meritorder.yaml` to `meritorder.yaml`, and change these parts:
 
 ```yaml
@@ -106,7 +118,8 @@ helm upgrade --install mo charts/meritorder -n meritorder --create-namespace \
   -f values.yaml --set-file configFiles."meritorder\.yaml"=meritorder.yaml
 ```
 
-**Check:** `curl https://llm.corp.example.com/readyz` says `"status":"ok"`, and this lists your Foundry models as ready:
+**Check:** `curl https://llm.corp.example.com/readyz` says `"status":"ok"`, and this shows `foundry-claude` as `ON`. It reads only the
+settings; step 8 tests the access:
 
 ```bash
 kubectl -n meritorder exec deploy/mo-meritorder-gateway -- meritorder check

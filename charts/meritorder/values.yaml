@@ -73,7 +73,7 @@ reporting:
     user: default
 
 # Override config files shipped in the image (mounted over /app/config/<name>):
-#   helm install mo ./charts/meritorder --set-file configFiles.meritorder\.yaml=config/meritorder.yaml
+#   helm install mo ./charts/meritorder --set-file 'configFiles.meritorder\.yaml=config/meritorder.yaml'
 configFiles: {}
 
 gateway:

@@ -30,7 +30,7 @@ help:
 
 | Setting | What it does |
 |---|---|
-| `laptops: managed` | For when IT has put the [sign-in helper and settings](connect-your-tools.md#the-sign-in-helper-for-company-laptops) on everyone's laptop: the page only says to open Claude Code and sign in |
+| `laptops: managed` | For when IT has put the [sign-in helper and settings](connect-your-tools.md#the-sign-in-helper-for-company-laptops) on everyone's laptop: for Claude Code, the page only says to open it and sign in |
 | `tools` | Only these are shown. Leave out what you don't support |
 | `install` | The command that installs `meritorder`, if you have your own package. Default: with `uv`, from `console.source_url` |
 | `enabled: false` | No page |

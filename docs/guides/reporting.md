@@ -134,14 +134,16 @@ against actual cost, discount). Each batch request is also a ledger row (`servic
 | Page | Audience | Shows |
 |---|---|---|
 | **Dispatch** | Admins, finance, team leads | Spend today and this month (APIs · GPUs) against the cost without Merit Order, savings by cause, batch reservations. Live: the merit-order stack, the request feed (not finance), backend health (not finance), GPU fleet, what needs attention |
-| **Reports** | Everyone, scoped to role | Overview, breakdowns by team, person, model, backend, day or tag; Requests; Levels; Batches; Security ([Security](security.md)); Work; Bills (finance, admins); Learned router (admins, leads); CSV |
+| **Reports** | Everyone, scoped to role | Overview, breakdowns by team, person, model, backend, day or tag; Requests (not finance); Batches; Levels; Work and Security ([Security](security.md)) (not users); Audit trail (admins); Refused, Learned router and Compression (admins, leads); Bills (finance, admins); CSV |
 | **GPUs** | Admins, finance, team leads | Each deployment: replicas, price, uptime, load, sessions, burn, cost, demand coverage; stop, pin, stop-all (admins); activity log; what-if |
-| **Controls** | Admins, finance | Org, GPU and team spend against budgets with projection; burn rate against its limit; safeguards (editable by admins) |
+| **Controls** | Admins, finance | Org, GPU and team spend against budgets with projection; burn rate against its limit; safeguards and [kill switches](security.md#kill-switches) (admins) |
 | **Backends** | Admins, team leads | Health, requests, errors, latency, time to first token, measured speed |
 | **Models** | Admins | Routes, live prices and their source, held price changes, quality scores, token estimate accuracy, evals |
 | **Teams** | Admins, finance, team leads | Each team's limits, policy and spend this month |
 | **People, Keys** | Admins, team leads | Who's on which team, their spend and limits; API keys |
-| **Config** | Admins | Teams, Models, Backends, Routing, Access, Reporting (ClickHouse health), and the YAML; each save is a version |
+| **Tools** | Admins, team leads | MCP servers, their tools and calls ([Security](security.md)) |
+| **Config** | Admins | Teams, Models, Backends, Routing, MCP, Access, Reporting (ClickHouse health), Help page, and the YAML; each save is a version |
+| **Load test** | Admins | Load tests against a built-in fake provider |
 | **My usage** | Everyone | Own spend, models used, budget remaining |
 
 ### Reports → Levels
@@ -176,7 +178,7 @@ Scoping is applied after the filters, so no filter can widen it ([who sees what]
 | Parameter | Matches |
 |---|---|
 | `start`, `end` | `ts` from `start` (inclusive) to `end` (exclusive): `YYYY-MM-DD` (midnight UTC) or ISO 8601 |
-| `user`, `team`, `key`, `session` | Exactly, clamped to the caller's role |
+| `user`, `team`, `key`, `session`, `id` (the `x-meritorder-request-id`) | Exactly, clamped to the caller's role |
 | `requested_model`, `served_model`, `backend`, `format` | The model asked for, the one that served, the backend, the client's API format |
 | `status` | `success` (below 400), `error` (400+), a code (`429`) or a class (`5xx`) |
 | `task`, `level`, `reason` | From `floor` (`coding:3`); `route_reason` contains this, ignoring case |
@@ -240,8 +242,9 @@ meritorder export --format parquet --start 2026-10-01 --end 2026-11-01 --out s3:
 | `ts` | timestamp, microseconds, UTC |
 | `user_id`, `team`, `key_id`, `session_id`, `client_format`, `requested_model`, `floor`, `route_reason`, `served_model`, `upstream_model`, `backend`, `backend_kind`, `error`, `service_tier`, `batch_id`, `failed_over` | string |
 | `tags` | map of string to string (CSV: a JSON object in one column) |
-| `status`, `latency_ms`, `ttft_ms` | int32 |
+| `status`, `latency_ms`, `ttft_ms`, `pages` | int32 |
 | `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens` | int64 |
+| `units` (media: seconds, characters, images or documents) | double |
 | `stream`, `upgraded`, `proxy_cache` | boolean |
 | `actual_cost`, `served_api_cost`, `baseline_cost`, `list_cost`, `savings_*` | double, USD |
 
@@ -384,8 +387,9 @@ Requests can carry tags, and keys can have default tags:
 X-MeritOrder-Tags: project=checkout-rewrite,ticket=PLAT-1234
 ```
 
-Every report can group by them. A tag on the key wins over the same tag in the header, so a client can add tags but
-can't move spend off an admin-assigned cost center. Up to 32 tags (names up to 64 of letters, digits, `_`, `.`, `-`;
+Every report can group by them. Where the same tag comes from several places, the directory's `department` and
+`cost_center` (SCIM) win, then the team's `tags`, the key's, and last the header's. So a client can add tags but can't move
+spend off an assigned cost center. Up to 32 tags (names up to 64 of letters, digits, `_`, `.`, `-`;
 values up to 200 characters, no commas); more are dropped.
 
 **Claude Code's agents** are recorded as tags, so Breakdown → Tag shows what each subagent cost:
@@ -400,14 +404,14 @@ values up to 200 characters, no commas); more are dropped.
 The last two need `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, which `meritorder setup claude-code` sets.
 
 **The gateway's own tags**, which clients and keys can't set: `usage` (`estimated`), `compression` (`rules`, `lines`, `model`),
-`compression_arm` and `compression_holdout` ([the comparison](caching-and-sessions.md#does-it-help)), `compaction` (`responses`), `judged_label` (`replay`, `judge`, `line_picking`; never counted as savings), `explore` and `explore_from`
-(exploration), `escalation` and `escalated_from` (escalation), plus the [work types](#work-types) and
+`compression_arm` and `compression_holdout` ([the comparison](caching-and-sessions.md#does-it-help)), `compaction` (`responses`), `judged_label` (`replay`, `judge`, `line_picking`, `work_label`, `audit`; never counted as savings), `explore` and `explore_from`
+(exploration), `escalation` and `escalated_from` (escalation), `budget_step_down`, `provider_options`, `ocr_annotated`, `image_edit` and `chat_image`, plus the [work types](#work-types) and
 [Security](security.md) tags.
 
 **Services built on the gateway** send their own attribution as tags and reconcile against the ledger.
 `GET /v1/capabilities` (any key) describes what's offered: usage in every response, `x-meritorder-cost-usd` on
 non-streamed replies, the ledger row by `x-meritorder-request-id` or tag (`/v1/reports/requests?tag=name=value`), the
-tags header and its limits, `x-session-id`, embedding models, `/readyz`, route listing (`/v1/routes`) and data policy
+tags header and its limits, `x-session-id`, embedding models, OCR, media, structured output, HIPAA routes, the MCP gateway, `/readyz`, route listing (`/v1/routes`) and data policy
 enforcement.
 
 ## Storage and scale

@@ -61,6 +61,8 @@ async def test_people_are_stopped_by_address_and_in_any_spelling(make):  # noqa:
     assert await stop(c, "user", "ALICE") == 200 and "user:alice" in gw.stops.doc  # a config-file person
     assert await chat(c) == 403
     assert await stop(c, "user", "nobody@example.com") == 404
+    assert (await c.delete("/v1/admin/stops/user/ann@example.com", headers=auth(ADMIN_KEY))).status_code == 200  # as it was stopped
+    assert {k for k in gw.stops.doc} == {"user:alice"}
 
 
 async def test_ending_credentials_by_address_and_never_for_a_typo(make):  # noqa: F811
@@ -185,3 +187,29 @@ def test_a_lifted_stop_with_a_slash_in_its_name_is_named():
 def test_a_token_in_a_url_stays_out_of_the_trail():
     got = trail.changes({}, {"mcp": {"servers": {"x": {"url": "https://tools.example/mcp?token=abc"}, "y": {"url": "https://tools.example/mcp"}}}})
     assert {c["path"]: c["to"] for c in got} == {"mcp.servers.x.url": "(hidden)", "mcp.servers.y.url": "https://tools.example/mcp"}
+
+
+def test_a_private_key_in_a_tool_result_goes_whole():
+    """Only its first line was removed, and the key is in the ones after it."""
+    from meritorder.mcp import redact
+
+    key = "-----BEGIN RSA PRIVATE KEY-----\nbm90IGEgcmVhbCBrZXk\nYm9keQ\n-----END RSA PRIVATE KEY-----"
+    out, found = redact({"text": f"here:\n{key}\ndone"})
+    assert out == {"text": "here:\n[key removed by Merit Order: private_key]\ndone"} and found == {"private_key"}
+    cut_off, _ = redact(key[:60])
+    assert cut_off == "[key removed by Merit Order: private_key]"
+
+
+def test_encoded_passwords_are_redacted():
+    """The guide named both, and neither was found."""
+    import base64
+
+    from meritorder.redact import redact_text
+
+    url = base64.b64encode(b"postgres://app:not-a-real-one@db.example/app").decode()
+    assert redact_text(f"data: {url}").startswith("data: [REDACTED:encoded_secret:")
+    basic = base64.b64encode(b"admin:not-a-real-one").decode()
+    once = redact_text(f"Authorization: Basic {basic}")
+    assert once.startswith("Authorization: Basic [REDACTED:basic_auth:") and redact_text(once) == once
+    for fine in ("basic configuration settings", "Basic understanding12", "a basic abcdefgh"):
+        assert redact_text(fine) == fine

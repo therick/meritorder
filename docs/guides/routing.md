@@ -113,7 +113,8 @@ The ledger keeps it (`route_reason`); the console shows it under Reports → Req
 
 ### Named tiers
 
-A caller can ask for a tier instead of a model: `frontier`, `standard`, `cheap` and `embed` by default (decision 72). A
+A caller can ask for a tier instead of a model: `frontier`, `standard`, `cheap`, `embed`, `ocr`, `transcription`, `speech`, `image` and `rerank` by default (decision 72).
+Setting `tiers` replaces the whole list, so keep the ones you use. A
 chat tier is `auto` at a fixed level. The gateway owns the mapping: change `tiers` and every caller follows.
 
 ```yaml
@@ -141,7 +142,7 @@ Each model has a score from 1 to 5 per task type: 5 × its chance of solving a F
 | `quality.source` | `epoch` | Epoch AI's data; or `artificial_analysis` (free key in `ARTIFICIAL_ANALYSIS_API_KEY`); or `config` (scores written in the configuration) |
 | `quality.refresh_hours` | 24 | How often the worker refreshes |
 | `quality.scale` | `absolute` | What a 5 is: `absolute` (the anchor), `best` (the best model's chance) or `range` |
-| `quality.anchor` | 0.6994 coding, 0.7685 general | The chance a 5 stands for: what Claude Fable 5.2 solved on 12 November 2026 |
+| `quality.anchor` | 0.6994 coding, 0.7685 general | The chance a 5 stands for: what Claude Fable 5.2 solved on November 12, 2026 |
 | `quality.measured_best_rate` | unset | The best measured pass rate, for scores applied from [evals](evals.md) |
 | `models.<name>.quality_override` | | Always wins |
 
@@ -211,8 +212,8 @@ the measured one and the counts behind it. Admins see the organization and every
 staying's cost plus `switch_margin_usd`. Otherwise: `staying on <backend> (move would not pay for cache rebuild)`.
 
 Example, Claude Sonnet 5.6 ($2 input, $0.10 cache read, $4 1-hour write per million): a 120k-token session costs about
-$0.012 a turn to stay. Moving to another Claude backend set to an hour costs 118k × ($4 − $0.10) ≈ $0.46; to
-OpenRouter, at the $2.50 5-minute write, about $0.28. The move must save more than that plus the margin.
+$0.012 a turn to stay. Moving to another Claude backend costs 118k × ($2.50 − $0.10) ≈ $0.28 with a 5-minute
+cache, or ≈ $0.46 with an hour's, which the router picks for longer sessions; to OpenRouter, with its credit fee, about $0.30. The move must save more than that plus the margin.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -271,7 +272,7 @@ redo        = cost(t) ÷ chance(t)
 
 `chance` is the model's chance at the request's level; `t` is the threshold's pick, where failed work is redone.
 Example, coding:3, 30,000 tokens: Claude Haiku 5.5 meets the floor at $0.0064 a try and 70%, so $0.0091 per success.
-DeepSeek V4.1 Flash scores 2.4, below the floor, but costs $0.0018 at 62%: $0.0018 + 0.38 × $0.0091 = $0.0053. It wins.
+DeepSeek V4.1 Flash scores 2.4, below the floor, but costs $0.0019 at 62%: $0.0019 + 0.38 × $0.0091 = $0.0054. It wins.
 
 - **Chances** come from each model's score: a model exactly at a level solves it as often as a 5 solves the reference
   ([the formula and a table](../reference/how-it-decides.md#threshold-or-cost-per-success)). Without one, the
@@ -299,11 +300,11 @@ next attempt = min over e of E(e | m failed), from a cold cache, while escalatio
 | `P(m)` | The [success predictor](#the-success-predictor) |
 | next attempt | The same model again or a stronger one. A failed task is harder for the next try too (`SPREAD`, 1 log-odds). Planned only up to `cascade.max_escalations` |
 
-Example, coding:3, 30,000 tokens, H = $1: a ninth of H ($0.11) is at stake. Claude Haiku comes to about $0.055 to
-finish, DeepSeek V4.1 Flash about $0.063 at 62%, so Haiku wins:
+Example, coding:3, 30,000 tokens, H = $1: a ninth of H ($0.11) is at stake. Claude Haiku comes to about $0.040 to
+finish, DeepSeek V4.1 Flash about $0.044 at 62%, so Haiku wins:
 
 ```text
-classified coding:3 (coding: 1 tool); expected total cost: claude-haiku ~$0.055 to finish: try $0.0064, chance 70% (benchmark), difficulty 3.0 (level 3), a failure costs $0.11 of a person's time (of $1.00: 1/9 at level 3), then claude-haiku again; deepseek-v4.1-flash ~$0.063, chance 62% (benchmark)
+classified coding:3 (coding: 1 tool); expected total cost: claude-haiku ~$0.040 to finish: try $0.0064, chance 70% (benchmark), difficulty 3.0 (level 3), a failure costs $0.11 of a person's time (of $1.00: 1/9 at level 3); deepseek-v4.1-flash ~$0.044, chance 62% (benchmark)
 ```
 
 A one-line question puts 1/400 of 1/81 of H at stake, so it goes where the threshold would send it. The priority's
@@ -340,9 +341,9 @@ mid-task after `failures_now` (3) failures in a row, or at a human message that 
 |---|---|
 | Tests failing after the last edit | −0.6 |
 | Build or type check broken after it, no test passed | −0.4 |
-| Each failed run in a row after the first (at most 6) | −0.3 |
+| Each failed run in a row after the first (at most 5) | −0.3 |
 | A fix loop: three edits to one file, each after a failed run | −0.8 |
-| Each error tool result in a row after the first (at most 6) | −0.15 |
+| Each error tool result in a row after the first (at most 5) | −0.15 |
 | A correction in the next prompt | −1.4 |
 | Each file touched beyond 5 (at most 8); each core file edited beyond 5 | −0.08; −0.05 |
 | Tests passing after the last edit | +0.5 |
@@ -370,7 +371,7 @@ On the [routing simulator](#how-we-measure-routing): 2,000 tasks, seed 1, $15 pe
 
 The default spends 61% less per finished task than the threshold and no more on any task class. H = $1 is far below the
 simulator's $15 on purpose: the prior is pessimistic. CI fails a change that makes any class spend more than 10% over
-the threshold. Every class and sensitivity run: decision 67.
+the threshold. Every class and sensitivity run: [scorecard](../routing-eval/scorecard.md).
 
 > [!TIP]
 > Keep the default. Turn the learned router and `routing.success.mode` to `shadow`, then `route` once Reports → Learned
@@ -777,7 +778,7 @@ defaults. `provider_options` adds a provider's own options and is refused if it 
 |---|---|---|---|---|---|
 | `realtime` | a live session | yes | yes | yes | yes |
 | `language` | `language` | yes | yes | `en-US` only | yes |
-| `prompt` | `prompt` | yes | yes | no | no |
+| `prompt` | `prompt` | yes (not `gpt-live-transcribe`) | yes | no | no |
 | `keywords` | `keywords` | yes | no | no | yes |
 | `diarization` | `diarization: true` | no | no | yes | yes |
 | `medical` | `domain: "medical"` | no | no | yes | `nova-3-medical` |
@@ -852,14 +853,14 @@ For `auto`, a refusal before any content is retried on the next eligible model, 
 
 | Harness sends | Behavior |
 |---|---|
-| `model: "claude-sonnet-5-6"` | No model substitution; the cheapest backend for it |
+| `model: "claude-sonnet-5-6"` | No model substitution; the cheapest backend for it, or the first in `backend_order` |
 | `model: "auto"` | The classifier and router choose |
 | `X-Route-Floor: coding:3` | Sets the floor, whatever `model_choice` |
 | `X-Route-Hint: cheap` / `smart` | Nudges the floor down / up |
 | `reasoning_effort` / `output_config.effort` | Passed through, translated across formats to the nearest level the model accepts (`effort_levels`). For `auto` without one: `routing.effort_by_floor` |
 | `max_tokens` (or none) | Kept, capped at the model's maximum. Without one, as long as the model can write, less what won't fit the window or `safeguards.max_request_usd` ($25 shipped). `x-meritorder-max-tokens` and `-source` say why |
 | `n` | 1 to 128; the cost limit counts every choice |
-| `service_tier` | `auto`, `default`, `standard_only`, `flex` pass. `priority` and unknown tiers are a 400: no price for them |
+| `service_tier` | `auto`, `default`, `standard`, `standard_only`, `flex` pass. `priority` and unknown tiers are a 400: no price for them |
 | `X-MeritOrder-Backend: <name>` | Pins the backend (admins and eval runs) |
 | `X-MeritOrder-Priority: cost` / `balanced` / `speed` | How much more a faster route may cost: 2%, 20%, 100% |
 | `x-claude-code-session-id` | The session |
@@ -879,6 +880,8 @@ For `auto`, a refusal before any content is retried on the next eligible model, 
 | `routing.stream_keepalive_seconds` | 15 | Keepalive while a stream is silent |
 | `routing.breaker_soft_failures` | 10 | 403/404s in a row before skipping a backend |
 | `routing.level_map` | `{}` | Levels moved by the outcome report |
+| `routing.backend_order` | none | Which backends go first for a model, whatever they cost; per team too. A warm session stays |
+| `backends.<name>.discount_pct`, `purchase_fee_pct` | 0 (OpenRouter's fee: 5.5) | Applied to every price on that backend |
 
 ### Team policy
 

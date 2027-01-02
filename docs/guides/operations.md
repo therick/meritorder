@@ -101,8 +101,8 @@ kubectl -n meritorder rollout status deploy/mo-meritorder-gateway --timeout=30m
 
 Pin the digest [you verified](deployment.md#verifying-an-image). Migrations run first, as a hook. If that fails, the old
 pods keep serving: read `kubectl -n meritorder logs job/mo-meritorder-migrate`, fix it, and run the upgrade again. A
-migration gives up after waiting 10 seconds for a table's lock (`MERITORDER_MIGRATE_LOCK_SECONDS`), so a long report
-can't stop traffic behind it.
+migration waits at most 10 seconds at a time for a table's lock (`MERITORDER_MIGRATE_LOCK_SECONDS`), six times, then gives up, so
+a long report can't stop traffic behind it.
 
 A stopping gateway lets its streams finish, for up to ten minutes ([details](deployment.md#stopping-a-gateway)), so a
 rollout is slow on purpose.
@@ -111,12 +111,13 @@ rollout is slow on purpose.
 
 ```bash
 kubectl -n meritorder exec deploy/mo-meritorder-gateway -- meritorder check      # which models and providers are usable
-kubectl -n meritorder logs deploy/mo-meritorder-gateway --since=10m | grep -i 'stored configuration'
+kubectl -n meritorder logs -l app.kubernetes.io/component=gateway --tail=-1 --since=10m | grep -i 'stored configuration'
 ```
 
 Then send one request with a real key, and see it in Reports → Requests under the right person. **The second
-command must print nothing.** "could not load the stored configuration; the YAML file's is in effect" means the gateway is running
-without your teams, budgets and policies, and `/readyz` says unavailable: roll back.
+command must print nothing.** "could not load the stored configuration; the YAML file's is in effect" means the new gateway can't load your
+saved configuration, so it isn't ready and gets no traffic (unless `MERITORDER_ALLOW_FILE_CONFIG=1`, which serves the file's
+instead): roll back.
 
 **Roll back**
 
@@ -134,7 +135,7 @@ Start here:
 ```bash
 kubectl -n meritorder get pods -o wide
 kubectl -n meritorder logs deploy/mo-meritorder-gateway --since=15m | grep -E 'WARNING|ERROR'
-kubectl -n meritorder exec deploy/mo-meritorder-gateway -- python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8080/readyz').read())"
+kubectl -n meritorder exec deploy/mo-meritorder-gateway -- python -c "import http.client as h; c=h.HTTPConnection('127.0.0.1',8080); c.request('GET','/readyz'); print(c.getresponse().read())"
 ```
 
 `/readyz` says whether the gateway reaches Postgres and Redis, and its log says which one failed. `/healthz` only says the
@@ -142,7 +143,8 @@ process runs.
 
 ### No gateway answers
 
-1. `get pods`. **Not ready:** it's Postgres or Redis; go to that page. **Pending:** no room, or a node pool is gone.
+1. `get pods`. **Not ready:** it's Redis, or a saved configuration that can't be loaded (a gateway that's starting needs Postgres for it).
+   `/readyz` says which. **Pending:** no room, or a node pool is gone.
    **CrashLoopBackOff:** `logs --previous`. Usually it's a missing variable or a database that refuses the password.
    **CreateContainerConfigError:** the Secret or one of its keys is missing.
 2. Pods fine: look at the ingress, its certificate and DNS, then at a NetworkPolicy that doesn't name the ingress
@@ -159,8 +161,8 @@ sum by (status, reason) (increase(meritorder_rejected_requests_total{status=~"5.
 ```
 
 - **One backend:** [a provider is unavailable](#a-provider-is-unavailable).
-- **500s on everything:** Redis. Every request reads it ([Redis is down](#redis-is-down)).
-- **503s in the second query:** no route was left: all of a model's providers are down, over capacity, or without a price.
+- **503s with reason `api_error` in the second query:** Redis or Postgres ([Redis is down](#redis-is-down)).
+- **503s with reason `overloaded_error`:** no route was left: all of a model's providers are down, over capacity, or without a price.
 - **It began with a deploy or a saved configuration:** go back to the one before.
 
 ### Postgres is down
@@ -185,7 +187,7 @@ sum by (status, reason) (increase(meritorder_rejected_requests_total{status=~"5.
 
 ### Redis is down
 
-Every request gets a 503 with `Retry-After`: budgets, rate limits and sessions live there. Kill switches hold, and one you set now reaches every gateway when Redis is back.
+Every request gets a 503 with `Retry-After`: budgets, rate limits and sessions live there. Kill switches hold, and one you set now reaches every gateway within about 30 seconds, through Postgres.
 
 1. Check the service. After a failover the gateways reconnect.
 2. **It won't come back:** make a new, empty one (6.2 or newer, not clustered), put its address in
@@ -221,7 +223,8 @@ Requests and hard budgets don't depend on it. Budget alerts, price updates, repo
 
 People who are signed in stay signed in: a console session lasts 12 hours, and keys work until they expire. New sign-ins
 fail. Keep one local admin account with two-factor sign-in for this, and try it twice a year
-([emergency access](access-and-budgets.md#emergency-access)).
+([emergency access](access-and-budgets.md#emergency-access)). In a terminal it signs in with
+`meritorder login --password --admin`.
 
 ### A key leaked
 

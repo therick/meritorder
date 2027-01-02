@@ -16,7 +16,7 @@ openssl rand -hex 24       # for MERITORDER_DEV_KEY
 openssl rand -base64 32    # for MERITORDER_AUTH_KEY
 ```
 
-Fill in these lines in `.env`. Two of them start with `#`: remove it. The last one isn't there yet, so add it.
+Fill in these lines in `.env`. Three of them start with `#`: remove it.
 
 ```bash
 MERITORDER_DEV_KEY=<the first value>        # an admin key for setting up; step 6 removes it
@@ -54,7 +54,7 @@ from the menu with your name.
 ## 4. Get a first answer
 
 ```bash
-docker compose exec gateway meritorder check     # which providers and models are ready
+docker compose exec gateway meritorder check     # which providers have a key, and their models
 curl https://llm.example.com/v1/chat/completions \
   -H "authorization: Bearer <MERITORDER_DEV_KEY>" -H "content-type: application/json" \
   -d '{"model": "auto", "messages": [{"role": "user", "content": "Say hello"}]}'

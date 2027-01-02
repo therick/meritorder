@@ -4,13 +4,15 @@ Merit Order is **0.1.0, pre-production**. Everything in the [README](../../READM
 tested in CI, most of it only against mocks of each provider's API written from the provider's docs. This page says
 what has been checked against the real thing, and what 0.2.0 still waits for ([ROADMAP](../../ROADMAP.md)).
 
+These docs describe `main`. What the 0.1.0 images don't have yet is under [Unreleased](../../CHANGELOG.md#unreleased).
+
 > [!WARNING]
 > Try it on the mock backends first, and set an organization budget (Controls, or `MERITORDER_ORG_BUDGET_USD`)
 > before you send it real traffic.
 
 ## Tests
 
-4,435 tests, 927 of them the real Redis and Postgres variants, which run in CI (CI fails below 95% line
+4,489 tests, 946 of them the real Redis and Postgres variants, which run in CI (CI fails below 95% line
 coverage). Each gateway, storage and state test runs against both in-memory stores and real Redis and
 Postgres. Provider HTTP and streaming are parsed from real wire bytes; retries, failover and the circuit breaker are
 tested in CI.
@@ -23,6 +25,7 @@ tested in CI.
 | Anthropic, OpenAI | Smoke test (incl. OpenAI's Responses API); gateway-added Claude caching, turns 2+ at a tenth of the price | By hand |
 | Mistral, Gemini on Vertex AI, Azure OpenAI | Smoke test, every check passing | By hand, 19 Nov |
 | Foundry | Smoke test (Claude Haiku 5.5; Opus 5.5 plain) | By hand, 3 Dec |
+| Claude on Bedrock | Opus 5.5 on bedrock-mantle; Sonnet 5.5, Sonnet 5.6 and Haiku 5.5 on bedrock-runtime: plain, streaming, tools, a cache read on the second turn | By hand, 29 and 30 Dec |
 | Media endpoints | Speech to text (GPT Transcribe, Voxtral), text to speech (Voxtral), images (GPT Image, Nano Banana, FLUX, in a chat), rerank (OpenRouter), OCR (Mistral, Gemini on Vertex) | By hand, 7 Dec |
 | Claude Code | Sessions on Claude Sonnet 5.5, GPT-5.6 Terra and Kimi K3.1: tools, streaming, cache reads | By hand |
 | MCP gateway | A real Claude Code session against DeepWiki's server: tools pinned, calls logged, session marked untrusted; `claude mcp login` with Entra SSO and `logout` | By hand, 22 Nov and 7 Dec |

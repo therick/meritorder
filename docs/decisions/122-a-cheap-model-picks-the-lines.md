@@ -8,7 +8,7 @@
 The rules remove only what is noise for any task. In a log where no two lines are the same they remove nothing, or the
 middle. Which lines matter depends on the task, and a model that costs a twentieth of the one doing the work can read both.
 
-Measured on 1 January 2027 with a prototype, a scripted agent on Claude Sonnet 5.6, Claude Haiku 5.5 picking, and three
+Measured on January 1, 2027 with a prototype, a scripted agent on Claude Sonnet 5.6, Claude Haiku 5.5 picking, and three
 made-up tasks in a row (find a cause in logs, fix a program, add a feature). Every session, on both sides, got all three
 right. Costs include the picker's.
 

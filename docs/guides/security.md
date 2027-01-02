@@ -36,12 +36,13 @@ meritorder stop model kimi-k3 --minutes 60                        # runs again b
 meritorder stop all --reason "incident 4711"
 meritorder stop                                                   # what's stopped
 meritorder resume all
+meritorder resume user pat@example.com
 ```
 
 | Stop | New requests | Answers under way |
 |---|---|---|
 | `all`, `user`, `team` | Refused with a 403 and your reason | Cut. Over a WebSocket, the turn under way finishes |
-| `model`, `backend` | Go to another model or provider; refused if none can take them | Finish |
+| `model`, `backend` | Go to another model or provider; refused if none can take them, or (403) if they name the stopped model | Finish |
 | `tool-server` | Refused | Finish |
 
 - **How fast:** at once on the gateway you reach, and within about two seconds on the others.
@@ -52,7 +53,7 @@ meritorder resume all
 - **It lasts** through restarts and an emptied Redis, until you lift it or its time is up.
 
 **To end credentials** rather than pause someone, `meritorder revoke --user pat@example.com` (or `--team`, or `--everyone --yes`)
-ends their keys, console sessions and laptop sign-ins. They can sign in again. To keep someone out, disable them on the People
+ends their keys, console sessions and laptop sign-ins, but not the key or session you run it with. They can sign in again. To keep someone out, disable them on the People
 page, or in your identity provider. Keys written in the config file aren't ended; the command names them.
 
 Each of these is in the [audit trail](#audit-trail) and raises an alert.
@@ -67,7 +68,7 @@ Each of these is in the [audit trail](#audit-trail) and raises an alert.
 ## Audit trail
 
 Every sign-in, and every change to people, keys, settings and GPUs, is recorded with who, when, from where and what
-changed, the refused attempts too ([decision 124](../decisions/124-every-change-leaves-a-trail.md)). Nothing to turn on.
+changed, the refused attempts too (from unknown callers, at most 20 a second per process) ([decision 124](../decisions/124-every-change-leaves-a-trail.md)). Nothing to turn on.
 
 | Where | What for |
 |---|---|
@@ -88,7 +89,7 @@ changes to the database aren't. Prompts, keys, passwords and links never appear 
 ### Why was this request refused?
 
 Every answer carries `x-meritorder-request-id`. For a request stopped before it reached a model (a budget, a limit, a
-policy, a bad key), **Reports → Refused** shows the latest 2,000 by that id, with the reason: admins see all, team leads
+policy, a bad key), **Reports → Refused** finds any of the latest 2,000 by that id, with the reason: admins see all, team leads
 their team's. They're also logged, as `meritorder.requests`. A process records at most 20 a second and counts the rest in
 `meritorder_rejected_requests_total`. A request that did reach a model is in Reports → Requests.
 
@@ -177,9 +178,9 @@ finding is `scan_limit`.
 tools), from an MCP server registered with `untrusted_content: true`, or from a shell command running
 `meritorder ocr` or `meritorder transcribe`. Once a session has read some, its requests carry `screen_untrusted: 1`.
 
-**Encodings.** Base64 (standard and URL-safe) and hex runs of 24+ characters are decoded where they turn out to be
+**Encodings.** Base64 runs (standard and URL-safe) of 24+ characters and hex runs of 32+ are decoded where they turn out to be
 text, and read with the same rules ([decision 81](../decisions/081-decode-base64-hex-before-screening.md)). So are runs of 8+ percent-encoded bytes
-(`%63%75%72%6C`) and escapes (`\x63`, `c`, octal `\143`) as `printf`, `echo -e` and `$'...'` read them.
+(`%63%75%72%6C`) and escapes (`\x63`, `\u0063`, octal `\143`) as `printf`, `echo -e` and `$'...'` read them.
 
 **Where it shows.** A request with findings gets a `screen` ledger tag (kinds joined with `+`, e.g.
 `after_untrusted+credential_read`): Reports → Breakdown → Tag → `screen`, or the Requests view's `tag=screen`.
@@ -210,9 +211,9 @@ inputs, `count_tokens` and batch requests:
 
 - provider-prefixed keys: Anthropic, OpenAI, GitHub, AWS access key ids, Google, Slack, GitLab, Stripe live keys,
   Hugging Face, npm, Merit Order keys, SendGrid;
-- private key blocks (the whole block), JWTs, Azure storage account keys and SAS signatures;
+- private key blocks (the whole block), basic-auth headers, JWTs, Azure storage account keys and SAS signatures;
 - the password in a database or queue URL (`postgres://app:…@db`: only the password is replaced);
-- any of these inside base64 (a Kubernetes Secret, a basic-auth header): the whole run is replaced;
+- any of these inside base64 (a Kubernetes Secret): the whole run is replaced;
 - a value assigned to a name like `password`, `secret`, `api_key` or `access_token` that looks random (12+
   characters, 3 bits of entropy each, not a placeholder like `changeme`, `${VAR}` or `os.environ[…]`).
 
@@ -222,13 +223,13 @@ reasoning and documents sent as base64, file id or URL aren't changed. Every str
 scanned, whatever its key. Tagged `screen_redacted`; `meritorder_secrets_redacted_total` and
 `meritorder_secrets_blocked_total` count them. About 1.5 ms a turn for a 500 KB conversation, up to 15 ms the first
 time a history is seen (`meritorder_secret_scan_seconds`). Not covered: responses (a key the model writes reaches the
-client as is), and the MCP gateway, which has `mcp.secrets`.
+client as is), a single text of over 4 million characters, and the MCP gateway, which has `mcp.secrets`.
 
 ### Tool calls in answers
 
 Screening sees a tool call on the agent's next request, after it ran. With `screening.tool_calls`, the gateway reads
 the model's answer first, and a risky call (`pipe_to_shell`, `upload`, `dns_exfil`, `credential_read`,
-`config_write`, `secret_in_tool_call`) is replaced with a short text: "[Merit Order held back a call to the tool
+`config_write`, `secret_in_tool_call`, `decode_to_shell`, and the `encoded_…` shell kinds) is replaced with a short text: "[Merit Order held back a call to the tool
 `Bash` (pipe_to_shell) after this conversation read untrusted content ...]". The agent never runs it, and with no call
 left the answer ends as a normal turn, so the person sees why ([decision 80](../decisions/080-risky-tool-calls-held-back.md)).
 
@@ -333,7 +334,7 @@ teams:
       secrets: block                   # keys in tool arguments and results: off, shadow (default) or block
 ```
 
-Servers are registered on Configuration → MCP and each team's access under Teams → "MCP servers through the gateway";
+Servers are registered on Config → MCP and each team's access under Teams → "MCP servers through the gateway";
 both apply within seconds. `GET /v1/mcp/servers` lists the servers the caller's team may use.
 
 ### Connecting an agent
@@ -423,7 +424,7 @@ A sign-in calls every MCP server and tool the person's team may use, as the pers
 follows their record (a team move moves it), at most with the role they had when approving. Its tokens (`mo-mcp-…`)
 work only on `/mcp/<server>`, never on models, and are stored as hashes.
 
-It ends with **Sign out** under My usage, `claude mcp logout` (revokes at `/oauth/revoke`), disabling the person, a
+It ends with **Sign out** under My usage, `claude mcp logout` (revokes at `/oauth/revoke`), `meritorder revoke`, disabling the person, a
 password or two-factor change, or an admin's reset. `codex mcp logout` only deletes Codex's copy. Redirect URIs must
 be loopback (`localhost`, `127.0.0.1` or `[::1]`, any port), so web clients that need an `https` redirect aren't
 accepted. A console opened with an API key can't approve a sign-in.
@@ -448,7 +449,7 @@ teams:
       skills: ["*", "!deploy-prod"]    # skills by name; [] or ["!*"]: none
 ```
 
-The console sets the same under Configuration → Teams → "What agents bring". With the mode on, the Tools page lists
+The console sets the same under Config → Teams → "What agents bring". With the mode on, the Tools page lists
 what each team's agents offer and when it was last seen (at most 2,000 names a team; names unseen for 30 days or over
 200 characters aren't listed).
 

@@ -11,8 +11,8 @@ Admission checks run first; the first that fails ends the request:
 
 ```mermaid
 flowchart TD
-    A["Request arrives"] --> K{"Valid key,<br/>person enabled?"}
-    K -- "no" --> E401["401"]
+    A["Request arrives"] --> K{"Valid key, person enabled,<br/>nothing stopped by an admin?"}
+    K -- "no" --> E401["401, or 403 with the reason"]
     K -- "yes" --> B{"Org, personal and team<br/>budgets left?"}
     B -- "no" --> E429a["429: which budget"]
     B -- "yes" --> RL{"Within requests and<br/>tokens per minute?"}
@@ -126,7 +126,7 @@ Example: Claude Haiku 5.5 scores 3.0 for coding, so at level 3 its chance is the
 | Model | Coding score | Level 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
 | Claude Fable 5.2 | 5.0 | 97% | 93% | 88% | 81% | 70% |
-| Claude Sonnet 5.6 | 4.6 | 96% | 92% | 86% | 77% | 65% |
+| Claude Sonnet 5.6 | 4.6 | 96% | 92% | 85% | 77% | 64% |
 | Gemini 4 Carbon | 4.4 | 96% | 91% | 84% | 75% | 62% |
 | GPT-6.1 Terra | 4.2 | 95% | 90% | 82% | 72% | 59% |
 | Claude Haiku 5.5 | 3.0 | 91% | 81% | 70% | 57% | 42% |
@@ -134,16 +134,18 @@ Example: Claude Haiku 5.5 scores 3.0 for coding, so at level 3 its chance is the
 | GPT-6 Luna | 2.3 | 87% | 74% | 60% | 46% | 32% |
 | gpt-oss-20b | 1.0 | 70% | 49% | 34% | 23% | 14% |
 
+Sonnet's score was read on December 30, 2026; the shipped price file has 3.9 until the first refresh.
+
 Chances exist for `quality.source: epoch` (and overrides) and `config` (from `quality.measured_best_rate`), not for
 `artificial_analysis`. A model without a chance is judged by the threshold; a client-set level (`X-Route-Floor`, a
 substitution), no chances for the task type, or nothing in reach that can run also hand the choice to the threshold.
 
-| Request (12 November 2026 prices) | Threshold | Cost per success |
+| Request (November 12, 2026 prices) | Threshold | Cost per success |
 |---|---|---|
-| coding:3, 30,000 tokens | Claude Haiku 5.5: $0.0064 a try, 70%, $0.0091 per success | DeepSeek V4.1 Flash: $0.0018, 62%, $0.0053 |
+| coding:3, 30,000 tokens | Claude Haiku 5.5: $0.0064 a try, 70%, $0.0091 per success | DeepSeek V4.1 Flash: $0.0019, 62%, $0.0054 |
 | coding:4, 40,000 tokens | GPT-6.1 Terra: $0.064, 72%, $0.089 | the same |
-| coding:5, 90,000 tokens | Claude Fable 5.2: $1.07, 70%, $1.53 | Gemini 4 Carbon: $0.26, 62%, $0.85 |
-| general:2, 2,000 tokens | Claude Haiku 5.5: $0.0016, 78%, $0.0021 | DeepSeek V4.1 Flash: $0.0009, 67%, $0.0015 |
+| coding:5, 90,000 tokens | Claude Fable 5.2: $1.22, 70%, $1.74 | Gemini 4 Carbon: $0.26, 62%, $0.93 |
+| general:2, 2,000 tokens | Claude Haiku 5.5: $0.0016, 78%, $0.0021 | DeepSeek V4.1 Flash: $0.0009, 67%, $0.0016 |
 | general:3, 3,000 tokens | GPT-6.1 Terra: $0.016, 84%, $0.019 | Claude Haiku 5.5: $0.0018, 65%, $0.0086 |
 
 ### Expected total cost
@@ -251,6 +253,7 @@ for a better model than the task needs (a free upgrade, at low vLLM priority).
    With expected total cost, the premium is of the money, not the person's time (decision 67).
 2. **Measuring alternatives.** Every 10th new session (`routing.speed_check_every`) may try an unmeasured route.
 3. **Stickiness.** A session stays unless the cheapest saves more than 10% + $0.01. Speed never moves a session.
+4. **`backend_order`**, if set: the chosen model's backends go in that order, except for a session whose cache is warm.
 
 **Which replica of a GPU deployment**
 
@@ -407,6 +410,7 @@ request in flight counts as waiting.*
 
 | When | What happens |
 |---|---|
+| **An admin uses a [kill switch](../guides/security.md#kill-switches)** | A person, a team or everything: a 403 with the reason. A model or backend: `auto` goes elsewhere, and naming a stopped model is a 403. On every gateway within about 2 seconds |
 | **Demand rises / drops** | After 10 min above / below break-even, GPUs start / drain (after 30 min warm) |
 | **A batch arrives while a GPU has room** | Its requests go there near free, at low priority. Batch work never starts or keeps a GPU |
 | **A GPU hasn't run a batch's requests in 12 h, or stops** | They go to the provider's batch API; with none, they wait until the 24 h deadline |
@@ -452,6 +456,7 @@ request in flight counts as waiting.*
 | Measured 5, for `source: config` | unset | `quality.measured_best_rate` |
 | Budget step-down | off; level 1 at 80% of a budget | team `budget_step_down` |
 | Request screening | off | team `screening.mode` |
+| Backend order | none | `routing.backend_order`; per team too |
 | Stickiness margin | 10% + $0.01 | `routing.switch_margin_pct`, `switch_margin_usd` |
 | Expected turns | 3–30 | `routing.min_expected_turns`, `max_expected_turns` |
 | Tokens per turn | 2,000 new (a known session: its growth, at least 200); 600 out | `routing.est_new_tokens_per_turn`, `est_output_tokens` |
@@ -491,7 +496,7 @@ request in flight counts as waiting.*
 | Scheduled warm windows | none | `serve.schedule`, `holidays`, `schedule_outside` |
 | Spot preemptions per hour, before measured | AWS 0.00095, Azure 0.05, GCP 1/24, others 0.05 | `serve.spot_interruption_per_hour` |
 | Transcription replica capacity | 60 audio s/s, 32 streams | `backends.*.capacity_audio_seconds_per_second`, `capacity_streams` |
-| Requests per replica at once | unset (64 on shipped GPU backends) | `backends.*.max_concurrency` |
+| Requests per replica at once | unset (shipped GPU backends: 64; `gpu-small` 32) | `backends.*.max_concurrency` |
 | Waiting per replica when GPU is the only route | 32 | `backends.*.max_waiting` |
 | In-flight counts shared | every 2 s | fixed |
 | Controller cycle | 60 s | `meritorder controller --interval` |

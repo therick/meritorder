@@ -5,7 +5,7 @@
 
 ## Context
 OpenRouter passes on each provider's list price, then charges for buying credits: 5.5% on its Standard plan, 8% on
-Business (30 December 2026). Neither its price list nor `usage.cost` has the fee. Claude Sonnet 5.6 therefore looked
+Business (December 30, 2026). Neither its price list nor `usage.cost` has the fee. Claude Sonnet 5.6 therefore looked
 equally cheap on OpenRouter and on Bedrock, the faster route won the tie, and the dearer one got the traffic.
 
 ## Decision

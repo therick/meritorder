@@ -4,7 +4,7 @@ Providers bill a prompt prefix they've seen recently at a fraction of the input 
 GPU replica keeps its own cache. Merit Order keeps each session where its cache is warm and every turn's prefix
 byte-for-byte the same, so cache hits stay likely.
 
-![A session is warm on one backend, where each turn reads its 120k-token prefix for about $0.012; every other region, provider or GPU replica is cold, and moving there rewrites the prefix for about $0.46](../img/caching-per-backend.svg)
+![A session is warm on one backend, where each turn reads its 120k-token prefix for about $0.012; every other region, provider or GPU replica is cold, and moving there rewrites the prefix for up to about $0.46](../img/caching-per-backend.svg)
 
 ## Who owns what
 
@@ -46,8 +46,8 @@ Claude caches for 5 minutes, or an hour when a marker says `"ttl": "1h"`; each r
   input). A session is warm on a backend for as long as its last marker asked.
 
 **Does the hour pay?** For a 100,000-token conversation adding 2,000 tokens a turn, the hour costs about 1,500 tokens'
-worth more per turn and saves about 115,000 per 5–60 minute pause: worth it, once the cache is an hour's, if more than
-one turn in 75 follows such a pause. Getting there from a warm 5-minute cache costs about 195,000. The router makes this comparison for each session, with the pauses it has seen in your team.
+worth more per turn and saves about 120,000 per 5–60 minute pause: worth it, once the cache is an hour's, if more than
+one turn in 80 follows such a pause. Getting there from a warm 5-minute cache costs about 195,000. The router makes this comparison for each session, with the pauses it has seen in your team.
 
 ## Keeping the prefix byte-stable
 
@@ -346,7 +346,7 @@ What to know when reading it:
 
 ### Measured on the published models
 
-With `scripts/bench_compressor.py` on an Apple M4 Max laptop (13 November 2026; no NVIDIA GPU measured, and no check
+With `scripts/bench_compressor.py` on an Apple M4 Max laptop (November 13, 2026; no NVIDIA GPU measured, and no check
 yet on real traffic that agents still succeed on compressed results: [measure it on yours](#does-it-help)). At the default rate it removes 0% of code, logs, diffs and JSON,
 about 6% of a web page or search results, and 13% of long prose.
 
@@ -441,7 +441,7 @@ ledger row.
   can be as large as `MERITORDER_MAX_BODY_MB` (32 MB), advertised in `x-codex-websocket-max-message-bytes`. Proxies in
   front must pass WebSocket upgrades. `meritorder_responses_websocket_total{event}` counts them.
 
-`meritorder setup codex` points Codex at the gateway with this transport. Codex's tools work on any backend:
+`meritorder setup codex` points Codex at the gateway with this transport. Codex's tools are translated for any backend (tested with Codex-shaped requests, no real session [yet](../reference/status.md)):
 `apply_patch` and other custom tools become one-string function tools, namespaced tools keep their namespace
 ([request flow](../reference/request-flow.md), decision 57). Codex's default web search (OpenAI's cached index) is
 dropped on other models (`x-meritorder-dropped-tools: web_search`); with `web_search = "live"`, Claude searches with

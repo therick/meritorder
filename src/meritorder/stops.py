@@ -261,10 +261,12 @@ def build_router(gateway) -> APIRouter:
     @router.delete("/stops/{kind}/{name:path}")
     async def resume(request: Request, kind: Kind, name: str):
         await admin(request)
-        if f"{kind}:{name}" not in gateway.stops.doc:
+        names = [name] if f"{kind}:{name}" in gateway.stops.doc else await people(name) if kind == "user" else []
+        names = [n for n in names if f"{kind}:{n}" in gateway.stops.doc]  # the same address that stopped them lifts it
+        if not names:
             raise HTTPException(404, "that isn't stopped")
-        trail.note(name, kind=kind)
-        await save(lambda doc: doc.pop(f"{kind}:{name}", None))
+        trail.note(", ".join(names), kind=kind)
+        await save(lambda doc: [doc.pop(f"{kind}:{n}", None) for n in names])
         return view()
 
     @router.post("/revoke")

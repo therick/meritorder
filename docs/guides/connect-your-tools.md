@@ -66,7 +66,8 @@ sequenceDiagram
 
 - **Where it lives.** `~/.config/meritorder/` (under `$XDG_CONFIG_HOME` when set), readable by you alone: `sign-in.json`
   after a browser sign-in, `api_key` for a key, and `credentials.json` with the gateway URL. Tools ask for the credential
-  when they need it, so signing in again needs no change to their configs.
+  when they need it, so signing in again needs no change to their configs. The exception: after moving from a key to a
+  browser sign-in, run `meritorder setup` again.
 - **Signing out.** `meritorder-signin logout`, or My usage → Tools signed in as you, which also lists your other computers.
 - **Which gateway and key a command uses.** `--gateway` and `--key` first, then `MERITORDER_URL` and
   `MERITORDER_API_KEY` from your shell, then what `meritorder login` saved. These commands never read a `.env` in the
@@ -94,7 +95,7 @@ meritorder-signin login | status | logout                   # the same, by hand
 - **A company certificate authority** the system's Python doesn't know: `MERITORDER_CA_FILE=/path/to/ca.pem`.
 - **Windows** needs Python on the laptop, and the helper hasn't been tried there yet.
 
-**Claude Code for everyone.** This prints a `managed-settings.json` for your device management to push. Managed settings
+**Claude Code for everyone.** Once you're signed in, this prints a `managed-settings.json` for your device management to push. Managed settings
 win over a person's own:
 
 ```bash
@@ -168,7 +169,8 @@ meritorder setup codex
 
 Setup adds a `meritorder` provider to `~/.codex/config.toml` (or `$CODEX_HOME`, or `--config-dir`) and keeps the old
 file as `config.toml.bak`. Codex then speaks the Responses API over WebSocket: it sends each turn's new items only, and
-the gateway rebuilds the rest from the connection. The lines it writes:
+the gateway rebuilds the rest from the connection. The lines it writes with a saved key (after a browser sign-in, `command` is
+`meritorder-signin`):
 
 ```toml
 model_provider = "meritorder"
