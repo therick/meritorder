@@ -5,7 +5,8 @@ move to the chart when you need several gateways, rolling upgrades and managed P
 
 ![One machine running Docker Compose: harnesses call the gateway, which shares Postgres and Redis with the worker, and calls API backends and GPUs](../img/deployment-single-vm.svg)
 
-To try it on your laptop in five minutes, follow the [quickstart](../quickstart.md). This page is for operators.
+To try it on your laptop in five minutes, follow the [quickstart](../quickstart.md). For one recommended path with a check at
+each step: [one server](setup-one-server.md) or [Azure](setup-azure.md). This page is the reference for operators.
 
 ## Two ways to run it
 

@@ -116,6 +116,7 @@ export function ConfigPage({ api }: { api: Api }) {
     } finally { setBusy(null); }
   };
   const restore = async (id: number) => {
+    if (!window.confirm(`Restore version ${id}? It replaces the whole configuration on every gateway within seconds.`)) return;
     try {
       const r = await api.restoreConfig(id, src.data?.version ?? null);
       notifications.show({ color: "green", title: `Version ${id} restored`, message: `Saved as version ${r.version}.` });
@@ -136,6 +137,8 @@ export function ConfigPage({ api }: { api: Api }) {
           <Button size="xs" variant="default" onClick={() => setHistory(true)}>History</Button>
         </Group>
       </PageTitle>
+      {src.data?.locked && <Alert color="gray" icon={<Icon name="info" size={16} />} mb="md" title="This configuration comes from its file">Change the file and deploy it
+        (MERITORDER_CONFIG_SOURCE=file). You can edit and validate here, and copy the result from the YAML tab, but not save.</Alert>}
       {src.data?.storage === "memory" && <Alert color="yellow" icon={<Icon name="warn" size={16} />} mb="md" title="No database">Saving needs Postgres (MERITORDER_DATABASE_URL). You can still edit and validate.</Alert>}
       <Loading loading={src.loading && !draft} error={src.error} rows={6} />
       {draft && (
@@ -178,7 +181,7 @@ export function ConfigPage({ api }: { api: Api }) {
                   <TextInput placeholder="What changed? (shown in history)" value={comment} onChange={(e) => setComment(e.currentTarget.value)} style={{ flex: 1 }} aria-label="Change description" />
                   <Button variant="subtle" color="gray" onClick={() => { setDraft(original); setCheck(null); }} disabled={!changed.length}>Discard</Button>
                   <Button variant="default" onClick={validate} loading={busy === "validate"}>Validate</Button>
-                  <Button onClick={save} loading={busy === "save"} disabled={!changed.length || src.data?.storage === "memory"}>Save and apply</Button>
+                  <Button onClick={save} loading={busy === "save"} disabled={!changed.length || src.data?.storage === "memory" || src.data?.locked}>Save and apply</Button>
                 </Group>
               </Stack>
             </Paper>
@@ -206,7 +209,7 @@ export function ConfigPage({ api }: { api: Api }) {
             <Textarea className="yaml-editor" value={viewing.yaml} readOnly autosize minRows={10} maxRows={22} />
             <Group justify="flex-end">
               <Button variant="default" size="xs" onClick={() => { setYamlText(viewing.yaml); setTab("yaml"); setHistory(false); }}>Open in YAML tab</Button>
-              <Button size="xs" onClick={() => restore(viewing.id)}>Restore this version</Button>
+              <Button size="xs" disabled={src.data?.locked} onClick={() => restore(viewing.id)}>Restore this version</Button>
             </Group>
           </Stack>
         )}

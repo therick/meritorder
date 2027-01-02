@@ -8,7 +8,8 @@ import { Person } from "../people";
 const AREAS = [
   { value: "", label: "Everything" }, { value: "sign_in", label: "Sign-ins" }, { value: "key.", label: "Keys" }, { value: "person.", label: "People" },
   { value: "config.", label: "Configuration" }, { value: "scim.", label: "Directory (SCIM)" }, { value: "account.", label: "Own account" },
-  { value: "gpu.", label: "GPUs" }, { value: "mcp.", label: "Tools" },
+  { value: "gpu.", label: "GPUs" }, { value: "mcp.", label: "Tools" }, { value: "stop.", label: "Kill switches" },
+  { value: "credentials.", label: "Ended keys and sign-ins" },
 ];
 const when = (ts: string) => new Date(ts).toLocaleString();
 

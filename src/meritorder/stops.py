@@ -17,6 +17,7 @@ sessions and laptops' sign-ins, of a person, a team or everyone. And what one ga
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from typing import Literal
@@ -32,6 +33,7 @@ log = logging.getLogger("meritorder")
 Kind = Literal["all", "user", "team", "model", "backend", "tool_server"]
 MIRROR = "stops"
 FOLLOW_SECONDS = 2
+REREAD_ROUNDS = 15  # every this many, each gateway reads Postgres too: whoever saved a stop may be gone before Redis is back
 
 
 class Stop(BaseModel):
@@ -105,6 +107,7 @@ async def send(gateway) -> dict:
     copy must not stay there."""
     doc = await gateway.store.get_setting(MIRROR) or {}
     while True:
+        take(gateway, doc)  # before Redis has it: this process knows it now, whether or not Redis answers
         await gateway.state.set_json(MIRROR, doc)
         now = await gateway.store.get_setting(MIRROR) or {}
         if now == doc:
@@ -176,7 +179,9 @@ class Announcements:
 
 
 async def follow(gateway) -> None:
-    while True:
+    for n in itertools.count(1):
+        if n % REREAD_ROUNDS == 0:
+            gateway.stops.behind = True
         for step in (lambda: load(gateway), lambda: gateway.announcements.send(gateway.state), lambda: gateway.announcements.hear(gateway)):
             try:
                 await step()
@@ -214,8 +219,22 @@ def build_router(gateway) -> APIRouter:
             except Exception as e:  # noqa: BLE001 (follow sends it when Redis is back; until then no gateway serves requests)
                 log.warning("the kill switches are saved, and go to the other gateways when Redis is back: %s: %s", type(e).__name__, e)
 
+    async def people(name: str) -> list[str]:
+        """The ids behind an id or an email address, as the People page shows them: none for a typo. An address can have two
+        records (one from the directory, one from signing in), and both are theirs."""
+        if await gateway.store.get_user(name) is not None:
+            return [name]
+        if static := gateway.authn.static_identities(name):  # the id as the config file spells it
+            return sorted({i.user_id for i in static})
+        return [u["id"] for u in await gateway.store.list_users() if (u.get("email") or "").lower() == name.strip().lower()] if "@" in name else []
+
+    async def a_team(name: str) -> bool:
+        """One in the configuration, or one people are on without it being there (a sign-in mapping can name any)."""
+        return (any(t.name == name for t in gateway.cfg.teams) or any(k.team == name for k in gateway.cfg.auth.static_keys)
+                or bool(await gateway.store.list_users(team=name)))
+
     def known(kind: str, name: str) -> bool:
-        return {"team": lambda: any(t.name == name for t in gateway.cfg.teams), "model": lambda: gateway.cfg.model(name) is not None,
+        return {"model": lambda: gateway.cfg.model(name) is not None,
                 "backend": lambda: gateway.cfg.backend(name) is not None,
                 "tool_server": lambda: any(s.name == name for s in gateway.cfg.mcp.servers)}.get(kind, lambda: True)()
 
@@ -227,15 +246,16 @@ def build_router(gateway) -> APIRouter:
     @router.post("/stops")
     async def stop(request: Request, body: Stop):
         p = await admin(request)
-        if not known(body.kind, body.name):  # a typo must not look like a stop
+        if not (await a_team(body.name) if body.kind == "team" else known(body.kind, body.name)):  # a typo must not look like a stop
             raise HTTPException(404, f"there's no {body.kind.replace('_', ' ')} called '{body.name}'")
-        if body.kind == "user" and await gateway.store.get_user(body.name) is None and not gateway.authn.static_identities(body.name):
-            raise HTTPException(404, f"there's no person called '{body.name}'; use their id from the People page")
+        names = [body.name]
+        if body.kind == "user" and not (names := await people(body.name)):
+            raise HTTPException(404, f"there's no person called '{body.name}'; use their id or email address from the People page")
         if body.kind == "model":
-            body.name = gateway.cfg.model(body.name).name
+            names = [gateway.cfg.model(body.name).name]
         entry = {"by": p.user_id, "at": time.time(), "reason": body.reason, "until": time.time() + body.minutes * 60 if body.minutes else None}
-        trail.note(body.name, kind=body.kind, reason=body.reason, minutes=body.minutes)
-        await save(lambda doc: doc.__setitem__(f"{body.kind}:{body.name}", entry))
+        trail.note(", ".join(names), kind=body.kind, reason=body.reason, minutes=body.minutes)
+        await save(lambda doc: doc.update({f"{body.kind}:{name}": entry for name in names}))
         return view()
 
     @router.delete("/stops/{kind}/{name:path}")
@@ -253,12 +273,18 @@ def build_router(gateway) -> APIRouter:
         sign in again: to keep someone out, disable or stop them. Keys in the config file aren't ended."""
         p = await admin(request)
         token = session_token(request)
-        ended = await gateway.store.revoke_credentials(user_id=body.user, team=body.team, keep_key=p.key_id,
-                                                       keep_session=hash_key(token) if token else None)
+        who = await people(body.user) if body.user else [None]
+        if not who or body.team and not await a_team(body.team):  # "ended 0 keys" would read as done
+            raise HTTPException(404, f"there's no {'person' if body.user else 'team'} called '{body.user or body.team}'")
+        ended = {"keys": 0, "sessions": 0, "sign_ins": 0}
+        for user in who:
+            for k, n in (await gateway.store.revoke_credentials(user_id=user, team=body.team, keep_key=p.key_id,
+                                                                keep_session=hash_key(token) if token else None)).items():
+                ended[k] += n
         gateway.authn.forget_everything()
         static = [i.user_id for u in {k.user for k in gateway.cfg.auth.static_keys} for i in gateway.authn.static_identities(u)
-                  if body.everyone or i.user_id == body.user or i.team == body.team]
-        trail.note(body.user or body.team or "everyone", **ended)
+                  if body.everyone or i.user_id in who or i.team == body.team]
+        trail.note(", ".join(u for u in who if u) or body.team or "everyone", **ended)
         return {**ended, "not_ended": sorted(set(static)),
                 "note": "Keys in the config file (not_ended) keep working until they're removed there." if static else None}
 

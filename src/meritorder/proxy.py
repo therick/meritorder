@@ -1384,6 +1384,8 @@ class Gateway:
                       turn=None, echo: dict | None = None, gateway_tags: dict | None = None) -> Response:
         """``turn``: a /v1/responses turn in stored mode (stored.service.StoredTurn), already rebuilt into ``body``;
         ``echo``: what a /v1/responses reply repeats from its request."""
+        if principal.internal and (why := self.stops.refusal(principal)):  # the gateway's own requests carry no key to check
+            raise GatewayError(403, why, "permission_error")
         team = self.cfg.team(principal.team)
         tool_tags: dict[str, str] = {}
         if team.agent_tools.mode != "off":

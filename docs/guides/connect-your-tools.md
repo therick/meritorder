@@ -18,11 +18,13 @@ meritorder setup claude-code     # or: setup codex, setup pi
 
 ## Install the CLI
 
-The `meritorder` command signs you in and writes each tool's config. Install it on your laptop from a clone:
+The `meritorder` command signs you in and writes each tool's config. Install it with [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
-uv tool install .            # or run `uv run meritorder ...` inside the clone
+uv tool install git+https://github.com/therick/meritorder     # from a clone: uv tool install .
 ```
+
+Your gateway shows these steps with its own address filled in at `/help` ([the help page](help-page.md)).
 
 Rolling it out to a company? People don't need the CLI, only one file:
 [the sign-in helper](#the-sign-in-helper-for-company-laptops).

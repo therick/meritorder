@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A help page for the people who use it,** at `/help` on your gateway: how to start with Claude Code, Codex or pi, what is
+  recorded, what each message means and who to ask. It needs no sign-in and saves as a PDF. Add your company's name and
+  contact under Config → Help page ([guide](docs/guides/help-page.md),
+  [decision 129](docs/decisions/129-a-help-page-on-the-gateway.md)).
+- **Setup guides** for [one server](docs/guides/setup-one-server.md) and [Azure](docs/guides/setup-azure.md), with a check after
+  every step.
+- **Security fixes from the last audit.** `GET /auth/config` gives out a client secret only for Google, where it's public by design:
+  **if you put Entra's secret in `MERITORDER_OIDC_CLIENT_SECRET`, move it to `MERITORDER_OIDC_BROWSER_CLIENT_SECRET` and make a
+  new one.** Cost exports follow `MERITORDER_UPSTREAM_HOSTS`, password checks with a key are limited, and a laptop's renewal
+  token used twice ends that sign-in.
+- **Kill switches take an email address** and refuse names nobody has, as does `meritorder revoke`. A stop also holds for the
+  gateway's own requests, and survives a gateway lost while Redis is away.
 - **Laptops sign in through the browser.** Where the gateway has SSO, `meritorder login` opens the gateway's own sign-in, and
   the laptop holds a one-hour token that renews itself for 30 days. `meritorder-signin` is the same in one file with nothing to
   install, for IT to push to everyone, and `meritorder setup claude-code --managed` prints the Claude Code settings to go with

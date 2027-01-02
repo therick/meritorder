@@ -62,6 +62,8 @@ SDKs are in [Connect your tools](docs/guides/connect-your-tools.md).
 | Start here | |
 |---|---|
 | [Quickstart](docs/quickstart.md) | From clone to a routed request in 5 minutes |
+| [Set up on one server](docs/guides/setup-one-server.md), [on Azure](docs/guides/setup-azure.md) | Step by step, with a check after each |
+| [The help page](docs/guides/help-page.md) | What to send the people who will use it |
 | [Concepts](docs/concepts.md) | Levels, scores, the cheapest qualifying route, GPUs, with real numbers |
 | [Feature sheet](docs/feature-sheet.md) | Each way it saves money, with a worked example, and how it compares |
 | [All docs](docs/README.md) | Guides, reference and design decisions |

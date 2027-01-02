@@ -115,8 +115,8 @@ kubectl -n meritorder logs deploy/mo-meritorder-gateway --since=10m | grep -i 's
 ```
 
 Then send one request with a real key, and see it in Reports → Requests under the right person. **The second
-command must print nothing.** "could not load the stored configuration; using the YAML file" means the gateway is running
-without your teams, budgets and policies: roll back.
+command must print nothing.** "could not load the stored configuration; the YAML file's is in effect" means the gateway is running
+without your teams, budgets and policies, and `/readyz` says unavailable: roll back.
 
 **Roll back**
 

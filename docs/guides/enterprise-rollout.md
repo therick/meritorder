@@ -62,7 +62,13 @@ auth:
   keys: {max_days: 90, allow_admin_role: false, known_people_only: true}
 ```
 
-4. Make the [emergency account](access-and-budgets.md#emergency-access), then remove the static admin key.
+4. Make the [emergency account](access-and-budgets.md#emergency-access) and sign in with it. Then remove the static admin key.
+
+```bash
+kubectl -n meritorder exec -it deploy/mo-meritorder-gateway -- meritorder accounts create break.glass@example.com --role admin
+```
+
+Admins who use `meritorder login --admin` in a terminal need "Allow public client flows" on the Entra application.
 
 **Gate:** take a test person out of the Entra group. Their console session and tools must stop once Entra's next provisioning run
 arrives (up to about 40 minutes). `meritorder stop user` works within seconds.
@@ -121,7 +127,10 @@ person's settings. Python 3.9 or newer must be on the laptop, and the helper has
 
 Settings pushed this way apply to every Claude Code session on that laptop. Push them only to the pilot's device group.
 
-**Gate:** a clean laptop, a person who has read nothing, and a first answer within five minutes.
+Then fill in **Config → Help page** and send people `https://<your gateway>/help`: how to start, what is recorded, what each
+message means and who to ask ([the help page](help-page.md)).
+
+**Gate:** a clean laptop, a person who has read only that page, and a first answer within five minutes.
 
 ## 7. Pilot
 

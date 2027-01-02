@@ -173,6 +173,7 @@ What operators notice, and what would make us revisit it.
 | 125 | [Kill switches are checked in memory and reach every gateway in seconds](125-kill-switches-reach-every-gateway.md) | Accepted |
 | 126 | [Who may sign in, and what keys may do](126-who-may-sign-in-and-what-keys-may-do.md) | Accepted |
 | 127 | [One place for what every team gets](127-one-place-for-what-every-team-gets.md) | Accepted |
+| 129 | [The gateway serves the page its users need, readable without signing in](129-a-help-page-on-the-gateway.md) | Accepted |
 
 ## Evals
 

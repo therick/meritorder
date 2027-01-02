@@ -481,7 +481,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         if not o:
             return {"oidc": None, "local": local, "sso": None, "browser_login": False}
         out = {"issuer": o.issuer, "client_id": o.client_id, "scopes": o.scopes}
-        if o.public_client_secret:  # Google's device login sends it; it's public for that kind of client
+        if o.public_client_secret and o.is_google:  # its device login sends it, and it's public for that kind of client only
             out["client_secret"] = o.public_client_secret
         sso = {"provider": o.provider, "start": "/auth/sso/start"} if o.browser_ready else None
         # `meritorder login` signs in through the console where it offers SSO (oauth.py), else with a device code.

@@ -169,6 +169,11 @@ export function People({ api, me }: { api: Api; me: Me }) {
   const [made, setMade] = useState<Invite | null>(null);
   const [links, setLinks] = useState(0);  // bumped when a link is made or withdrawn
   const madeLink = (i: Invite) => { if (i.token) setMade(i); setLinks((n) => n + 1); };
+  const setAccess = (u: Person, on: boolean) => {
+    const name = u.display_name ?? u.email ?? u.id;
+    if (!on && !window.confirm(`Disable ${name}? Their keys end for good, and what they kept in stored responses is deleted. To pause them instead, use Controls → Stop something.`)) return;
+    void patch(u, { disabled: !on }, on ? "Access restored." : "Disabled: all their keys and console sessions stop working, and what they kept in stored responses is deleted.");
+  };
   const resetTwoFactor = async (u: Person) => {
     if (!window.confirm(`Turn off two-factor for ${u.display_name ?? u.email ?? u.id}? Their sessions end, and they sign in with their password alone until they turn it on again.`)) return;
     try {
@@ -256,8 +261,7 @@ export function People({ api, me }: { api: Api; me: Me }) {
                     v == null ? "Own limit removed: the default applies." : v === 0 ? "Limit set to $0: their requests are refused." : `Monthly limit set to ${usd(v)}.`)} /></Table.Td>
                   <Table.Td>{u.last_seen ? new Date(u.last_seen).toLocaleString() : "–"}</Table.Td>
                   <Table.Td><Stack gap={4} align="flex-start">{admin ? <Switch checked={!u.disabled} label={u.disabled ? "disabled" : "active"} disabled={u.id === me.user}
-                    onChange={(e) => patch(u, { disabled: !e.currentTarget.checked }, e.currentTarget.checked ? "Access restored."
-                      : "Disabled: all their keys and console sessions stop working, and what they kept in stored responses is deleted.")} />
+                    onChange={(e) => setAccess(u, e.currentTarget.checked)} />
                     : <StatusBadge kind={u.disabled ? "off" : "good"}>{u.disabled ? "disabled" : "active"}</StatusBadge>}
                     {!u.disabled && u.id !== me.user && (admin || (u.team === me.team && u.role === "user")) &&
                       <Button size="compact-xs" variant="subtle" onClick={() => void resetLink(u)}

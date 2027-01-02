@@ -345,6 +345,11 @@ def build_oauth_router(gateway) -> APIRouter:
                                                     datetime.now(UTC) + timedelta(seconds=ACCESS_SECONDS),
                                                     client_id=f.get("client_id") or None,
                                                     keep_previous=scope == MODELS) if refresh else None
+            if not row and refresh and scope == MODELS and (reused := await gateway.store.revoke_reused_grant(hash_key(refresh))):
+                # The token before the current one: two hold this sign-in, and one of them isn't the person (OAuth 2.1, 4.3.1).
+                # Laptops share theirs under a lock (signin.py). Agents' MCP sign-ins may race each other, so they're only refused.
+                gateway.authn.forget(f"oauth:{reused}")
+                log.warning("a laptop's sign-in was renewed twice with the same token, so it was ended: %s", reused)
             if not row:
                 return _oauth_error("invalid_grant", "this sign-in has ended, or the refresh token was issued to another client; "
                                                      "sign in again")

@@ -243,7 +243,7 @@ def test_batch_buckets_are_named_too(monkeypatch):
                                   "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
                                   "batch": {"bucket": "s3://ours/batches", "role_arn": "arn:aws:iam::123456789012:role/x"}}
     monkeypatch.setenv("MERITORDER_UPSTREAM_HOSTS", "*.amazonaws.com")
-    with pytest.raises(ValueError, match="batch.bucket goes to s3://ours, which"):
+    with pytest.raises(ValueError, match="s3://ours \\(backends.bedrock.batch.bucket\\)"):
         build_config(copy.deepcopy(raw))
     monkeypatch.setenv("MERITORDER_UPSTREAM_HOSTS", "*.amazonaws.com,s3://ours")
     build_config(raw)

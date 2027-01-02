@@ -66,6 +66,7 @@ _hashing: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # four hashin
 MAX_WAITING = 64  # sign-ins waiting for a hashing slot; past this the gateway answers 503 rather than queue without end
 _waiting = 0
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PLAIN_ADDRESS = re.compile(r"[\w.+'-]{1,100}@[\w-]+(\.[\w-]+){1,8}")  # one that means nothing to Slack, Teams or a log viewer
 # Failed sign-ins: at most this many per address in 15 minutes, and per client address in a minute.
 LOGIN_TRIES_PER_ACCOUNT, LOGIN_TRIES_PER_IP = 10, 30
 
@@ -329,8 +330,7 @@ def build_router(gateway) -> APIRouter:
         stored = await gateway.store.get_password(p.user_id)
         if stored is None:
             raise HTTPException(400, "you don't have a password here; you sign in with SSO or a key")
-        if not await verify_password(body.current, stored):
-            raise HTTPException(401, "your current password is wrong")
+        await check_password(gateway, p.user_id, body.current, stored, "your current password is wrong")
         user = await gateway.store.get_user(p.user_id) or {}
         if why := password_problem(body.new, user.get("email") or p.user_id, local_cfg().min_password_length):
             raise HTTPException(422, why)
@@ -390,8 +390,7 @@ def build_router(gateway) -> APIRouter:
     async def two_factor_disable(request: Request, body: PasswordOnly):
         same_origin(request)
         p, cred = await own_credential(request)
-        if not await verify_password(body.password, cred["password_hash"]):
-            raise HTTPException(401, "your password is wrong")
+        await check_password(gateway, p.user_id, body.password, cred["password_hash"], "your password is wrong")
         if local_cfg().require_two_factor:
             raise HTTPException(403, "two-factor sign-in is required here (auth.local.require_two_factor)")
         await gateway.store.set_totp(p.user_id, None, enabled=False)
@@ -538,11 +537,11 @@ def build_router(gateway) -> APIRouter:
         # With two-factor on, a link alone sets no password and opens no session (decision 73): whoever holds it (the lead
         # or admin who made it, or someone who read the email) also needs the person's authenticator or a recovery code.
         # Without one, an admin's "Reset two-factor" comes first.
+        if why := password_problem(body.password, user.get("email") or user["id"], local_cfg().min_password_length):
+            raise HTTPException(422, why)  # before the code is checked: a code, or a recovery code, works once
         cred = await gateway.store.get_credential(user["id"])
         if cred and cred.get("totp_enabled_at"):
             await link_second_factor(gateway, user["id"], cred, body.code)
-        if why := password_problem(body.password, user.get("email") or user["id"], local_cfg().min_password_length):
-            raise HTTPException(422, why)
         hashed = await hash_password(body.password)
         if not await gateway.store.use_invite(h):  # someone used it a moment ago
             raise HTTPException(410, "this link has already been used; sign in, or ask your admin for a new one")
@@ -694,6 +693,16 @@ async def second_factor_ok(gateway, user_id: str, cred: dict, code: str) -> bool
     return held.get(f"totp-used:{user_id}:{step}") == mine  # a code seen once already is refused
 
 
+async def check_password(gateway, user_id: str, typed: str, stored: str, wrong: str) -> None:
+    """A signed-in person's own password, asked for again. Counted like a sign-in: a key reaches these calls too, and whoever
+    holds one of a person's must not be able to guess their password with it."""
+    if await gateway.state.rate_hit(f"login:{user_id}", 900) > LOGIN_TRIES_PER_ACCOUNT:
+        raise HTTPException(429, "too many wrong passwords; wait a few minutes and try again", headers={"retry-after": "300"})
+    if not await verify_password(typed, stored):
+        raise HTTPException(401, wrong)
+    await gateway.state.rate_hit(f"login:{user_id}", 900, -1)
+
+
 async def link_second_factor(gateway, user_id: str, cred: dict, code: str | None) -> None:
     """The second factor for a password link on an account with two-factor on. Wrong codes count against the account's
     sign-in attempts, so a link isn't a way to guess codes without limit."""
@@ -715,7 +724,8 @@ async def password_sign_in(gateway, request: Request, email: str, password: str,
     if not gateway.cfg.auth.local.enabled:
         raise HTTPException(403, "password sign-in is turned off on this gateway (auth.local.enabled); sign in with SSO")
     email = email.strip().lower()
-    trail.note(actor=email[:200], via="password")
+    # Anyone can type anything here, and it goes to the trail and the alerts: only what reads as an address is repeated.
+    trail.note(actor=email if PLAIN_ADDRESS.fullmatch(email) else "an unreadable address", via="password")
     ip = request.client.host if request.client else "unknown"
     by_account = await gateway.state.rate_hit(f"login:{email}", 900)
     by_ip = await gateway.state.rate_hit(f"login-ip:{ip}", 60)

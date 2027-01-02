@@ -19,7 +19,9 @@ externalSecret:
     - {secretKey: MERITORDER_REDIS_URL, remoteRef: {key: meritorder-redis-url}}
     - {secretKey: MERITORDER_METRICS_TOKEN, remoteRef: {key: meritorder-metrics-token}}
     - {secretKey: MERITORDER_AUTH_KEY, remoteRef: {key: meritorder-auth-key}}
-    - {secretKey: MERITORDER_OIDC_CLIENT_SECRET, remoteRef: {key: meritorder-oidc-client-secret}}
+    # The app registration's client secret, for the console's sign-in. Never as MERITORDER_OIDC_CLIENT_SECRET: that one is for
+    # Google's device sign-in, which has to hand it to everyone's laptop.
+    - {secretKey: MERITORDER_OIDC_BROWSER_CLIENT_SECRET, remoteRef: {key: meritorder-oidc-client-secret}}
     - {secretKey: MERITORDER_SCIM_TOKEN, remoteRef: {key: meritorder-scim-token}}
 
 env:
@@ -59,6 +61,7 @@ metrics:
 
 networkPolicy:
   enabled: true
+  # Application Gateway for Containers connects from its own subnet, not from pods: use {ipBlock: {cidr: <that subnet>}} then.
   gatewayFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateways}}
   metricsFrom:

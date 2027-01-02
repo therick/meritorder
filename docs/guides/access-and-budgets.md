@@ -142,8 +142,12 @@ auth:
     require_two_factor: true          # without it, a password acts as a user, not an admin
 ```
 
-Create it with `meritorder accounts create break.glass@example.com --role admin`, sign in, turn on two-factor, and keep the
-password and recovery codes in your vault. Then remove the static admin key. Every sign-in is in the
+1. Create it: `meritorder accounts create break.glass@example.com --role admin`.
+2. Sign in, turn on two-factor, and keep the password and recovery codes in your vault.
+3. Sign out, and sign in again with a code. **Check that you see the Config page.**
+4. Only then remove the static admin key.
+
+Every sign-in is in the
 [audit trail](security.md#audit-trail).
 
 ## Limits on keys
@@ -176,7 +180,8 @@ One Entra application does sign-in and SCIM:
 4. If users can't consent to apps in your tenant, **Grant admin consent** for Microsoft Graph's `openid`, `profile`,
    `email` and `offline_access`, or people see "Need admin approval".
 5. For the console button, register the redirect URI ([SSO in the browser](#sso-in-the-browser)). For
-   `meritorder login --device`, turn on Authentication → "Allow public client flows". The browser sign-in doesn't need it.
+   `meritorder login --device` and `meritorder login --admin`, turn on Authentication → "Allow public client flows". The browser
+   sign-in doesn't need it.
 
 **Who may come in.** By default, everyone in your tenant can sign in. Close that in one of these ways:
 
@@ -486,15 +491,22 @@ Edit these on Config → YAML.
 meritorder login --admin
 meritorder config export gateway.yaml     # no secrets in it, only the names of their variables
 meritorder config diff gateway.yaml       # the file against what runs now
-meritorder config apply gateway.yaml --comment "Cap sessions at $25"
+meritorder config apply gateway.yaml --comment 'Cap sessions at $25'
 ```
 
 To allow changes only through the file, set `MERITORDER_CONFIG_SOURCE=file` on every process. The gateways then ignore saved
 versions, and the console can't save. People, keys, limits on a person and kill switches still work.
 
-`MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com` limits which hosts backends, tool servers, bill
-sources, the sign-in provider, the compressor and ClickHouse may be on. A configuration that names another is refused.
-Buckets for batch files go in the same list, as `s3://my-bucket` or `gs://my-bucket`.
+`MERITORDER_UPSTREAM_HOSTS` limits which hosts backends, tool servers, bill sources, the sign-in provider, the compressor and
+ClickHouse may be on. List every one you use, sign-in too:
+
+```bash
+MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com,*.openai.azure.com,login.microsoftonline.com
+```
+
+Buckets for batch files and cost exports go in the same list, as `s3://my-bucket` or `gs://my-bucket`. A configuration that names
+anything else is refused, and the gateway doesn't start with one: the error lists every host that's missing. Turn off the
+backends you don't use (`enabled: false`), or they count too.
 
 ## Budgets
 
