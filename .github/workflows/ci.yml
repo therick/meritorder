@@ -103,7 +103,7 @@ jobs:
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4  # v4.3.1
         with: {version: v3.16.3}
       - run: helm lint charts/meritorder
-      - run: helm template mo charts/meritorder --set controller.enabled=true --set ingress.enabled=true --set-file "configFiles.meritorder\.yaml=config/meritorder.yaml" --set secretEnv.MERITORDER_DEV_KEY=x --set reporting.clickhouse.url=https://ch.example.com:8443 > rendered.yaml
+      - run: helm template mo charts/meritorder --set controller.enabled=true --set ingress.enabled=true --set metrics.tokenKey=MERITORDER_METRICS_TOKEN --set-file "configFiles.meritorder\.yaml=config/meritorder.yaml" --set secretEnv.MERITORDER_DEV_KEY=x --set reporting.clickhouse.url=https://ch.example.com:8443 > rendered.yaml
       - run: grep -q 'https://ch.example.com:8443' rendered.yaml  # the external ClickHouse reaches every component
       - name: Render with secrets from a cloud store (External Secrets, files, Reloader, workload identity)
         run: |
@@ -156,12 +156,37 @@ jobs:
           test "$(grep -c 'podSelector:' netpol-gateway.yaml)" = 2 && grep -q 'kubernetes.io/metadata.name: monitoring' netpol-gateway.yaml
           grep -q 'kubernetes.io/metadata.name: ingress-nginx' netpol-gateway.yaml
           ! helm template mo charts/meritorder | grep -q 'kind: NetworkPolicy'  # off by default
+      - name: Render with separate hosts, an egress policy, a private registry and certificates, and pinned images
+        run: |
+          helm template mo charts/meritorder --set controller.enabled=true --set compressor.enabled=true --set embedder.enabled=true \
+            --set ingress.enabled=true --set 'ingress.serve={api,signIn}' \
+            --set 'ingress.extra[0].name=scim' --set 'ingress.extra[0].host=scim.example.com' --set 'ingress.extra[0].serve={scim}' \
+            --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set caBundle.configMap=corp-ca \
+            --set 'imagePullSecrets[0].name=mirror' --set priorityClassName=high --set worker.priorityClassName=low \
+            --set image.digest=sha256:aa --set controller.imageDigest=sha256:bb --set gateway.forwardedAllowIps=10.0.0.0/8 > rendered-hosts.yaml
+          # Neither host serves the admin API. (A bare `!` doesn't stop a step, hence the exit.)
+          if grep -E 'path: (/v1/admin|/v1/console|/metrics|/)$' rendered-hosts.yaml; then exit 1; fi
+          awk '/name: mo-meritorder-scim$/,/^---/' rendered-hosts.yaml > scim-only.yaml
+          test "$(grep -c 'path: ' scim-only.yaml)" = 1 && grep -q 'path: /scim/v2' scim-only.yaml
+          grep -q 'meritorder:0.1.0-gpu@sha256:bb' rendered-hosts.yaml && test "$(grep -c 'mountPath: /etc/meritorder/ca' rendered-hosts.yaml)" = 6
+          # No pod but the controller gets the cluster's API token.
+          test "$(grep -c 'kind: Deployment\|kind: Job' rendered-hosts.yaml)" = 6 && test "$(grep -c 'automountServiceAccountToken: false' rendered-hosts.yaml)" = 5
+          # /metrics isn't put behind an ingress without a token, and a path group that doesn't exist is refused.
+          helm template mo charts/meritorder --set ingress.enabled=true 2>&1 | grep -q 'would serve /metrics'
+          helm template mo charts/meritorder --set ingress.enabled=true --set 'ingress.serve={api,nope}' 2>&1 | grep -q "isn't one of all, api"
+      - name: Render the Azure example, and test the alert rules
+        run: |
+          helm template mo charts/meritorder -n meritorder -f deploy/azure/values.yaml > rendered-azure.yaml
+          helm template mo charts/meritorder -n llm --set metrics.prometheusRule.enabled=true --show-only templates/prometheus-rule.yaml \
+            | yq '.spec | del(.groups[].rules[].annotations)' > tests/rules.yaml
+          docker run --rm -v "$PWD/tests:/t" -w /t --entrypoint promtool prom/prometheus:v3.0.1@sha256:565ee86501224ebbb98fc10b332fa54440b100469924003359edf49cbce374bd \
+            test rules prometheus_rules_test.yaml
       - name: Validate rendered manifests (CRDs against the community schema catalog)
         run: |
-          docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -ignore-missing-schemas -summary /w/rendered.yaml /w/rendered-gpu.yaml /w/rendered-sky.yaml /w/rendered-compressor.yaml /w/rendered-embedder.yaml /w/rendered-netpol.yaml
+          docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -ignore-missing-schemas -summary /w/rendered.yaml /w/rendered-gpu.yaml /w/rendered-sky.yaml /w/rendered-compressor.yaml /w/rendered-embedder.yaml /w/rendered-netpol.yaml /w/rendered-hosts.yaml
           docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.6.7@sha256:0925177fb05b44ce18574076141b5c3d83235e1904d3f952182ac99ddc45762c -strict -summary -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-            /w/rendered-eso.yaml
+            /w/rendered-eso.yaml /w/rendered-azure.yaml
 
   # The AWS production stack (deploy/aws/production): formatted, and valid against the locked providers and pinned modules.
   # Nothing here talks to AWS: no backend, no plan.

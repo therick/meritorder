@@ -1,34 +1,66 @@
-{{- if .Values.ingress.enabled }}
+{{- /* What's reachable from outside the cluster: an Ingress or a Gateway API HTTPRoute for the gateway, and any number of
+     extras, each with its own host and its own share of the paths (files/paths.yaml). */}}
+{{- range $e := include "meritorder.exposures" . | fromJsonArray }}
+---
+{{- if eq $e.kind "ingress" }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "meritorder.fullname" . }}
-  labels: {{- include "meritorder.labels" . | nindent 4 }}
+  name: {{ $e.name }}
+  labels: {{- include "meritorder.labels" $ | nindent 4 }}
   annotations:
     # Streaming responses: don't buffer, allow long generations.
-    nginx.ingress.kubernetes.io/proxy-buffering: "off"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "900"
-    {{- with .Values.ingress.annotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- $nginx := dict "nginx.ingress.kubernetes.io/proxy-buffering" "off" "nginx.ingress.kubernetes.io/proxy-read-timeout" "900" }}
+    {{- toYaml (merge (dict) ($e.annotations | default dict) $nginx) | nindent 4 }}
 spec:
-  {{- with .Values.ingress.className }}
+  {{- with $e.className }}
   ingressClassName: {{ . }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $e.tls }}
   tls: {{- toYaml . | nindent 4 }}
   {{- end }}
   rules:
-    - host: {{ .Values.ingress.host | quote }}
+    - host: {{ required "each ingress.extra entry needs a host" $e.host | quote }}
       http:
         paths:
-          - path: /
-            pathType: Prefix
+          {{- range $e.paths }}
+          - path: {{ .path }}
+            pathType: {{ .type }}
             backend:
               service:
-                name: {{ include "meritorder.fullname" . }}
+                name: {{ include "meritorder.fullname" $ }}
                 port:
                   name: http
+          {{- end }}
+{{- else }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $e.name }}
+  labels: {{- include "meritorder.labels" $ | nindent 4 }}
+  {{- with $e.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if not $e.parentRefs }}{{ fail "httpRoute needs parentRefs: the Gateway (name, namespace, sectionName) it attaches to" }}{{ end }}
+  parentRefs: {{- toYaml $e.parentRefs | nindent 4 }}
+  {{- with $e.hostnames }}
+  hostnames: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        {{- range $e.paths }}
+        - path: {type: {{ ternary "PathPrefix" "Exact" (eq .type "Prefix") }}, value: {{ .path }}}
+        {{- end }}
+      backendRefs:
+        - name: {{ include "meritorder.fullname" $ }}
+          port: {{ $.Values.service.port }}
+      {{- with (hasKey $e "requestTimeout" | ternary $e.requestTimeout $.Values.httpRoute.requestTimeout) }}
+      # 0s: no limit. A limit counts the whole answer, and would cut a stream that is still running.
+      timeouts:
+        request: {{ . | quote }}
+      {{- end }}
+{{- end }}
 {{- end }}
 {{- if .Values.metrics.serviceMonitor }}
 ---

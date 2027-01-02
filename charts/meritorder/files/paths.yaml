@@ -1,0 +1,21 @@
+# What each group in `ingress.serve` and `httpRoute.serve` lets through, by path prefix (`exact`: that path alone).
+# Anything not listed isn't routed. tests/test_chart_paths.py checks that every path the gateway serves is in a group, and
+# that the admin API is only in `console`.
+#
+# all: everything (one rule, /).
+api:       # what tools and services call with a key, the MCP gateway included
+  prefix: [/v1/messages, /v1/chat, /v1/responses, /v1/conversations, /v1/embeddings, /v1/models, /v1/routes, /v1/capabilities,
+           /v1/files, /v1/batches, /v1/audio, /v1/realtime, /v1/images, /v1/ocr, /v1/rerank, /v2/rerank, /v1/mcp, /mcp,
+           /v1/reports/me]   # the caller's own usage (`meritorder usage`)
+  exact: [/about, /healthz, /readyz]
+signIn:    # `meritorder login`, agents' sign-in to the MCP gateway, and the console's pages, where people approve them
+  prefix: [/auth, /oauth, /.well-known, /ui, /v1/me, /v1/reports/me]
+  exact: [/about]
+console:   # the whole console: signIn, and the admin and reporting APIs behind it
+  prefix: [/auth, /oauth, /.well-known, /ui, /v1/me, /v1/admin, /v1/console, /v1/reports, /v1/models,
+           /v1/batches, /v1/messages/batches]
+  exact: [/, /about, /openapi.json]
+scim:      # your identity provider's provisioning
+  prefix: [/scim/v2]
+metrics:   # Prometheus's text; needs metrics.tokenKey
+  exact: [/metrics]

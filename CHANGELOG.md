@@ -26,6 +26,17 @@
   as a new admin key, raise an alert ([guide](docs/guides/security.md#audit-trail), [decision 124](docs/decisions/124-every-change-leaves-a-trail.md)).
 - **Reports → Refused** answers "why did I get a 429?": the latest requests stopped before reaching a model, by the id every
   answer now carries (`x-meritorder-request-id`). `MERITORDER_LOG_FORMAT=json` writes the gateway's log as JSON lines.
+- **Helm, upgrade note:** an ingress that serves `/metrics` now needs a token. If you use `ingress.enabled`, put
+  `MERITORDER_METRICS_TOKEN` in the Secret and set `metrics.tokenKey: MERITORDER_METRICS_TOKEN`, or the chart won't render.
+  `metrics.allowOpen: true` keeps it open. The gateway's and worker's pods also no longer get the cluster's API token
+  (`serviceAccount.automountToken`).
+- The Helm chart can split hosts, so that only SCIM is on the internet or the admin API stays internal (`ingress.serve`,
+  `ingress.extra`), and has Gateway API routes (`httpRoute`), an egress network policy, alert rules for operators
+  (`metrics.prometheusRule`), your own certificate authority (`caBundle`), private registries, pinned image digests, gateways
+  spread over zones, placement per component, extra volumes, and a liveness probe for the worker.
+- New: an [operations guide](docs/guides/operations.md) (alerts, backup and restore, upgrades and rollback, what to do when
+  something fails) and an [Azure section](docs/guides/deployment.md#azure-aks) with a values file. Neither has been tried on
+  a real AKS cluster.
 - **Line picking** (`compression.lines`, per team, off by default): a cheap model such as Claude Haiku picks which lines of a
   command's long output to keep. It never rewrites a line, and leaves source files, documents and diffs alone. In live
   tests with Claude Sonnet doing the work, sessions cost 31% to 43% less when the agent printed everything in full, its own cost
