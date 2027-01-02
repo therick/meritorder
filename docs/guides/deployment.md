@@ -150,7 +150,7 @@ Running it once it's up (alerts, backups, upgrades, what to do when something fa
 
 | Piece | Choose | Why |
 |---|---|---|
-| **Postgres** | Azure Database for PostgreSQL, flexible server, zone-redundant, General Purpose or larger | [A failover takes 60 to 120 seconds](https://learn.microsoft.com/en-us/azure/postgresql/high-availability/concepts-high-availability), sometimes longer, and loses nothing. Issued keys stop working after the first 60 |
+| **Postgres** | Azure Database for PostgreSQL, flexible server, zone-redundant, General Purpose or larger | [A failover takes 60 to 120 seconds](https://learn.microsoft.com/en-us/azure/postgresql/high-availability/concepts-high-availability), sometimes longer, and loses nothing. Keys used lately go on working for 15 minutes |
 | **Backups** | 35 days | [The default is 7](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore) |
 | **Redis** | Azure Managed Redis with the **Non-clustered** policy, 25 GB or smaller, high availability on, persistence off | Merit Order needs commands that [clustered policies refuse](https://learn.microsoft.com/en-us/azure/redis/architecture), and `OSSCluster` is the default. Azure Cache for Redis Basic, Standard and Premium [retire on 30 September 2028](https://learn.microsoft.com/en-us/azure/azure-cache-for-redis/retirement-faq) |
 | **Ingress** | The application routing add-on's Gateway API, or Application Gateway for Containers | The add-on's NGINX had [support until November 2026](https://learn.microsoft.com/en-us/azure/aks/app-routing) |
