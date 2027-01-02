@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import trail
 from .config import GOOGLE_ISSUERS, Config, OIDCConfig, local_or_https
 from .store import hash_key
 
@@ -311,6 +312,7 @@ class Authenticator:
         principal = await self._authenticate(headers)
         if principal.tags.get(LOAD_TEST_TAG) and not load_test:
             raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
+        trail.acting(principal)
         return principal
 
     async def _authenticate(self, headers: dict[str, str]) -> Principal:
@@ -416,7 +418,9 @@ class Authenticator:
             raise AuthError(401, "sign in to the console, or send 'Authorization: Bearer <key>'")
         if request.method not in SAFE_METHODS:
             check_same_origin(headers)
-        return await self.session_principal(token)
+        principal = await self.session_principal(token)
+        trail.acting(principal)
+        return principal
 
     async def session_principal(self, token: str) -> Principal:
         """A console session: its person's record as it is now (a minute's cache at most, like keys), or, for one opened
@@ -524,6 +528,7 @@ class Authenticator:
         if self.groups and address:  # Google's tokens carry no groups: ask Google (or, if it can't answer, the cache)
             groups = await self.groups.at_sign_in(user_id_of(claims), address)
         principal, email, name = self.oidc.principal(claims, groups)
+        trail.note(actor=principal.user_id, via="sso")
         if self.static_identities(principal.user_id):
             # The record would become the static key's too (_static_with_limit): the key would act as this person's role
             # and share their spend. Keys and invites refuse the same clash (admin.py, accounts.py).
@@ -561,4 +566,5 @@ class Authenticator:
         team, role = principal.team, principal.role if admin else lower_role(principal.role, "user")
         expires = datetime.now(UTC) + timedelta(days=self.cfg.auth.oidc.key_ttl_days)
         key_id, secret = await self.store.create_key(principal.user_id, team, role, name="oidc login", expires_at=expires)
+        trail.note(key_id, actor=principal.user_id, via="sso", team=team, role=role, expires_at=expires.isoformat())
         return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": email or principal.user_id, "team": team, "role": role}

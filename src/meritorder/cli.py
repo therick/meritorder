@@ -63,7 +63,9 @@ def load_dotenv(path: str | Path = ".env", skip: frozenset[str] = frozenset()) -
 
 
 def _setup_logging(level: str = "INFO") -> None:
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from .logs import setup
+
+    setup(level)
 
 
 def _store():
@@ -112,7 +114,9 @@ def cmd_serve(args) -> None:
         raise SystemExit("--workers > 1 needs Postgres and Redis (MERITORDER_DATABASE_URL, MERITORDER_REDIS_URL): "
                          "worker processes share state through them")
     port = args.port or int(os.environ.get("MERITORDER_PORT") or 8080)  # .env's port, as Docker Compose publishes it
-    uvicorn.run("meritorder.app:create_app", factory=True, host=args.host, port=port, log_level=args.log_level.lower(),
+    from . import logs
+
+    uvicorn.run("meritorder.app:create_app", factory=True, **logs.uvicorn_options(), host=args.host, port=port, log_level=args.log_level.lower(),
                 proxy_headers=True, workers=workers, ws_max_size=max_body_bytes(),
                 timeout_graceful_shutdown=shutdown_seconds(args))
 
@@ -362,6 +366,8 @@ def cmd_accounts(args) -> None:
                             raise SystemExit("the passwords didn't match; nothing was changed")
                     if why := password_problem(password, email, minimum):
                         raise SystemExit(f"password not accepted: {why}; nothing was changed")
+                await _trail(store, "person.change" if user else "person.create", email, team=team, role=role,
+                             was=f"{user['team']}, {user['role']}" if changed else None, password="link" if args.link else "set")
                 if user is None:
                     await store.upsert_user(email, team, role, email=email, source="ensure")
                     await store.update_user(email, team=team, role=role)
@@ -384,6 +390,7 @@ def cmd_accounts(args) -> None:
             elif args.accounts_cmd == "reset":
                 if user is None:
                     raise SystemExit(f"no one called {email}; create them with `meritorder accounts create`")
+                await _trail(store, "person.password_link", email)
                 await link(store, "reset" if await store.get_password(email) else "invite")
         finally:
             await store.close()
@@ -405,6 +412,22 @@ def cmd_accounts(args) -> None:
     asyncio.run(run())
 
 
+async def _trail(store, action: str, target: str, **detail) -> None:
+    """A change made on the server itself, straight in the database, belongs in the audit trail too (trail.py). Who: the
+    system account, which on a container says little, so the detail says it was the command line."""
+    import getpass
+
+    try:
+        who = getpass.getuser()
+    except (KeyError, OSError):  # a container's numeric user with no name
+        who = str(os.getuid())
+    event = {"ts": datetime.now(UTC), "request_id": None, "action": action, "outcome": "ok", "status": None, "actor": f"command line ({who})",
+             "actor_role": None, "via": "cli", "key_id": None, "target": target, "ip": None, "user_agent": None,
+             "detail": {k: v for k, v in detail.items() if v is not None}}
+    logging.getLogger("meritorder.audit").info("%s", action, extra={"fields": event})
+    await store.add_audit_event(event)
+
+
 def cmd_keys(args) -> None:
     async def run():
         store = _store()
@@ -415,6 +438,8 @@ def cmd_keys(args) -> None:
                 tags = dict(t.split("=", 1) for t in args.tag or [])
                 await store.upsert_user(args.user, args.team, args.role, source="ensure")
                 key_id, secret = await store.create_key(args.user, args.team, args.role, args.name, tags, expires)
+                await _trail(store, "key.create", args.user, made_key=key_id, team=args.team, role=args.role,
+                             expires_at=expires.isoformat() if expires else None)
                 print(f"key id:  {key_id}")
                 print(f"api key: {secret}")
                 print("Store it now; it is not shown again.")
@@ -423,7 +448,10 @@ def cmd_keys(args) -> None:
                     state = "revoked" if k["revoked_at"] else ("expired" if k["expires_at"] and k["expires_at"] < datetime.now(UTC) else "active")
                     print(f"{k['id']:18} {k['user_id']:24} {k['team']:16} {k['role']:10} {state:8} {k.get('name') or ''}")
             elif args.keys_cmd == "revoke":
-                print("revoked" if await store.revoke_key(args.key_id) else "no active key with that id")
+                revoked = await store.revoke_key(args.key_id)
+                if revoked:
+                    await _trail(store, "key.revoke", args.key_id)
+                print("revoked" if revoked else "no active key with that id")
         finally:
             await store.close()
 

@@ -665,6 +665,17 @@ class MemoryStore(MemoryBatches, MemoryStored):
             "prev_access_expires_at": None}
         return gid
 
+    async def add_audit_event(self, event: dict) -> None:
+        rows = self.__dict__.setdefault("audit_trail", [])
+        rows.append({"id": len(rows) + 1, **{k: event.get(k) for k in AUDIT_FIELDS}})
+
+    async def audit_events(self, actor=None, action=None, target=None, outcome=None, start=None, end=None, before=None, after=None,
+                           limit: int = 100) -> list[dict]:
+        rows = [dict(r) for r in self.__dict__.get("audit_trail", []) if actor in (None, r["actor"]) and target in (None, r["target"])
+                and outcome in (None, r["outcome"]) and (not action or r["action"].startswith(action)) and (not start or r["ts"] >= start)
+                and (not end or r["ts"] < end) and (before is None or r["id"] < before) and (after is None or r["id"] > after)]
+        return (rows if after is not None else rows[::-1])[:limit]
+
     async def find_grant(self, access_hash: str) -> dict | None:
         """The sign-in with this access token: its current one, or the one before it (``access_expires_at`` is then that
         token's own)."""
@@ -1819,12 +1830,40 @@ ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_access_hash text;
 ALTER TABLE oauth_grants ADD COLUMN IF NOT EXISTS prev_access_expires_at timestamptz;
 CREATE INDEX IF NOT EXISTS oauth_grants_prev ON oauth_grants (prev_access_hash) WHERE prev_access_hash IS NOT NULL;
 """
+# The audit trail (trail.py, decision 124). Rows can't be changed or removed through SQL without dropping the trigger first,
+# which is the database owner's to do; the copy that no one here can touch is the one the logs carry away.
+SCHEMA_V34 = """
+CREATE TABLE IF NOT EXISTS audit_events (
+    id bigserial PRIMARY KEY,
+    ts timestamptz NOT NULL DEFAULT now(),
+    action text NOT NULL,
+    outcome text NOT NULL,
+    status int,
+    actor text,
+    actor_role text,
+    via text,
+    key_id text,
+    target text,
+    ip text,
+    user_agent text,
+    request_id text,
+    detail jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS audit_events_actor ON audit_events (actor, id DESC);
+CREATE INDEX IF NOT EXISTS audit_events_action ON audit_events (action text_pattern_ops, id DESC);
+CREATE INDEX IF NOT EXISTS audit_events_target ON audit_events (target, id DESC);
+CREATE OR REPLACE FUNCTION audit_events_keep() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'audit events can only be added'; END $$;
+DROP TRIGGER IF EXISTS audit_events_keep ON audit_events;
+CREATE TRIGGER audit_events_keep BEFORE UPDATE OR DELETE ON audit_events FOR EACH ROW EXECUTE FUNCTION audit_events_keep();
+"""
+AUDIT_FIELDS = ("ts", "action", "outcome", "status", "actor", "actor_role", "via", "key_id", "target", "ip", "user_agent", "request_id", "detail")
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),
               (14, SCHEMA_V14), (15, SCHEMA_V15), (16, SCHEMA_V16), (18, SCHEMA_V18), (19, SCHEMA_V19),
               (20, SCHEMA_V20), (21, SCHEMA_V21), (22, SCHEMA_V22), (23, SCHEMA_V23), (24, SCHEMA_V24), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27),
               (28, SCHEMA_V28), (29, SCHEMA_V29), (30, SCHEMA_V30), (31, SCHEMA_V31), (32, SCHEMA_V32),
-              (33, SCHEMA_V33)]
+              (33, SCHEMA_V33), (34, SCHEMA_V34)]
 EVAL_RUN_FIELDS = ("status", "progress", "scores", "results", "error", "cost", "started_at", "finished_at", "applied_version")
 LOAD_TEST_FIELDS = ("status", "progress", "results", "error", "started_at", "finished_at")
 LOAD_TEST_ACTIVE = ("queued", "running", "cancelling")
@@ -2216,6 +2255,27 @@ class PostgresStore(PostgresBatches, PostgresStored):
                                                          access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
                             gid, user_id, team, role, client_id, client_name, access_hash, refresh_hash, access_expires_at, expires_at)
         return gid
+
+    async def add_audit_event(self, event: dict) -> None:
+        values = [json.dumps(event.get(k) or {}, default=str) if k == "detail" else event.get(k) for k in AUDIT_FIELDS]
+        async with self.pool.acquire() as c:
+            await c.execute(f"INSERT INTO audit_events ({', '.join(AUDIT_FIELDS)}) VALUES "
+                            f"({', '.join(f'${i + 1}' for i in range(len(values)))})", *values)
+
+    async def audit_events(self, actor=None, action=None, target=None, outcome=None, start=None, end=None, before=None, after=None,
+                           limit: int = 100) -> list[dict]:
+        """Newest first, or with ``after`` (an id) oldest first from there. ``action``: a name or the start of one."""
+        where, args = [], []
+        for clause, value in (("actor = {}", actor), ("starts_with(action, {})", action), ("target = {}", target), ("outcome = {}", outcome),
+                              ("ts >= {}", start), ("ts < {}", end), ("id < {}", before), ("id > {}", after)):
+            if value is not None:
+                args.append(value)
+                where.append(clause.format(f"${len(args)}"))
+        args.append(limit)
+        async with self.pool.acquire() as c:
+            rows = await c.fetch(f"SELECT * FROM audit_events {'WHERE ' + ' AND '.join(where) if where else ''} "
+                                 f"ORDER BY id {'ASC' if after is not None else 'DESC'} LIMIT ${len(args)}", *args)
+        return [{**dict(r), "detail": json.loads(r["detail"]) if isinstance(r["detail"], str) else r["detail"]} for r in rows]
 
     async def find_grant(self, access_hash: str) -> dict | None:
         async with self.pool.acquire() as c:

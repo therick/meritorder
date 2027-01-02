@@ -24,6 +24,34 @@ teams:
 together: requests by screening finding, sessions that read untrusted content, secrets redacted (and written by
 models), tool calls held back, moderation's categories, the audit's injection rate, and each team's settings.
 
+## Audit trail
+
+Every sign-in, and every change to people, keys, settings and GPUs, is recorded with who, when, from where and what
+changed, the refused attempts too ([decision 124](../decisions/124-every-change-leaves-a-trail.md)). Nothing to turn on.
+
+| Where | What for |
+|---|---|
+| **Reports → Audit trail** (admins) | Looking something up: filter by kind and person. `GET /v1/admin/audit` is the same |
+| The gateway's log, logger `meritorder.audit` | Your log system (Splunk, Sentinel, Datadog). Set `MERITORDER_LOG_FORMAT=json` for one JSON object a line |
+| `GET /v1/admin/audit/export?after=<last id>` | A collector that pulls on a schedule: JSON lines, oldest first |
+
+Events can only be added: Postgres refuses to change or remove them. Whoever owns the database can still get around
+that, so for evidence nobody here can touch, send the log to a system they don't run.
+
+These also raise an alert, on the console and the alert webhook: an admin key made, someone made an admin, a change to
+`auth`, `backends`, `mcp` or `safeguards`, two-factor reset for someone, a setup key used on the console where SSO is set up, and
+ten failed sign-ins in ten minutes from one address or for one account.
+
+Changes made with `meritorder keys` and `meritorder accounts` on the server are recorded too, as `command line`. Direct
+changes to the database aren't. Prompts, keys, passwords and links never appear in an event.
+
+### Why was this request refused?
+
+Every answer carries `x-meritorder-request-id`. For a request stopped before it reached a model (a budget, a limit, a
+policy, a bad key), **Reports → Refused** shows the latest 2,000 by that id, with the reason: admins see all, team leads
+their team's. They're also logged, as `meritorder.requests`. A process records at most 20 a second and counts the rest in
+`meritorder_rejected_requests_total`. A request that did reach a model is in Reports → Requests.
+
 ## Data policy
 
 Each backend says who receives what's sent to it and what your agreement with that provider says, so a caller can keep

@@ -48,6 +48,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
+from . import trail
 from .auth import (ROLE_RANK, SECURE_SESSION_COOKIE, SESSION_COOKIE, AuthError, Principal, check_same_origin, lower_role,
                    secure_request, session_cookie_name, session_token, user_id_of)
 from .config import Role
@@ -300,6 +301,7 @@ def build_router(gateway) -> APIRouter:
             if not p.key_id:
                 raise HTTPException(400, "sign in with a Merit Order key (mo-…) here, not an identity token")
             await open_session(gateway, request, response, p.user_id, "key", key_hash=hash_key(body.api_key.strip()))
+            trail.note(static_key=hash_key(body.api_key.strip()) in gateway.authn.static and bool(gateway.cfg.auth.oidc) or None)
             return {"user": p.user_id, "team": p.team, "role": p.role, "method": "key"}
         if not (body.email or "").strip() or not body.password:
             raise HTTPException(400, "enter your email address and password")
@@ -408,6 +410,7 @@ def build_router(gateway) -> APIRouter:
         """Back to the sign-in page with a code from SSO_ERRORS (and, for a provider's refusal, its OAuth error code)."""
         assert code in SSO_ERRORS, code
         log.info("console SSO sign-in refused: %s%s", code, f": {why or detail}" if why or detail else "")
+        trail.note(via="sso", outcome="denied", reason=f"{code}{': ' if why or detail else ''}{why or detail}"[:300])
         resp = RedirectResponse(f"/ui/#sso-error={quote(code + ('.' + detail if detail else ''))}", status_code=303)
         resp.delete_cookie(SSO_COOKIE, path="/auth/sso")
         return resp
@@ -513,6 +516,7 @@ def build_router(gateway) -> APIRouter:
         require_local()
         h, inv = await live_invite(body.token)
         user = await gateway.store.get_user(inv["user_id"])
+        trail.note(actor=inv["user_id"], via="link", kind=inv["kind"], made_by=inv.get("created_by"))
         if not user or not local_account(user["id"]):
             raise HTTPException(404, "this link's account no longer exists; ask your Merit Order admin")
         if user.get("disabled_at"):
@@ -606,6 +610,8 @@ def build_router(gateway) -> APIRouter:
         iid, token = await gateway.store.create_invite(email, kind, expires, team=team, role=role, created_by=p.user_id,
                                                        creator_role=p.role)
         log.info("%s created a %s link for %s", p.user_id, kind, email)
+        trail.note(email, kind=kind, team=team, role=role, expires_at=expires.isoformat(),
+                   made_admin=[email] if role == "admin" and not existing else None)
         return invite_out({"id": iid, "user_id": email, "kind": kind, "team": team, "role": role, "created_by": p.user_id,
                            "created_at": datetime.now(UTC), "expires_at": expires}, token)
 
@@ -636,6 +642,7 @@ def build_router(gateway) -> APIRouter:
         iid, token = await gateway.store.create_invite(user_id, kind, expires, team=user["team"], role=user["role"], created_by=p.user_id,
                                                        creator_role=p.role)
         log.info("%s created a %s link for %s", p.user_id, kind, user_id)
+        trail.note(user_id, kind=kind, expires_at=expires.isoformat())
         return invite_out({"id": iid, "user_id": user_id, "kind": kind, "team": user["team"], "role": user["role"],
                            "created_by": p.user_id, "created_at": datetime.now(UTC), "expires_at": expires}, token)
 
@@ -698,6 +705,7 @@ async def password_sign_in(gateway, request: Request, email: str, password: str,
     if not gateway.cfg.auth.local.enabled:
         raise HTTPException(403, "password sign-in is turned off on this gateway (auth.local.enabled); sign in with SSO")
     email = email.strip().lower()
+    trail.note(actor=email[:200], via="password")
     ip = request.client.host if request.client else "unknown"
     by_account = await gateway.state.rate_hit(f"login:{email}", 900)
     by_ip = await gateway.state.rate_hit(f"login-ip:{ip}", 60)
@@ -717,6 +725,7 @@ async def password_sign_in(gateway, request: Request, email: str, password: str,
                                  "password link")
     if cred.get("totp_enabled_at"):
         if not (code or "").strip():
+            trail.note(code_wanted=True)  # the password was right: not a failed sign-in yet
             raise HTTPException(401, "enter the code from your authenticator app", headers={TWO_FACTOR_HEADER: "required"})
         if not await second_factor_ok(gateway, user["id"], cred, code):
             await gateway.state.rate_hit(f"login:{email}", 900)  # a wrong code counts like a wrong password
@@ -735,5 +744,6 @@ async def password_key(gateway, request: Request, email: str, password: str, cod
     days = gateway.cfg.auth.oidc.key_ttl_days if gateway.cfg.auth.oidc else 30
     expires = datetime.now(UTC) + timedelta(days=days)
     key_id, secret = await gateway.store.create_key(user["id"], user["team"], role, name="password login", expires_at=expires)
+    trail.note(key_id, team=user["team"], role=role, expires_at=expires.isoformat())
     return {"api_key": secret, "key_id": key_id, "expires_at": expires.isoformat(), "user": user.get("email") or user["id"], "team": user["team"],
             "role": role}

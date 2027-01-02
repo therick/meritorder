@@ -168,6 +168,7 @@ What operators notice, and what would make us revisit it.
 | 121 | [A long result is cut only when that takes out at least a quarter of it](121-only-cut-what-saves-a-quarter.md) | Accepted |
 | 122 | [A cheap model picks which lines of long output to keep, and never rewrites them](122-a-cheap-model-picks-the-lines.md) | Accepted |
 | 123 | [Laptops sign in through the gateway's console and hold an hour's token with a user's rights](123-laptops-sign-in-with-short-tokens.md) | Accepted |
+| 124 | [Every change leaves a trail, recorded in one place whether or not the endpoint thought of it](124-every-change-leaves-a-trail.md) | Accepted |
 
 ## Evals
 

@@ -33,6 +33,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from . import trail
 from . import alerts
 from .auth import ROLE_RANK, assign
 from .state import claim
@@ -92,6 +93,10 @@ def truthy(v: Any) -> bool:
     return v.strip().lower() == "true" if isinstance(v, str) else bool(v)
 
 
+# The audit trail's name for a change, by (deletes, is about a group).
+ACTION = {(False, False): "scim.user", (True, False): "scim.user_removed", (False, True): "scim.group", (True, True): "scim.group_removed"}
+
+
 def build_router(gateway) -> APIRouter:
     router = APIRouter(prefix="/scim/v2", tags=["scim"])
 
@@ -102,6 +107,8 @@ def build_router(gateway) -> APIRouter:
         sent = request.headers.get("authorization", "")
         if not hmac.compare_digest(sent.encode(), f"Bearer {token}".encode()):
             return scim_error(401, "invalid SCIM token")
+        trail.note(actor="SCIM", via="scim", action=ACTION[request.method == "DELETE", "/Groups" in request.url.path]
+                   if request.method not in ("GET", "HEAD") else None)
         return None
 
     def base_url(request: Request) -> str:
@@ -126,6 +133,11 @@ def build_router(gateway) -> APIRouter:
             team, role = found.team, found.role
         await gateway.store.upsert_user(user_id, team, role, source="idp")
         gateway.authn.forget_user(user_id)
+        now = await gateway.store.get_user(user_id) or user  # an admin's pin may have kept them where they were
+        if (now["team"], now["role"]) != (user["team"], user["role"]):
+            trail.add("people", {"id": user_id, "team": now["team"], "role": now["role"], "was": f"{user['team']}, {user['role']}"})
+            if now["role"] == "admin" and user["role"] != "admin":
+                trail.add("made_admin", user_id)
         # The record sign-in made for the same person, when the ids didn't meet: a role these groups no longer give is
         # taken away there too. Only ever lowered: the match is by email address, and an address must never raise
         # anyone (their next sign-in sets team and role from their own token's groups). An admin's pin still wins.
@@ -159,6 +171,7 @@ def build_router(gateway) -> APIRouter:
         user = await gateway.store.update_user(user_id, disabled=True)
         if not user:
             return False
+        trail.note(user_id, disabled=True)
         await end_access(user_id)
         for other in await same_email(user):
             await gateway.store.update_user(other["id"], disabled=True)
@@ -225,6 +238,7 @@ def build_router(gateway) -> APIRouter:
         user = await gateway.store.get_user(user_id)
         await gateway.store.upsert_user(user_id, user["team"] if user else "default", user["role"] if user else "user",
                                         email=email, display_name=attrs.get("displayName"), source="ensure")
+        trail.note(user_id, email=email)
         if "active" in attrs:
             if truthy(attrs["active"]):
                 await gateway.store.update_user(user_id, disabled=False)
@@ -368,6 +382,7 @@ def build_router(gateway) -> APIRouter:
         group = {"id": uuid.uuid4().hex, "display_name": body["displayName"], "external_id": body.get("externalId"),
                  "members": [m["value"] for m in body.get("members") or [] if m.get("value")]}
         await gateway.store.save_scim_group(group)
+        trail.note(group["display_name"], external_id=group["external_id"], members=len(group["members"]))
         for uid in group["members"]:
             await recompute(uid)
         return ok(group_resource(group, request), 201)
@@ -385,6 +400,8 @@ def build_router(gateway) -> APIRouter:
         before = set(g.get("members") or [])
         g["members"] = list(dict.fromkeys(members))
         await gateway.store.save_scim_group(g)
+        trail.note(g["display_name"], external_id=g.get("external_id"), members=len(g["members"]),
+                   added=sorted(set(g["members"]) - before)[:50] or None, removed=sorted(before - set(g["members"]))[:50] or None)
         changed = before ^ set(g["members"]) if g.get("external_id") == external_id else before | set(g["members"])
         for uid in sorted(changed):
             await recompute(uid)
@@ -441,6 +458,7 @@ def build_router(gateway) -> APIRouter:
         if not g:
             return scim_error(404, "no such group")
         await gateway.store.delete_scim_group(gid)
+        trail.note(g["display_name"], external_id=g.get("external_id"))
         for uid in g.get("members") or []:
             await recompute(uid)
         return Response(status_code=204)

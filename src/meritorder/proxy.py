@@ -26,6 +26,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from .trail import Refusals
 from .auth import LOAD_TEST_TAG, Authenticator, AuthError, Principal
 from . import alerts, spend
 from .affinity import UNREACHABLE_SECONDS, kv_session_id, mark, replicas_of
@@ -527,6 +528,7 @@ class Gateway:
         self.cfg = cfg
         self.store = store
         self.state = state
+        self.refusals = Refusals(state)
         self.backends = backends
         self.router = router
         self.authn = authn
@@ -1029,11 +1031,13 @@ class Gateway:
     # ------------------------------------------------------------------ entry points
 
     def reject(self, fmt: str, status: int, message: str, kind: str, headers: dict | None = None) -> Response:
-        """An error answered before any backend was called (auth, budget, rate limit, routing): counted in
-        /metrics, since it never reaches the ledger. Labels are status and error kind only (fixed sets)."""
+        """An error answered before any backend was called (auth, budget, rate limit, routing): it never reaches the
+        ledger, so it's counted in /metrics (labels are status and error kind only, fixed sets), logged with who and why,
+        and kept for the console's refused requests (trail.py)."""
         self.metrics.inc("meritorder_rejected_requests_total", {"status": str(status), "reason": kind})
         resp = error_response(fmt, status, message, kind)
         resp.headers.update(headers or {})
+        resp.headers["x-meritorder-request-id"] = self.refusals.add(status, kind, message, (headers or {}).get("x-meritorder-limit"))
         return resp
 
     async def handle(self, request: Request, client_fmt: str, wire: str = "") -> Response:

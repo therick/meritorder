@@ -21,6 +21,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from . import trail
 from . import spend
 from .alerts import notify, person_name
 from .auth import AuthError, Principal
@@ -155,6 +156,7 @@ def build_router(gateway) -> APIRouter:
     @router.post("/gpu/{backend}/control")
     async def control(backend: str, body: GpuControl, request: Request):
         p = await admin(request)
+        trail.note(backend, **body.model_dump(exclude_none=True))
         b = gateway.cfg.backend(backend)
         if b is None or b.kind != "self_hosted" or b.serve is None:
             raise HTTPException(404, f"'{backend}' is not a self-hosted backend with a serve section")

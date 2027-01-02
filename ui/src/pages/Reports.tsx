@@ -13,6 +13,7 @@ import { LearnedRouter } from "./LearnedRouter";
 import { Levels } from "./Levels";
 import { RequestsView } from "./RequestsView";
 import { Security } from "./Security";
+import { AuditTrail, Refused } from "./Trail";
 import { Work } from "./Work";
 import { Person } from "../people";
 
@@ -233,7 +234,7 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
     <>
       <PageTitle title="Reports" sub={scope}>
         <Group gap="sm">
-          {tab !== "requests" && <Select size="sm" data={PRESETS} value={preset} onChange={(v) => v && setPreset(v)} allowDeselect={false} w={150} aria-label="Period" />}
+          {!["requests", "audit", "refused"].includes(tab ?? "") && <Select size="sm" data={PRESETS} value={preset} onChange={(v) => v && setPreset(v)} allowDeselect={false} w={150} aria-label="Period" />}
           {(me.role === "team_lead" || me.role === "admin") && <Button size="sm" variant="default" leftSection={<Icon name="down" size={13} />} onClick={() => api.downloadLedger(range)}>Export ledger (JSONL)</Button>}
         </Group>
       </PageTitle>
@@ -246,6 +247,8 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
           <Tabs.Tab value="levels">Levels</Tabs.Tab>
           {me.role !== "user" && <Tabs.Tab value="work">Work</Tabs.Tab>}
           {me.role !== "user" && <Tabs.Tab value="security">Security</Tabs.Tab>}
+          {me.role === "admin" && <Tabs.Tab value="audit">Audit trail</Tabs.Tab>}
+          {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="refused">Refused</Tabs.Tab>}
           {(me.role === "finance" || me.role === "admin") && <Tabs.Tab value="bills">Bills</Tabs.Tab>}
           {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="router">Learned router</Tabs.Tab>}
           {(me.role === "team_lead" || me.role === "admin") && <Tabs.Tab value="compression">Compression</Tabs.Tab>}
@@ -257,6 +260,8 @@ export function Reports({ api, me }: { api: Api; me: Me }) {
         <Tabs.Panel value="levels"><Levels api={api} me={me} /></Tabs.Panel>
         <Tabs.Panel value="work"><Work api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="security"><Security api={api} range={range} /></Tabs.Panel>
+        <Tabs.Panel value="audit"><AuditTrail api={api} /></Tabs.Panel>
+        <Tabs.Panel value="refused"><Refused api={api} me={me} /></Tabs.Panel>
         <Tabs.Panel value="bills"><Bills api={api} me={me} range={range} /></Tabs.Panel>
         <Tabs.Panel value="router"><LearnedRouter api={api} me={me} /></Tabs.Panel>
         <Tabs.Panel value="compression"><Compression api={api} /></Tabs.Panel>

@@ -44,6 +44,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from . import trail
 from .auth import AuthError, Principal
 from .store import hash_key
 
@@ -284,6 +285,7 @@ def build_oauth_router(gateway) -> APIRouter:
             raise HTTPException(410, "this sign-in request was already answered")
         await gateway.state.set_json(key, {"used": True}, ttl=REQUEST_SECONDS)
         base = public_base(request)
+        trail.note(req["name"], scope=scope_of(req["client_id"]), answer="allowed" if body.allow else "denied")
         if not body.allow:
             log.info("%s denied a sign-in (%s) for %s", p.user_id, scope_of(req["client_id"]), req["name"])
             return {"redirect": _with_query(req["redirect_uri"], {"error": "access_denied", "error_description": "the person denied it",

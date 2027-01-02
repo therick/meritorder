@@ -195,6 +195,20 @@ test("Reports → Security shows findings, redactions and the audit", async ({ p
   await expect(page.getByText(/after untrusted content: sent to the safer models/)).toBeVisible();
 });
 
+test("the audit trail filters by kind, and a refused request is found by its id", async ({ page }) => {
+  await page.goto("./#reports/audit");
+  await expect(page.getByText("teams.platform.budget_usd_month: 4000 → 5000")).toBeVisible();
+  await page.getByRole("combobox", { name: "Kind of event" }).click();
+  await page.getByRole("option", { name: "Keys" }).click();
+  await expect(page.getByText("key.create")).toBeVisible();
+  await expect(page.getByText("config.save")).toHaveCount(0);
+  await page.goto("./#reports/refused");
+  await page.reload();
+  await page.getByLabel("Find a refused request").fill("000000000003");
+  await expect(page.getByText(/monthly budget of \$200\.00 reached/)).toBeVisible();
+  await expect(page.getByText("invalid API key")).toHaveCount(0);
+});
+
 test("My usage lists the tools signed in as you, and signs one out", async ({ page }) => {
   await page.goto("./#me");
   const panel = page.locator(".panel").filter({ hasText: "Tools signed in as you" });

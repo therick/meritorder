@@ -223,6 +223,14 @@ class MemoryState:
     async def recent_alerts(self, limit: int = 50) -> list[dict]:
         return list(self._alerts)[:limit]
 
+    async def push_refusal(self, row: dict, keep: int) -> None:
+        rows = self.__dict__.setdefault("_refusals", [])
+        rows.insert(0, row)
+        del rows[keep:]
+
+    async def recent_refusals(self, limit: int) -> list[dict]:
+        return self.__dict__.get("_refusals", [])[:limit]
+
     async def record_backend(self, backend: str, ok: bool, latency_ms: int | None, ttft_ms: int | None) -> None:
         minute = int(time.time() // 60)
         h = self._health.setdefault(f"{backend}:{minute}", dict.fromkeys(HEALTH_FIELDS, 0.0))
@@ -486,6 +494,15 @@ class RedisState:
 
     async def recent_alerts(self, limit: int = 50) -> list[dict]:
         return [json.loads(x) for x in await self.r.lrange("mo:alerts", 0, limit - 1)]
+
+    async def push_refusal(self, row: dict, keep: int) -> None:
+        pipe = self.r.pipeline()
+        pipe.lpush("mo:refusals", json.dumps(row, default=str))
+        pipe.ltrim("mo:refusals", 0, keep - 1)
+        await pipe.execute()
+
+    async def recent_refusals(self, limit: int) -> list[dict]:
+        return [json.loads(x) for x in await self.r.lrange("mo:refusals", 0, limit - 1)]
 
     async def record_backend(self, backend: str, ok: bool, latency_ms: int | None, ttft_ms: int | None) -> None:
         key = f"mo:bh:{backend}:{int(time.time() // 60)}"

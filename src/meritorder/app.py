@@ -30,6 +30,7 @@ from . import ocr as ocr_api
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
+from .trail import RequestContext, build_router as build_trail_router
 from .batches.api import build_router as build_batches_router
 from .console import build_router as build_console_router
 from .scim import build_router as build_scim_router
@@ -175,7 +176,8 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.add_middleware(BodyLimit)
     app.add_middleware(SecurityHeaders)
     app.add_middleware(AnsweredBy)  # reports say which store answered them
-    app.add_middleware(Stopping, gateway=gw)  # outermost: a request the server cuts when it stops
+    app.add_middleware(Stopping, gateway=gw)  # a request the server cuts when it stops
+    app.add_middleware(RequestContext, gateway=gw)  # outermost: an id for each request, and the audit trail
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
@@ -471,6 +473,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.include_router(build_reports_router(gw))
     app.include_router(build_accounts_router(gw))
     app.include_router(build_admin_router(gw))
+    app.include_router(build_trail_router(gw))
     app.include_router(build_console_router(gw))
     app.include_router(build_scim_router(gw))
     app.include_router(build_controls_router(gw))

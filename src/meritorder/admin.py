@@ -18,6 +18,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from . import trail
 from .auth import LEAD_KEY_TAG, LOAD_TEST_TAG, ROLE_RANK, AuthError, Principal, lower_role
 from .configstore import ConfigError, load_active, parse_and_validate, parse_document, summarize, to_yaml
 from . import learned_jobs, loadtest, spend
@@ -236,6 +237,8 @@ def build_router(gateway) -> APIRouter:
         if by_lead:  # valid only while its person is on this team (auth.by_key_hash)
             body.tags[LEAD_KEY_TAG] = p.user_id
         key_id, secret = await gateway.store.create_key(body.user, team, role, body.name, body.tags, expires)
+        trail.note(body.user, made_key=key_id, team=team, role=role, name=body.name, tags=body.tags or None,
+                   expires_at=expires.isoformat() if expires else None)
         return {"id": key_id, "api_key": secret, "user": body.user, "team": team, "role": role,
                 "expires_at": expires.isoformat() if expires else None,
                 "note": "Shown once. Merit Order stores only a hash of it." + role_note}
@@ -257,6 +260,7 @@ def build_router(gateway) -> APIRouter:
             if ROLE_RANK.get(role, 0) > ROLE_RANK["user"] or ROLE_RANK.get(key["role"], 0) > ROLE_RANK["user"]:
                 raise HTTPException(403, f"{key['user_id']} has the role '{role}'; only an admin can revoke their keys")
         revoked = await gateway.store.revoke_key(key_id)
+        trail.note(key_id, person=key["user_id"], name=key.get("name"), role=key["role"])
         gateway.authn.forget(key_id)
         return {"id": key_id, "revoked": revoked}
 
@@ -322,10 +326,15 @@ def build_router(gateway) -> APIRouter:
         if body.team is not None and body.team not in {t.name for t in gateway.cfg.teams}:
             raise HTTPException(400, f"team '{body.team}' isn't defined; add it under Config → Teams first")
         limit = {"budget_usd_month": body.budget_usd_month} if "budget_usd_month" in body.model_fields_set else {}
+        before = await gateway.store.get_user(user_id) or {}
         user = await gateway.store.update_user(user_id, team=body.team, role=body.role, disabled=body.disabled,
                                                managed="idp" if body.follow_idp else None, **limit)
         if user is None:
             raise HTTPException(404, "no such user")
+        kept = ("team", "role", "budget_usd_month", "managed")
+        trail.note(user_id, changes=trail.changes({k: before.get(k) for k in kept} | {"disabled": bool(before.get("disabled_at"))},
+                                                  {k: user.get(k) for k in kept} | {"disabled": bool(user.get("disabled_at"))}),
+                   made_admin=[user_id] if user["role"] == "admin" and before.get("role") != "admin" else None)
         if body.team is not None or body.role is not None or body.disabled:
             await gateway.store.revoke_user_invites(user_id)  # an open password link was made for who they were
         if body.follow_idp and gateway.authn.groups and await gateway.authn.groups.refresh(user_id):
@@ -659,6 +668,7 @@ def build_router(gateway) -> APIRouter:
         if not await gateway.store.activate_router_model(body.version):
             raise HTTPException(404, f"there's no learned router model v{body.version}")
         await load_active(gateway, publish=True)
+        trail.note(f"v{body.version}" if body.version is not None else "none")
         return await learned_jobs.status(gateway.cfg, gateway.store, gateway.learned, gateway.state)
 
     @router.post("/judged-labels/estimate")
@@ -790,9 +800,11 @@ def build_router(gateway) -> APIRouter:
         except ConfigError as e:
             raise HTTPException(422, str(e))
         try:
+            was, _, _ = await _current_raw()
             version = await gateway.store.save_config(raw, p.user_id, body.comment, base_version=base_of(body))
         except ConfigConflict as e:
             raise conflict(e)
+        trail.note(f"version {version}", version=version, comment=body.comment, changes=trail.changes(was, raw))
         await load_active(gateway, publish=True)
         return {"version": version, "summary": summarize(cfg)}
 
@@ -866,9 +878,11 @@ def build_router(gateway) -> APIRouter:
         except ConfigError as e:
             raise HTTPException(422, f"version {vid} no longer validates: {e}")
         try:
+            was, _, _ = await _current_raw()
             version = await gateway.store.save_config(row["body"], p.user_id, f"restored version {vid}", base_version=base_of(body))
         except ConfigConflict as e:
             raise conflict(e)
+        trail.note(f"version {vid}", version=version, changes=trail.changes(was, row["body"]))
         await load_active(gateway, publish=True)
         return {"version": version, "restored_from": vid}
 

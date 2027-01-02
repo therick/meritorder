@@ -828,6 +828,18 @@ export type AgentRequest = { client: string; scope: "mcp" | "models"; returns_to
 /** A tool signed in as you (GET /v1/me/agents). */
 export type AgentSignIn = { id: string; client: string; scope: "mcp" | "models"; created_at: string; last_used_at: string | null; expires_at: string };
 
+/** One entry of the audit trail (GET /v1/admin/audit). */
+export type AuditEvent = {
+  id: number; ts: string; action: string; outcome: "ok" | "denied" | "failed"; status: number | null; actor: string | null; actor_role: string | null;
+  via: string | null; key_id: string | null; target: string | null; ip: string | null; user_agent: string | null; request_id: string | null;
+  detail: Record<string, unknown>;
+};
+/** A request stopped before it reached a model (GET /v1/admin/refusals). */
+export type Refusal = {
+  ts: string; request_id: string; status: number; kind: string; reason: string; limit: string | null; user_id: string | null; team: string | null;
+  key_id: string | null; path: string | null; ip: string | null; user_agent: string | null;
+};
+
 export class Api {
   /** `key`: only the demo passes one. The console itself is signed in by its session cookie. */
   constructor(public key: string | null = null) {}
@@ -1093,15 +1105,24 @@ export class Api {
   refreshPrices() {
     return this.send<{ priced_routes: number; missing: string[]; updated: string; changed: string[]; disagreements: PriceStatus["disagreements"] }>("POST", "/v1/admin/prices/refresh");
   }
-  async downloadLedger(range: Range) {
-    const q = new URLSearchParams({ start: range.start, end: range.end });
-    const blob = await (await this.request(`/v1/reports/export.jsonl?${q}`)).blob();
+  private async download(path: string, name: string) {
+    const blob = await (await this.request(path)).blob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `meritorder-ledger-${range.start}.jsonl`;
+    a.download = name;
     a.click();
     URL.revokeObjectURL(a.href);
   }
+  downloadLedger(range: Range) {
+    return this.download(`/v1/reports/export.jsonl?${new URLSearchParams({ start: range.start, end: range.end })}`, `meritorder-ledger-${range.start}.jsonl`);
+  }
+  auditTrail(q: { action?: string; actor?: string; before?: number }) {
+    const p = new URLSearchParams({ limit: "50" });
+    for (const [k, v] of Object.entries(q)) if (v) p.set(k, String(v));
+    return this.get<{ events: AuditEvent[]; next: number | null }>(`/v1/admin/audit?${p}`);
+  }
+  downloadAuditTrail() { return this.download("/v1/admin/audit/export", "meritorder-audit.jsonl"); }
+  refusals() { return this.get<{ refusals: Refusal[] }>("/v1/admin/refusals?limit=2000"); }
 
   controls() { return this.get<Controls>("/v1/admin/controls"); }
   gpuEvents(limit = 100) { return this.get<{ events: GpuEvent[] }>(`/v1/admin/gpu/events?limit=${limit}`); }

@@ -179,7 +179,7 @@ FILTERS = [
 ]
 
 
-@pytest.mark.parametrize(("params", "match"), FILTERS, ids=[str(p) for p, _ in FILTERS])
+@pytest.mark.parametrize(("params", "match"), FILTERS, ids=[f"{i}-{"-".join(p)}" for i, (p, _) in enumerate(FILTERS)])
 async def test_every_filter(client, gateway, params, match):
     rows = await seed(gateway, varied())
     want = {str(r["id"]) for r in rows if match(r)}
