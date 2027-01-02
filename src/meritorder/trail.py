@@ -136,11 +136,18 @@ def add(key: str, item: Any) -> None:
         c.detail[key].append(item)
 
 
+# A setting that may hold a secret itself, not the name of its variable or file (value_env, key_file).
+_SECRET = re.compile(r"\.(value|key|api_key|[a-z_]*(secret|password|token))$|headers\.[^.]+$", re.I)
+_URL_PASSWORD = re.compile(r"://[^/@\s]+@")
+
+
 def changes(before: Any, after: Any, limit: int = 60) -> list[dict]:
     """What differs between two configs: a dotted path, and the values when they're short and plain."""
     out: list[dict] = []
 
-    def plain(v: Any) -> Any:
+    def plain(v: Any, path: str) -> Any:
+        if isinstance(v, str) and (_SECRET.search(path) or _URL_PASSWORD.search(v)):
+            return "(hidden)"  # the file may hold one in full; the console refuses that, and events can't be deleted
         return v if v is None or isinstance(v, (bool, int, float)) else (v[:80] if isinstance(v, str) else "…")
 
     def walk(a: Any, b: Any, path: str) -> None:
@@ -151,7 +158,7 @@ def changes(before: Any, after: Any, limit: int = 60) -> list[dict]:
             for k in sorted(set(a) | set(b), key=str):
                 walk(a.get(k), b.get(k), f"{path}.{k}" if path else str(k))
         else:
-            out.append({"path": path, "from": plain(a), "to": plain(b)})
+            out.append({"path": path, "from": plain(a, path), "to": plain(b, path)})
 
     walk(before or {}, after or {}, "")
     return out[:limit] + ([{"path": f"and {len(out) - limit} more", "from": None, "to": None}] if len(out) > limit else [])

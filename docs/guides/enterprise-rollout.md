@@ -92,6 +92,7 @@ Start with one rule for everyone and few exceptions ([settings for every team](a
 ```yaml
 safeguards: {org_budget_usd_month: 20000}
 team_defaults:
+  tags: {cost_center: none}            # so nobody can name their own
   user_budget_usd_month: 200
   max_session_usd: 25
   rate_limits: {user_rpm: 60}

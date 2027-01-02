@@ -37,7 +37,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from .. import alerts
+from .. import alerts, stops
 from ..backends import BackendError, build_backends
 from ..config import BATCH_DISCOUNT, Config, Price
 from ..formats.translate import usage_from_anthropic, usage_from_chat
@@ -683,6 +683,8 @@ class WorkerContext:
         self.cfg: Config | None = None
         self.backends: dict = {}
         self.metrics = Metrics()
+        self.stops = stops.Stops()  # an admin's kill switches, for the work this process sends
+        self.running: dict = {}  # no callers wait on this process (stops.cut)
 
     async def use(self, cfg: Config) -> None:
         if cfg is not self.cfg:
@@ -694,6 +696,12 @@ class WorkerContext:
         from ..proxy import refresh_deployments
 
         await refresh_deployments(self.backends, self.state, self.store)
+        try:
+            await stops.load(self)
+        except Exception:
+            if self.stops.behind and not self.stops.doc:
+                raise  # nothing is known yet: work that may be stopped doesn't start
+            log.warning("couldn't read the kill switches; what was known holds", exc_info=True)
 
     async def close(self) -> None:
         for b in self.backends.values():

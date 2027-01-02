@@ -13,6 +13,7 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -309,6 +310,9 @@ LOOKUP_SECONDS = 5.0  # how long a key's lookup may take before Postgres counts 
 RETRY_LOOKUP_SECONDS = 5.0  # and how long known keys are then let in without asking it again
 
 
+CHANGED = object()  # in place of a record that changed
+
+
 @dataclass
 class Known:
     """Keys, tokens and sign-ins as Postgres last said they were, for while it can't be reached (``auth.outage_grace_minutes``,
@@ -316,6 +320,8 @@ class Known:
 
     seen: dict[str, tuple[Principal, float, float]] = field(default_factory=dict)  # hash -> (principal, checked at, ends at)
     down_until: float = 0.0
+    # static-key person -> (their record, read again after). CHANGED: it changed since, and hasn't been read again.
+    limits: dict[str, tuple[Any, float]] = field(default_factory=dict)
 
     def add(self, h: str, principal: Principal, ends: float | None = None) -> None:
         if len(self.seen) >= 50_000:  # old ones go first: a dict keeps the order things were added in
@@ -362,7 +368,7 @@ class Authenticator:
         self._sessions: dict[str, tuple[Principal, float]] = {}  # console sessions, by the cookie's hash
         # Agents' MCP sign-ins (oauth.py), by the access token's hash: apart from keys', so a token never passes as a key.
         self._grants: dict[str, tuple[Principal, float]] = {}
-        self._limits: dict[str, tuple[float | None, float]] = {}  # static-key person -> (limit from their record, expiry)
+        self._limits = self.known.limits
 
     def static_identities(self, user_id: str) -> list[Principal]:
         """Who the config file (auth.static_keys) and the bootstrap key say this id is: people who exist without a record.
@@ -470,10 +476,11 @@ class Authenticator:
                 principal = await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
                 if principal.tags.get(LOAD_TEST_TAG):
                     raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
-                return principal
             except AuthError:
                 raise AuthError(401, "this agent's sign-in isn't valid any more; sign in again (claude mcp login <server>, or /mcp "
                                      "in Claude Code; codex mcp login <server>)") from None
+            trail.acting(principal)
+            return self._for_use(principal)
         return await self.authenticate(headers)
 
     async def by_access_token(self, token: str) -> Principal | None:
@@ -620,6 +627,8 @@ class Authenticator:
             try:
                 user = await within(LOOKUP_SECONDS, self.store.get_user(p.user_id))
             except Exception as e:  # static keys keep working without the database: as the record last was, else the file
+                if cached and cached[0] is CHANGED:  # an admin may just have disabled them
+                    raise AuthError(503, "the gateway can't check your account right now; try again in a few seconds") from e
                 log.warning("couldn't read %s's record, using %s: %s", p.user_id, "the last one read" if cached and cached[0]
                             else "the config file's team, role and limit", e)
                 user = cached[0] if cached else None
@@ -632,7 +641,8 @@ class Authenticator:
             raise AuthError(401, "this account is disabled; contact your Merit Order admin")
         limit = user.get("budget_usd_month")
         return Principal(user_id=p.user_id, team=user.get("team") or p.team, role=lower_role(user.get("role") or p.role, p.role),
-                         key_id=p.key_id, tags=p.tags, budget_usd_month=p.budget_usd_month if limit is None else limit)
+                         key_id=p.key_id, tags=p.tags, budget_usd_month=p.budget_usd_month if limit is None else limit,
+                         attributes=user.get("attributes") or {})
 
     def _tell(self, kind: str, name: str) -> None:
         if self.announcements is not None:
@@ -654,13 +664,16 @@ class Authenticator:
             self.announcements = mine
 
     def forget_everything(self) -> None:
-        for cache in (self._cache, self._sessions, self._grants, self._limits, self.known.seen):
+        for cache in (self._cache, self._sessions, self._grants, self.known.seen):
             cache.clear()
+        for user_id in self._limits:
+            self._limits[user_id] = (CHANGED, 0.0)
         self._tell("all", "")
 
     def forget_user(self, user_id: str) -> None:
         self._tell("user", user_id)
-        self._limits.pop(user_id, None)
+        if any(p.user_id == user_id for p in self.static.values()):
+            self._limits[user_id] = (CHANGED, 0.0)
         self.known.drop(lambda p: p.user_id == user_id)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):

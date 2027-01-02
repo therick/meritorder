@@ -1913,8 +1913,12 @@ CREATE TRIGGER audit_events_keep BEFORE UPDATE OR DELETE ON audit_events FOR EAC
 """
 # What the directory says about someone for charge-back: department, cost_center (scim.py).
 SCHEMA_V36 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS attributes jsonb;"
-# Who disabled someone: an admin's id, or "scim". NULL: before this was kept.
-SCHEMA_V35 = "ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by text;"
+# Who disabled someone: an admin's id, or "scim". For people disabled earlier that isn't known, so the directory doesn't enable
+# them by itself: an admin does, once.
+SCHEMA_V35 = """
+ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by text;
+UPDATE users SET disabled_by = 'before this was kept' WHERE disabled_at IS NOT NULL AND disabled_by IS NULL;
+"""
 AUDIT_FIELDS = ("ts", "action", "outcome", "status", "actor", "actor_role", "via", "key_id", "target", "ip", "user_agent", "request_id", "detail")
 MIGRATIONS = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5), (6, SCHEMA_V6), (7, SCHEMA_V7),
               (8, SCHEMA_V8), (9, SCHEMA_V9), (10, SCHEMA_V10), (11, SCHEMA_V11), (12, SCHEMA_V12), (13, SCHEMA_V13),

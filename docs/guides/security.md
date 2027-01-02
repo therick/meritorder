@@ -45,6 +45,8 @@ meritorder resume all
 | `tool-server` | Refused | Finish |
 
 - **How fast:** at once on the gateway you reach, and within about two seconds on the others.
+- **Batch work on your GPUs** waits while its person, team or model is stopped, and goes on when you lift it, until the batch's
+  deadline.
 - **What keeps working:** the console and the admin API, so you can lift it. Provider batch jobs already sent keep running,
   and GPUs have [their own switch](gpus.md).
 - **It lasts** through restarts and an emptied Redis, until you lift it or its time is up.

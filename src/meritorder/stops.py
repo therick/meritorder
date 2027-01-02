@@ -64,6 +64,8 @@ class Stops:
 
     def __init__(self):
         self.doc: dict[str, dict] = {}  # "kind:name" -> who, when, why, until
+        self.behind = True  # Redis may not have what Postgres has: at the start, and after a save here until it's sent
+        self.saved = False  # this process saved one that Redis may not have
 
     def active(self) -> dict[str, dict]:
         now = time.time()
@@ -95,18 +97,47 @@ def apply(gateway) -> None:
     models = {k.split(":", 1)[1]: stops.why(*k.split(":", 1)) for k in stops.active() if k.startswith("model:")}
     for t in gateway.cfg.teams:
         t._stopped_models = models
+    gateway.cfg._stopped_models = models
+
+
+async def send(gateway) -> dict:
+    """Postgres's stops, put in Redis. Read again afterwards: another gateway may have saved one in between, and the older
+    copy must not stay there."""
+    doc = await gateway.store.get_setting(MIRROR) or {}
+    while True:
+        await gateway.state.set_json(MIRROR, doc)
+        now = await gateway.store.get_setting(MIRROR) or {}
+        if now == doc:
+            return doc
+        doc = now
 
 
 async def load(gateway) -> None:
-    """The stops as Redis has them; from Postgres where Redis doesn't (a new or emptied one), which then has them again."""
-    doc = await gateway.state.get_json(MIRROR)
-    if doc is None:
-        doc = await gateway.store.get_setting(MIRROR) or {}
-        await gateway.state.set_json(MIRROR, doc)
+    """The stops as Redis has them; from Postgres where Redis doesn't (a new or emptied one) or may be behind, and then
+    Redis has them again. One made here while Redis was away holds here, and is sent when it's back."""
+    stops = gateway.stops
+    try:
+        doc = None
+        if stops.behind:
+            try:
+                doc = await send(gateway)
+                stops.behind = stops.saved = False
+            except Exception:  # noqa: BLE001
+                if stops.saved:
+                    raise  # Redis's copy is older than what this process holds
+        if doc is None:
+            doc = await gateway.state.get_json(MIRROR)
+        if doc is None:
+            doc = await send(gateway)
+        take(gateway, doc)
+    finally:
+        apply(gateway)  # every time: one may have run out
+
+
+def take(gateway, doc: dict) -> None:
     if doc != gateway.stops.doc:
         gateway.stops.doc = doc
         cut(gateway)
-    apply(gateway)  # every time: one may have run out
 
 
 def cut(gateway) -> int:
@@ -176,8 +207,12 @@ def build_router(gateway) -> APIRouter:
             doc = {k: v for k, v in (await gateway.store.get_setting(MIRROR) or {}).items() if not v.get("until") or v["until"] > time.time()}
             change(doc)
             await gateway.store.set_setting(MIRROR, doc)
-        await gateway.state.set_json(MIRROR, doc)
-        await load(gateway)
+            gateway.stops.behind = gateway.stops.saved = True
+            take(gateway, doc)  # here at once, whatever Redis does
+            try:
+                await load(gateway)
+            except Exception as e:  # noqa: BLE001 (follow sends it when Redis is back; until then no gateway serves requests)
+                log.warning("the kill switches are saved, and go to the other gateways when Redis is back: %s: %s", type(e).__name__, e)
 
     def known(kind: str, name: str) -> bool:
         return {"team": lambda: any(t.name == name for t in gateway.cfg.teams), "model": lambda: gateway.cfg.model(name) is not None,

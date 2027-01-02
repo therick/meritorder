@@ -262,6 +262,8 @@ def build_router(gateway) -> APIRouter:
         key = await gateway.store.get_key(key_id)
         if key is None or (p.role != "admin" and key["user_id"] != p.user_id):
             raise HTTPException(404, "no such key")
+        if ROLE_RANK[key["role"]] > ROLE_RANK[p.role]:
+            raise HTTPException(403, f"this key acts as {key['role']}; sign in with that role to replace it")
         now = datetime.now(UTC)
         if key["revoked_at"] or (key["expires_at"] and key["expires_at"] <= now):
             raise HTTPException(409, "this key has ended; make a new one")

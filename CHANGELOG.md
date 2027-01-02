@@ -22,7 +22,8 @@
   [decision 126](docs/decisions/126-who-may-sign-in-and-what-keys-may-do.md)).
 - `MERITORDER_PUBLIC_URL` fixes the addresses sign-in uses, and `MERITORDER_SCIM_TOKEN_PREVIOUS` lets you change the SCIM secret.
 - **Changed:** disabling someone on the People page ends their keys for good, and SCIM no longer enables someone an admin
-  disabled. For people disabled before this version, SCIM still can.
+  disabled. Nor anyone disabled before this version: enable those on the
+  People page.
 - **Kill switches** for a person, a team, a model, a provider, a tool server or everything, on the Controls page or with
   `meritorder stop`. They reach every gateway within seconds and cut answers under way. `meritorder revoke` ends every key and
   sign-in of a person, a team or everyone ([guide](docs/guides/security.md#kill-switches),

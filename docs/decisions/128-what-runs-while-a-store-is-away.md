@@ -13,7 +13,7 @@ didn't load left the gateway on the YAML file, without the team budgets, policie
   last was. Others get a 503 with `Retry-After`. A lookup is given up after 5 seconds, and known keys then skip it for 5.
   Budgets and rate limits still hold (they're in Redis), and ledger rows wait in memory.
 - **Never from memory:** a key this gateway has seen revoked, past its expiry, or whose person it has seen disabled. A
-  disabled person's static key stays refused too.
+  disabled person's static key stays refused too, and one whose record changed and wasn't read again gets a 503.
 - **Redis away:** every request gets a 503 with `Retry-After`, after at most one 5-second timeout on a frozen connection.
 - **`/readyz`** fails for Redis or an unloaded configuration. For Postgres it answers 200 with `"status": "degraded"`.
 - **A stored configuration that doesn't load at the start** fails `/readyz`, and the worker and controller don't act, until it

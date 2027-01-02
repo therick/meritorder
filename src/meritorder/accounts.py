@@ -298,7 +298,7 @@ def build_router(gateway) -> APIRouter:
             # A key typed into the console: checked like any key, then traded for a session tied to it. The browser
             # never stores the key, and revoking the key ends the session.
             try:
-                p = await gateway.authn.authenticate({"authorization": f"Bearer {body.api_key.strip()}"})
+                p = await gateway.authn.authenticate({"authorization": f"Bearer {body.api_key.strip()}"}, console=True)
             except AuthError as e:
                 raise HTTPException(401, e.message)
             if not p.key_id:

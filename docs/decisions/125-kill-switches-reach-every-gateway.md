@@ -27,3 +27,5 @@ reads the mirror every two seconds and checks requests in memory.
 ## Consequences
 While Redis is away, a gateway keeps the stops it knows and doesn't learn new ones, except those made through it. Sessions over
 a WebSocket are refused at their next turn, not cut in the middle of one. A provider's batch that was already sent runs on.
+The worker follows the stops too: batch work on GPUs waits, and isn't handed to a provider. A stop made while Redis is away holds
+on that gateway at once, and the others get it from Postgres by way of Redis when it's back.

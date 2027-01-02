@@ -2516,8 +2516,13 @@ def check_upstream_hosts(cfg: "Config") -> None:
     urls += [(f"mcp.servers.{s.name}.url", s.url) for s in cfg.mcp.servers if s.enabled]
     urls += [("compressor.url", cfg.compressor.url)] if cfg.compressor.url else []
     urls += [("reporting.clickhouse.url", cfg.reporting.clickhouse.url)] if cfg.reporting.clickhouse else []
-    for where, url in urls:
+    # Batch files hold prompts, so the buckets they go to are named too, as s3://bucket or gs://bucket.
+    buckets = [(f"backends.{b.name}.batch.bucket", b.batch.bucket) for b in cfg.backends if b.enabled and b.batch and b.batch.bucket]
+    buckets += [("batches.storage.bucket", cfg.batches.storage.bucket)] if cfg.batches.storage.bucket else []
+    for where, url in urls + buckets:
         host = (urlsplit(url).hostname or "").lower()
+        if host and urlsplit(url).scheme in ("s3", "gs"):
+            host = f"{urlsplit(url).scheme}://{host}"
         if not any(fnmatch.fnmatchcase(host, a) for a in allowed):
             raise ValueError(f"{where} goes to {host or 'no host'}, which isn't in MERITORDER_UPSTREAM_HOSTS; whoever runs the gateway sets that")
 
@@ -2529,6 +2534,7 @@ class Config(BaseModel):
     team_defaults: dict[str, Any] = {}
     team_rules: dict[str, Any] = {}
     _unlisted_team: dict[str, Any] | None = PrivateAttr(default=None)
+    _stopped_models: dict[str, str | None] = PrivateAttr(default_factory=dict)  # for teams that aren't listed (stops.apply)
     teams: list[TeamConfig] = Field(default_factory=lambda: [TeamConfig(name="default")])
     tiers: dict[str, TierConfig] = Field(default_factory=lambda: dict(DEFAULT_TIERS))  # named routes (decision 72)
     baseline_model: str | None = None
@@ -2626,7 +2632,9 @@ class Config(BaseModel):
         for t in self.teams:
             if t.name == "default":
                 return t
-        return TeamConfig(**{**(self._unlisted_team or {}), "name": name})
+        team = TeamConfig(**{**(self._unlisted_team or {}), "name": name})
+        team._stopped_models = self._stopped_models
+        return team
 
     def tier(self, name: str | None) -> TierConfig | None:
         """A named route (decision 72), unless a model has that name (a model's own name always wins)."""

@@ -468,7 +468,7 @@ class Batches:
         for r in m.routes:
             b = self.gw.backends.get(r.backend)
             if (b is None or not getattr(APIS.get(b.batch_api or ""), "embeddings", False) or not team.allows_backend(r.backend)
-                    or not b.healthy(0)):
+                    or not b.available or not b.healthy(0)):
                 continue
             if policy is not None and (no := policy.refuses(b.cfg, batch=True)):
                 refused[r.backend] = no

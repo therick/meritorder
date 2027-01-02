@@ -185,7 +185,7 @@ sum by (status, reason) (increase(meritorder_rejected_requests_total{status=~"5.
 
 ### Redis is down
 
-Every request gets a 503 with `Retry-After`: budgets, rate limits and sessions live there. Kill switches already set hold.
+Every request gets a 503 with `Retry-After`: budgets, rate limits and sessions live there. Kill switches hold, and one you set now reaches every gateway when Redis is back.
 
 1. Check the service. After a failover the gateways reconnect.
 2. **It won't come back:** make a new, empty one (6.2 or newer, not clustered), put its address in

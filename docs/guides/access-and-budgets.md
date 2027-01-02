@@ -494,6 +494,7 @@ versions, and the console can't save. People, keys, limits on a person and kill 
 
 `MERITORDER_UPSTREAM_HOSTS=api.anthropic.com,*.services.ai.azure.com` limits which hosts backends, tool servers, bill
 sources, the sign-in provider, the compressor and ClickHouse may be on. A configuration that names another is refused.
+Buckets for batch files go in the same list, as `s3://my-bucket` or `gs://my-bucket`.
 
 ## Budgets
 
@@ -557,6 +558,8 @@ teams:
   `department` and `employeeOrgData.costCenter` in Entra's provisioning to the enterprise attributes `department` and `costCenter`,
   and each person's requests carry `department` and `cost_center`. A person's win over their team's, and neither can be changed by a
   key or a request header.
+- **Where nothing sets one,** a client can still name its own in `X-MeritOrder-Tags`. Close that with a value for everyone:
+  `team_defaults: {tags: {cost_center: none, department: none}}`.
 - **Reports** group and filter by these like any [tag](reporting.md).
 
 ## Limits that stop runaway spend
