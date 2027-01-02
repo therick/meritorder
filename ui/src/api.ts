@@ -828,6 +828,10 @@ export type AgentRequest = { client: string; scope: "mcp" | "models"; returns_to
 /** A tool signed in as you (GET /v1/me/agents). */
 export type AgentSignIn = { id: string; client: string; scope: "mcp" | "models"; created_at: string; last_used_at: string | null; expires_at: string };
 
+export type StopKind = "all" | "user" | "team" | "model" | "backend" | "tool_server";
+/** Something an admin stopped (GET /v1/admin/stops). Times are in seconds. */
+export type Stop = { kind: StopKind; name: string; by: string; at: number; until: number | null; reason: string | null };
+
 /** One entry of the audit trail (GET /v1/admin/audit). */
 export type AuditEvent = {
   id: number; ts: string; action: string; outcome: "ok" | "denied" | "failed"; status: number | null; actor: string | null; actor_role: string | null;
@@ -1124,6 +1128,12 @@ export class Api {
   downloadAuditTrail() { return this.download("/v1/admin/audit/export", "meritorder-audit.jsonl"); }
   refusals() { return this.get<{ refusals: Refusal[] }>("/v1/admin/refusals?limit=2000"); }
 
+  stops() { return this.get<{ stops: Stop[] }>("/v1/admin/stops"); }
+  stop(body: { kind: StopKind; name: string; reason?: string; minutes?: number }) { return this.send<{ stops: Stop[] }>("POST", "/v1/admin/stops", body); }
+  resume(kind: StopKind, name: string) { return this.send<{ stops: Stop[] }>("DELETE", `/v1/admin/stops/${kind}/${encodeURIComponent(name)}`); }
+  revokeCredentials(body: { user?: string; team?: string; everyone?: boolean }) {
+    return this.send<{ keys: number; sessions: number; sign_ins: number; not_ended: string[] }>("POST", "/v1/admin/revoke", body);
+  }
   controls() { return this.get<Controls>("/v1/admin/controls"); }
   gpuEvents(limit = 100) { return this.get<{ events: GpuEvent[] }>(`/v1/admin/gpu/events?limit=${limit}`); }
   gpuControl(backend: string, body: { mode: "auto" | "off" | "on"; replicas?: number; drain?: boolean; hours?: number; reason?: string }) {

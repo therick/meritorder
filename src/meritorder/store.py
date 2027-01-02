@@ -665,6 +665,26 @@ class MemoryStore(MemoryBatches, MemoryStored):
             "prev_access_expires_at": None}
         return gid
 
+    async def revoke_credentials(self, user_id: str | None = None, team: str | None = None, keep_key: str | None = None,
+                                 keep_session: str | None = None) -> dict[str, int]:
+        """Ends every key, console session and tool sign-in of a person, a team (its people's, and keys issued for it), or
+        with neither, everyone."""
+        now, d = datetime.now(UTC), self.__dict__
+
+        def theirs(row: dict) -> bool:
+            person = self.users.get(row["user_id"]) or {}
+            return (user_id is None and team is None) or row["user_id"] == user_id or (team is not None and team in (person.get("team"), row.get("team")))
+
+        def end(rows, keep) -> int:
+            hit = [r for r in rows if r.get("revoked_at") is None and theirs(r) and not keep(r)]
+            for r in hit:
+                r["revoked_at"] = now
+            return len(hit)
+
+        return {"keys": end(self.keys.values(), lambda r: r["id"] == keep_key),
+                "sessions": end([r for h, r in d.setdefault("sessions", {}).items() if h != keep_session], lambda r: False),
+                "sign_ins": end(d.setdefault("grants", {}).values(), lambda r: False)}
+
     async def add_audit_event(self, event: dict) -> None:
         rows = self.__dict__.setdefault("audit_trail", [])
         rows.append({"id": len(rows) + 1, **{k: event.get(k) for k in AUDIT_FIELDS}})
@@ -2255,6 +2275,16 @@ class PostgresStore(PostgresBatches, PostgresStored):
                                                          access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
                             gid, user_id, team, role, client_id, client_name, access_hash, refresh_hash, access_expires_at, expires_at)
         return gid
+
+    async def revoke_credentials(self, user_id=None, team=None, keep_key=None, keep_session=None) -> dict[str, int]:
+        whose = "($1::text IS NULL AND $2::text IS NULL OR user_id=$1 OR user_id IN (SELECT id FROM users WHERE team=$2){})"
+        async with self.pool.acquire() as c, c.transaction():
+            keys = await c.execute("UPDATE api_keys SET revoked_at=now() WHERE revoked_at IS NULL AND id IS DISTINCT FROM $3 AND "
+                                   + whose.format(" OR team=$2"), user_id, team, keep_key)
+            sessions = await c.execute("UPDATE console_sessions SET revoked_at=now() WHERE revoked_at IS NULL AND token_hash IS DISTINCT FROM $3 AND "
+                                       + whose.format(""), user_id, team, keep_session)
+            grants = await c.execute("UPDATE oauth_grants SET revoked_at=now() WHERE revoked_at IS NULL AND " + whose.format(" OR team=$2"), user_id, team)
+        return {k: int(r.split()[-1]) for k, r in (("keys", keys), ("sessions", sessions), ("sign_ins", grants))}
 
     async def add_audit_event(self, event: dict) -> None:
         values = [json.dumps(event.get(k) or {}, default=str) if k == "detail" else event.get(k) for k in AUDIT_FIELDS]

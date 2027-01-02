@@ -223,6 +223,12 @@ class MemoryState:
     async def recent_alerts(self, limit: int = 50) -> list[dict]:
         return list(self._alerts)[:limit]
 
+    async def announce(self, news: list[tuple[str, str]]) -> None:
+        """Tell the other gateways (stops.Announcements). There are none without Redis."""
+
+    async def announced(self, after: str | None) -> tuple[str | None, list[tuple[str, str]]]:
+        return after, []
+
     async def push_refusal(self, row: dict, keep: int) -> None:
         rows = self.__dict__.setdefault("_refusals", [])
         rows.insert(0, row)
@@ -494,6 +500,24 @@ class RedisState:
 
     async def recent_alerts(self, limit: int = 50) -> list[dict]:
         return [json.loads(x) for x in await self.r.lrange("mo:alerts", 0, limit - 1)]
+
+    async def announce(self, news: list[tuple[str, str]]) -> None:
+        pipe = self.r.pipeline()
+        for kind, name in news:
+            pipe.xadd("mo:announce", {"kind": kind, "name": name}, maxlen=10_000, approximate=True)
+        await pipe.execute()
+
+    async def announced(self, after: str | None) -> tuple[str | None, list[tuple[str, str]]]:
+        """What was announced after an id, with the newest id; a gateway that just started has nothing to drop."""
+        def text(v):
+            return v.decode() if isinstance(v, bytes) else v
+
+        if after is None:
+            newest = await self.r.xrevrange("mo:announce", count=1)
+            return (text(newest[0][0]) if newest else "0-0"), []
+        rows = await self.r.xrange("mo:announce", min=f"({after}", count=1000)
+        got = [{text(k): text(v) for k, v in fields.items()} for _, fields in rows]
+        return (text(rows[-1][0]) if rows else after), [(g["kind"], g["name"]) for g in got]
 
     async def push_refusal(self, row: dict, keep: int) -> None:
         pipe = self.r.pipeline()

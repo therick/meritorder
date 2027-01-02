@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from . import sky_clouds
 from .compression import CompressionConfig
@@ -1428,8 +1428,13 @@ class TeamConfig(BaseModel):
                 raise ValueError(f"data_policy.hipaa: required keeps no copy of request content, so {', '.join(kept)} must be off")
         return self
 
+    _stopped_models: dict[str, str | None] = PrivateAttr(default_factory=dict)  # an admin's kill switches (stops.apply)
+
     def allows_model(self, model: str) -> bool:
-        return _allowed(model, self.allowed_models)
+        return _allowed(model, self.allowed_models) and not (self._stopped_models and self._stopped_models.get(model))
+
+    def model_refusal(self, model: str) -> str:
+        return self._stopped_models.get(model) or f"model '{model}' is not allowed for team '{self.name}'"
 
     def allows_backend(self, backend: str) -> bool:
         return _allowed(backend, self.allowed_backends)

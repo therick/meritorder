@@ -26,6 +26,8 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from . import trail
+from .stops import Announcements, Stops, apply as apply_stops
 from .trail import Refusals
 from .auth import LOAD_TEST_TAG, Authenticator, AuthError, Principal
 from . import alerts, spend
@@ -531,6 +533,8 @@ class Gateway:
         self.refusals = Refusals(state)
         self.backends = backends
         self.router = router
+        self.stops, self.announcements = Stops(), Announcements()
+        self.running: dict[Any, asyncio.Task] = {}  # each HTTP request under way (trail.Context) and its task
         self.authn = authn
         self.metrics = Metrics()
         self.containers = ContainerSizes()  # code-interpreter containers' sizes, as the provider said (containers.py)
@@ -645,6 +649,16 @@ class Gateway:
         task.add_done_callback(self._tasks.discard)
         return task
 
+    @property
+    def authn(self) -> Authenticator:
+        return self._authn
+
+    @authn.setter
+    def authn(self, authn: Authenticator) -> None:
+        self._authn = authn
+        if authn is not None:
+            authn.stops, authn.announcements = self.stops, self.announcements
+
     async def apply_config(self, cfg: Config, version: int | None) -> None:
         """Swap in a new configuration. In-flight requests finish on the objects they started with."""
         from .backends import build_backends
@@ -659,6 +673,7 @@ class Gateway:
         self.router = Router(cfg, backends, self.router.speeds, self.tokens, self.learned, self.router.pauses, self.router.success)
         self.authn = Authenticator(cfg, self.store, self.state)
         self.follow_reporting(cfg)
+        apply_stops(self)
         self.config_version = version
         await self.refresh_deployments()
 
@@ -1153,7 +1168,7 @@ class Gateway:
             # As /v1/messages says (router.decide): a count for a model that can't serve the request would mislead.
             return self.reject("anthropic", 404, f"model '{requested}' is not configured", "not_found_error")
         if model is not None and not team.allows_model(model.name):
-            return self.reject("anthropic", 403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+            return self.reject("anthropic", 403, team.model_refusal(model.name), "permission_error")
         try:
             await self.admit(principal, team, 0)  # budgets and request-rate limits; counting uses no tokens
         except GatewayError as e:
@@ -1202,7 +1217,7 @@ class Gateway:
             if model is None or model.kind != "embedding":
                 raise GatewayError(404, f"embedding model '{body.get('model')}' is not configured", "not_found_error")
             if not team.allows_model(model.name):
-                raise GatewayError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+                raise GatewayError(403, team.model_refusal(model.name), "permission_error")
             if team.screening.secrets != "off":
                 body, _ = self.redact_secrets(body, team)
             await self.admit(principal, team, count(body.get("input")))
@@ -2560,7 +2575,8 @@ class Gateway:
             except (asyncio.CancelledError, GeneratorExit) as e:
                 # The client went away (HTTP) or stopped reading (WebSocket); or the gateway is stopping, and the server
                 # cut the streams still open when its time was over (guards.Stopping sees that first and says so).
-                status, error = 499, "gateway stopping" if self.stopping or server_cut(e) else "client disconnected"
+                status, error = 499, ("stopped by an admin" if (c := trail.current()) is not None and c.cut else
+                                      "gateway stopping" if self.stopping or server_cut(e) else "client disconnected")
                 raise
             except Exception as e:  # upstream broke mid-stream
                 if status >= 400:

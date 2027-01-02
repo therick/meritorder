@@ -9,6 +9,11 @@
   [decision 123](docs/decisions/123-laptops-sign-in-with-short-tokens.md)).
 - **`meritorder login` now gives a user's rights, even to an admin**, since coding agents can read the credential. For admin
   commands use `meritorder login --admin`. Keys from earlier logins keep their role until they expire or you revoke them.
+- **Kill switches** for a person, a team, a model, a provider, a tool server or everything, on the Controls page or with
+  `meritorder stop`. They reach every gateway within seconds and cut answers under way. `meritorder revoke` ends every key and
+  sign-in of a person, a team or everyone ([guide](docs/guides/security.md#kill-switches),
+  [decision 125](docs/decisions/125-kill-switches-reach-every-gateway.md)).
+- A key revoked or a person disabled at one gateway now stops at the others within seconds, not a minute.
 - **An audit trail**: every sign-in, and every change to people, keys, settings and GPUs, with who, from where and what changed,
   the refused attempts too. In Reports → Audit trail, as an export, and in the log for your own log system. The ones that matter most, such
   as a new admin key, raise an alert ([guide](docs/guides/security.md#audit-trail), [decision 124](docs/decisions/124-every-change-leaves-a-trail.md)).

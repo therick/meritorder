@@ -296,6 +296,7 @@ const auditEvents = [
   auditEvent(2, 27, "sign_in.tool", "sam@example.com", "Merit Order sign-in", { scope: "models", answer: "allowed" }, { actor_role: "user" }),
   auditEvent(1, 30, "sign_in.console", "alex@example.com", null, {}, { status: 303, actor_role: null }),
 ];
+let demoStops: Json[] = [];
 const refusal = (n: number, hours: number, status: number, kind: string, user_id: string | null, team: string | null, reason: string, path = "/v1/messages") => ({
   ts: auditAt(hours), request_id: `0d3f6a1e-4c52-4b7e-9a10-00000000000${n}`, status, kind, reason, limit: status === 429 ? "budget" : null, user_id, team,
   key_id: user_id ? "key_demo1" : null, path, ip: "10.20.7.31", user_agent: "claude-cli" });
@@ -308,6 +309,17 @@ const refusals = [
 const routes: Route[] = [
   ["GET", /^\/v1\/admin\/audit$/, (_m, q) => ok({ next: null, events: auditEvents.filter((e) => e.action.startsWith(q.get("action") ?? "")
     && (!q.get("actor") || e.actor === q.get("actor"))) })],
+  ["GET", /^\/v1\/admin\/stops$/, () => ok({ stops: demoStops })],
+  ["POST", /^\/v1\/admin\/stops$/, (_m, _q, body) => {
+    demoStops = [{ kind: body.kind, name: body.name, by: "alex.morgan@example.com", at: nowSec(), reason: body.reason ?? null,
+      until: body.minutes ? nowSec() + body.minutes * 60 : null }, ...demoStops.filter((s) => s.kind !== body.kind || s.name !== body.name)];
+    return ok({ stops: demoStops });
+  }],
+  ["DELETE", /^\/v1\/admin\/stops\/([^/]+)\/(.+)$/, (m) => {
+    demoStops = demoStops.filter((s) => s.kind !== m[1] || s.name !== decodeURIComponent(m[2]));
+    return ok({ stops: demoStops });
+  }],
+  ["POST", /^\/v1\/admin\/revoke$/, () => ok({ keys: 2, sessions: 1, sign_ins: 1, not_ended: [] })],
   ["GET", /^\/v1\/admin\/refusals$/, () => ok({ refusals })],
   // Live: the feed, the overview and recent requests grow as the demo's traffic comes in.
   ["GET", /^\/v1\/console\/feed$/, (_m, q) => ok({ events: [...ticked.map(feedEvent), ...feedEvents].slice(0, Number(q.get("limit") ?? 60)) })],

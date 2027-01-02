@@ -1007,7 +1007,7 @@ class Router:
                 raise RoutingError(400, f"'{model.name}' is a{'n' if model.kind[0] in 'aeiou' else ''} {model.kind} model; use "
                                         f"{ENDPOINTS.get(model.kind, 'its own endpoint')}", "invalid_request_error")
             if not team.allows_model(model.name):
-                raise RoutingError(403, f"model '{model.name}' is not allowed for team '{team.name}'", "permission_error")
+                raise RoutingError(403, team.model_refusal(model.name), "permission_error")
             models = [model]
             reason = f"harness requested {model.name}"
             if boundary and not probe and not batch:  # a batch line gets no route_features row (no outcome follows it)

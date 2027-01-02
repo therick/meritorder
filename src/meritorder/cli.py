@@ -12,6 +12,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -1088,6 +1089,52 @@ def _password_login(c: httpx.Client, gateway: str, args) -> None:
     _logged_in(gateway, resp.json())
 
 
+def _admin_call(args, method: str, path: str, body: dict | None = None) -> dict:
+    r = httpx.request(method, f"{_gateway(args)}{path}", json=body, headers={"authorization": f"Bearer {_key(args)}"}, timeout=30)
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = r.text
+        raise SystemExit(f"{r.status_code}: {detail}" + (" (sign in with `meritorder login --admin`)" if r.status_code == 403 else ""))
+    return r.json()
+
+
+def _print_stops(out: dict) -> None:
+    for s in out["stops"]:
+        until = f", until {datetime.fromtimestamp(s['until'], UTC):%Y-%m-%d %H:%M} UTC" if s.get("until") else ""
+        name = "everything" if s["kind"] == "all" else f"{s['kind']} {s['name']}"
+        print(f"stopped: {name}, by {s['by']}{until}" + (f": {s['reason']}" if s.get("reason") else ""))
+    if not out["stops"]:
+        print("nothing is stopped")
+
+
+def cmd_stop(args) -> None:
+    """Kill switches (stops.py): on every gateway within seconds."""
+    if not args.kind:
+        return _print_stops(_admin_call(args, "GET", "/v1/admin/stops"))
+    if (args.kind == "all") != (args.name is None):
+        raise SystemExit("say what to stop: `meritorder stop all`, or a kind and a name (`meritorder stop user pat@example.com`)")
+    _print_stops(_admin_call(args, "POST", "/v1/admin/stops", {"kind": args.kind.replace("-", "_"), "name": args.name or "all",
+                                                               "reason": args.reason, "minutes": args.minutes}))
+
+
+def cmd_resume(args) -> None:
+    if (args.kind == "all") != (args.name is None):
+        raise SystemExit("say what to let run again: `meritorder resume all`, or a kind and a name")
+    _print_stops(_admin_call(args, "DELETE", f"/v1/admin/stops/{args.kind.replace('-', '_')}/{quote(args.name or 'all', safe='')}"))
+
+
+def cmd_revoke(args) -> None:
+    """End every key, console session and laptop sign-in of a person, a team or everyone (stops.py)."""
+    if args.everyone and not args.yes:
+        raise SystemExit("this signs everyone out and ends every key, services' included; add --yes to do it")
+    out = _admin_call(args, "POST", "/v1/admin/revoke", {"user": args.user, "team": args.team, "everyone": args.everyone})
+    print(f"ended {out['keys']} keys, {out['sessions']} console sessions and {out['sign_ins']} laptop and tool sign-ins")
+    if out["not_ended"]:
+        print(f"still working, from the config file: {', '.join(out['not_ended'])}")
+
+
 def cmd_use_key(args) -> None:
     """Save an API key an admin gave you (instead of OIDC login)."""
     save_key(_gateway(args), args.api_key)
@@ -1701,6 +1748,28 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening it")
     lg.add_argument("--port", type=int, help="the local port the browser comes back to (default: a free one)")
     lg.set_defaults(func=cmd_login)
+
+    kinds = ("all", "user", "team", "model", "backend", "tool-server")
+    sp = sub.add_parser("stop", help="stop a person, team, model, backend, tool server or everything, on every gateway; alone, list what's stopped")
+    sp.add_argument("kind", nargs="?", choices=kinds)
+    sp.add_argument("name", nargs="?", help="a person's id, or the name in the configuration")
+    sp.add_argument("--reason", help="callers see it")
+    sp.add_argument("--minutes", type=int, help="let it run again by itself after this long")
+    sp.set_defaults(func=cmd_stop)
+    rs = sub.add_parser("resume", help="lift a stop")
+    rs.add_argument("kind", choices=kinds)
+    rs.add_argument("name", nargs="?")
+    rs.set_defaults(func=cmd_resume)
+    rv = sub.add_parser("revoke", help="end every key and sign-in of a person, a team or everyone")
+    who = rv.add_mutually_exclusive_group(required=True)
+    who.add_argument("--user")
+    who.add_argument("--team")
+    who.add_argument("--everyone", action="store_true")
+    rv.add_argument("--yes", action="store_true")
+    rv.set_defaults(func=cmd_revoke)
+    for cmd in (sp, rs, rv):
+        cmd.add_argument("--gateway")
+        cmd.add_argument("--key", help="an admin's key")
 
     uk = sub.add_parser("use-key", help="save an API key an admin gave you")
     uk.add_argument("api_key")

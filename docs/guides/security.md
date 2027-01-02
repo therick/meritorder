@@ -24,6 +24,44 @@ teams:
 together: requests by screening finding, sessions that read untrusted content, secrets redacted (and written by
 models), tool calls held back, moderation's categories, the audit's injection rate, and each team's settings.
 
+## Kill switches
+
+When a key leaks, an agent runs away or a provider misbehaves, an admin stops it on the **Controls** page or from a terminal
+([decision 125](../decisions/125-kill-switches-reach-every-gateway.md)):
+
+```bash
+meritorder login --admin                                          # once: a sign-in with your admin role
+meritorder stop user pat@example.com --reason "lost laptop"
+meritorder stop model kimi-k3 --minutes 60                        # runs again by itself
+meritorder stop all --reason "incident 4711"
+meritorder stop                                                   # what's stopped
+meritorder resume all
+```
+
+| Stop | New requests | Answers under way |
+|---|---|---|
+| `all`, `user`, `team` | Refused with a 403 and your reason | Cut. Over a WebSocket, the turn under way finishes |
+| `model`, `backend` | Go to another model or provider; refused if none can take them | Finish |
+| `tool-server` | Refused | Finish |
+
+- **How fast:** at once on the gateway you reach, and within about two seconds on the others.
+- **What keeps working:** the console and the admin API, so you can lift it. Provider batch jobs already sent keep running,
+  and GPUs have [their own switch](gpus.md).
+- **It lasts** through restarts and an emptied Redis, until you lift it or its time is up.
+
+**To end credentials** rather than pause someone, `meritorder revoke --user pat@example.com` (or `--team`, or `--everyone --yes`)
+ends their keys, console sessions and laptop sign-ins. They can sign in again. To keep someone out, disable them on the People
+page, or in your identity provider. Keys written in the config file aren't ended; the command names them.
+
+Each of these is in the [audit trail](#audit-trail) and raises an alert.
+
+| What happened | Do |
+|---|---|
+| A laptop is lost | `revoke --user` |
+| Someone's account is taken over | `stop user`, then disable them in the identity provider, then `revoke --user` |
+| A service's key is in a public repository | Revoke that key on the Keys page and make another |
+| You don't know how far it goes | `stop all`, look at the audit trail, then `revoke --everyone --yes` |
+
 ## Audit trail
 
 Every sign-in, and every change to people, keys, settings and GPUs, is recorded with who, when, from where and what

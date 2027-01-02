@@ -53,6 +53,9 @@ ACTIONS = {
     ("POST", "/v1/admin/gpu/{backend}/control"): "gpu.control",
     ("POST", "/v1/admin/gpu/stop-all"): "gpu.stop_all",
     ("POST", "/v1/admin/gpu/resume"): "gpu.resume",
+    ("POST", "/v1/admin/stops"): "stop.set",
+    ("DELETE", "/v1/admin/stops/{kind}/{name}"): "stop.lift",
+    ("POST", "/v1/admin/revoke"): "credentials.revoke",
     ("POST", "/auth/login"): "sign_in.console",
     ("GET", "/auth/sso/callback"): "sign_in.console",
     ("POST", "/auth/exchange"): "sign_in.key",
@@ -75,7 +78,7 @@ REFUSED_PER_SECOND = 20  # logged and kept by each process; the rest are only co
 SECTIONS_THAT_MATTER = ("auth", "backends", "mcp", "safeguards")  # of the config: who gets in, where keys and prompts go
 
 
-@dataclass
+@dataclass(eq=False)
 class Context:
     """One HTTP request, as the trail sees it."""
 
@@ -91,6 +94,10 @@ class Context:
     target: str | None = None
     outcome: str | None = None
     detail: dict = field(default_factory=dict)
+    console: bool = False  # the console's own APIs, which the kill switches leave alone
+    cut: bool = False  # an admin stopped whoever this is for (stops.cut)
+
+    __hash__ = object.__hash__
 
 
 _current: ContextVar[Context | None] = ContextVar("meritorder_request", default=None)
@@ -177,6 +184,13 @@ def alert_for(e: dict) -> str | None:
         hit = sorted({c["path"].split(".")[0] for c in d.get("changes") or []} & set(SECTIONS_THAT_MATTER))
         if hit:
             return f"{who} changed {', '.join(hit)} in the configuration (version {d.get('version')})"
+    if e["action"] == "stop.set":
+        what = "everything" if target == "all" else f"{d.get('kind', '').replace('_', ' ')} {target}"
+        return f"{who} stopped {what}" + (f" for {d['minutes']} minutes" if d.get("minutes") else "") + (f": {d['reason']}" if d.get("reason") else "")
+    if e["action"] == "stop.lift":
+        return f"{who} lifted the stop on {'everything' if target == 'all' else target}"
+    if e["action"] == "credentials.revoke":
+        return f"{who} ended the keys and sign-ins of {target}"
     if e["action"] == "person.two_factor_reset":
         return f"{who} turned off two-factor sign-in for {target}"
     if e["action"] == "sign_in.console" and d.get("static_key"):
@@ -236,10 +250,19 @@ class RequestContext:
 
         watched = (path not in CHANGES_NOTHING and scope["type"] == "http"
                    and ((method not in SAFE and path.startswith(WATCHED)) or path == "/auth/sso/callback"))
+        c.console = not path.startswith(("/v1/", "/mcp/", "/v2/")) or path.startswith(("/v1/admin/", "/v1/reports/", "/v1/console/", "/v1/me/"))
+        if scope["type"] == "http":
+            self.gateway.running[c] = asyncio.current_task()
         try:
             await self.app(scope, receive, watching if scope["type"] == "http" else send)
         finally:
+            self.gateway.running.pop(c, None)
             try:
+                if self.gateway.announcements.outbox:
+                    try:
+                        await asyncio.shield(self.gateway.announcements.send(self.gateway.state))
+                    except Exception as e:  # noqa: BLE001 (stops.follow sends it again)
+                        log.warning("couldn't tell the other gateways about a changed credential yet: %s", type(e).__name__)
                 if watched and status not in (404, 405) or c.action:
                     event = event_of(c, status)
                     await asyncio.shield(record(self.gateway, event))

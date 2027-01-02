@@ -16,6 +16,8 @@ import asyncio
 import json
 import os
 
+from . import trail
+
 # /auth/ and /oauth/ answer without a key (sign-in, an agent's client registration and token exchange): what they take is
 # a few fields, and 32 MB of nested JSON costs some 700 MB to parse.
 SMALL = (("/auth/", 64 * 1024), ("/oauth/", 64 * 1024), ("/scim/", 1024 * 1024))
@@ -148,20 +150,23 @@ class Stopping:
         try:
             await self.app(scope, recv, snd)
         except asyncio.CancelledError as e:
-            if not server_cut(e):
+            by_admin = (c := trail.current()) is not None and c.cut and not server_cut(e)  # a kill switch (stops.cut)
+            if not server_cut(e) and not by_admin:
                 raise
-            self.gateway.stopping = True
+            if not by_admin:
+                self.gateway.stopping = True
+            status, kind, message = ((403, "permission_error", self.gateway.stops.refusal(c.principal) or "stopped by an admin") if by_admin
+                                     else (503, "overloaded_error", "this gateway is stopping; send the request again"))
             task = asyncio.current_task()
             while task is not None and task.cancelling():
                 task.uncancel()  # taken here: the request ends below, and nothing further is to be cancelled
             try:
                 async with asyncio.timeout(2):
                     if not sent["started"]:
-                        body = json.dumps({"error": {"message": "this gateway is stopping; send the request again", "type": "overloaded_error",
-                                                     "code": 503}}).encode()
-                        await send({"type": "http.response.start", "status": 503,
+                        body = json.dumps({"error": {"message": message, "type": kind, "code": status}}).encode()
+                        await send({"type": "http.response.start", "status": status,
                                     "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
-                                                (b"retry-after", b"1"), (b"connection", b"close")]})
+                                                *([] if by_admin else [(b"retry-after", b"1")]), (b"connection", b"close")]})
                         await send({"type": "http.response.body", "body": body, "more_body": False})
                     elif not sent["done"]:
                         await send({"type": "http.response.body", "body": b"", "more_body": False})

@@ -291,6 +291,8 @@ class Authenticator:
             from .state import MemoryState
 
             self.groups = GoogleGroups(cfg.auth.oidc, store, state if state is not None else MemoryState(), forget=self.forget_user)
+        self.stops = None  # kill switches and word of changed credentials (stops.py), set by the gateway
+        self.announcements = None
         self._cache: dict[str, tuple[Principal, float]] = {}
         self._sessions: dict[str, tuple[Principal, float]] = {}  # console sessions, by the cookie's hash
         # Agents' MCP sign-ins (oauth.py), by the access token's hash: apart from keys', so a token never passes as a key.
@@ -306,13 +308,16 @@ class Authenticator:
             found.append(Principal(user_id=BOOTSTRAP_USER, team="default", role="admin"))
         return found
 
-    async def authenticate(self, headers: dict[str, str], load_test: bool = False) -> Principal:
+    async def authenticate(self, headers: dict[str, str], load_test: bool = False, console: bool = False) -> Principal:
         """``load_test``: the caller is the chat path (proxy.Gateway.handle), the only one a load test's key may use: its
-        requests go to a fake provider there, and everywhere else they would reach a real one (loadtest.py)."""
+        requests go to a fake provider there, and everywhere else they would reach a real one (loadtest.py).
+        ``console``: for the console's APIs, which the kill switches (stops.py) leave alone."""
         principal = await self._authenticate(headers)
         if principal.tags.get(LOAD_TEST_TAG) and not load_test:
             raise AuthError(403, "a load test's key works only for /v1/messages and /v1/chat/completions")
         trail.acting(principal)
+        if not console and self.stops is not None:
+            self.stops.check(principal)
         return principal
 
     async def _authenticate(self, headers: dict[str, str]) -> Principal:
@@ -347,6 +352,9 @@ class Authenticator:
         if token and token.startswith("mo-mcp-"):
             principal = await self.by_access_token(token)
             if principal:
+                trail.acting(principal)
+                if self.stops is not None:
+                    self.stops.check(principal)
                 return principal
             try:
                 principal = await self.by_key_hash(hash_key(token))  # a key that happens to start the same way
@@ -412,7 +420,7 @@ class Authenticator:
         request can do either: the gateway allows no other origin)."""
         headers = {k.lower(): v for k, v in request.headers.items()}
         if bearer_token(headers):
-            return await self.authenticate(headers)
+            return await self.authenticate(headers, console=True)
         token = session_token(request)
         if not token:
             raise AuthError(401, "sign in to the console, or send 'Authorization: Bearer <key>'")
@@ -452,6 +460,7 @@ class Authenticator:
 
     def forget_session(self, token: str) -> None:
         self._sessions.pop(hash_key(token), None)
+        self._tell("session", hash_key(token))
 
     async def _apply_user_record(self, p: Principal, key_role: str | None = None, only_team: str | None = None) -> Principal:
         """The user's record (from the sign-in mappings at login, or set by an admin) decides team and role, so moving
@@ -504,7 +513,32 @@ class Authenticator:
         return Principal(user_id=p.user_id, team=user.get("team") or p.team, role=lower_role(user.get("role") or p.role, p.role),
                          key_id=p.key_id, tags=p.tags, budget_usd_month=p.budget_usd_month if limit is None else limit)
 
+    def _tell(self, kind: str, name: str) -> None:
+        if self.announcements is not None:
+            self.announcements.outbox.append((kind, name))
+
+    def hear(self, kind: str, name: str) -> None:
+        """Another gateway changed a credential: drop it here too, without telling everyone again."""
+        mine, self.announcements = self.announcements, None
+        try:
+            if kind == "user":
+                self.forget_user(name)
+            elif kind == "key":
+                self.forget(name)
+            elif kind == "session":
+                self._sessions.pop(name, None)
+            elif kind == "all":
+                self.forget_everything()
+        finally:
+            self.announcements = mine
+
+    def forget_everything(self) -> None:
+        for cache in (self._cache, self._sessions, self._grants, self._limits):
+            cache.clear()
+        self._tell("all", "")
+
     def forget_user(self, user_id: str) -> None:
+        self._tell("user", user_id)
         self._limits.pop(user_id, None)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
@@ -512,8 +546,9 @@ class Authenticator:
                     cache.pop(h, None)
 
     def forget(self, key_id: str) -> None:
-        """Drop a key from the lookup cache (after revocation) so it stops working at once on this gateway, with the
-        console sessions opened with it."""
+        """Drop a key from the lookup cache (after revocation) so it stops working at once on this gateway, and within
+        seconds on the others (stops.Announcements), with the console sessions opened with it."""
+        self._tell("key", key_id)
         for cache in (self._cache, self._sessions, self._grants):
             for h, (principal, _) in list(cache.items()):
                 if principal.key_id == key_id:

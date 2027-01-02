@@ -195,6 +195,21 @@ test("Reports → Security shows findings, redactions and the audit", async ({ p
   await expect(page.getByText(/after untrusted content: sent to the safer models/)).toBeVisible();
 });
 
+test("a kill switch stops a team with a reason, and is lifted", async ({ page }) => {
+  await page.goto("./#controls");
+  await page.getByRole("button", { name: "Stop something" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "What to stop" }).click();
+  await page.getByRole("option", { name: "A team" }).click();
+  await dialog.getByLabel("Team", { exact: true }).fill("platform");
+  await dialog.getByLabel("Reason (optional)").fill("Leaked key");
+  await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+  const row = page.getByRole("row", { name: /platform.*Leaked key/ });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Let it run again" }).click();
+  await expect(page.getByText(/Nothing is stopped/)).toBeVisible();
+});
+
 test("the audit trail filters by kind, and a refused request is found by its id", async ({ page }) => {
   await page.goto("./#reports/audit");
   await expect(page.getByText("teams.platform.budget_usd_month: 4000 → 5000")).toBeVisible();

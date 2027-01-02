@@ -30,6 +30,7 @@ from . import ocr as ocr_api
 from .accounts import password_key
 from .proxy import MAX_TAGS
 from .admin import build_router as build_admin_router
+from . import stops
 from .trail import RequestContext, build_router as build_trail_router
 from .batches.api import build_router as build_batches_router
 from .console import build_router as build_console_router
@@ -138,6 +139,11 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
 
         follower = asyncio.create_task(follow_controller())
         publisher = asyncio.create_task(publish_load())
+        try:
+            await stops.load(gw)  # before the first request: a restarted gateway mustn't let through what was stopped
+        except Exception:
+            log.exception("could not read the kill switches")
+        switches = asyncio.create_task(stops.follow(gw))
         saver = asyncio.create_task(save_learned())
         groups = asyncio.create_task(follow_google_groups(gw))  # idles unless Google sign-in reads groups
         batches = asyncio.create_task(poll_batches()) if gw.store.kind == "memory" else None
@@ -145,6 +151,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
         yield
         follower.cancel()
         publisher.cancel()
+        switches.cancel()
         saver.cancel()
         groups.cancel()
         for task in (batches, stored):
@@ -474,6 +481,7 @@ def create_app(cfg: Config | None = None, gateway: Gateway | None = None) -> Fas
     app.include_router(build_accounts_router(gw))
     app.include_router(build_admin_router(gw))
     app.include_router(build_trail_router(gw))
+    app.include_router(stops.build_router(gw))
     app.include_router(build_console_router(gw))
     app.include_router(build_scim_router(gw))
     app.include_router(build_controls_router(gw))

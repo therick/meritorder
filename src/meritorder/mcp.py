@@ -517,6 +517,8 @@ class McpGateway:
         team = cfg.team(p.team)
         if not team.mcp.allows_server(srv.name):
             return _error(403, f"team '{p.team}' may not use MCP server '{srv.name}'")
+        if why := self.gw.stops.why("tool_server", srv.name):
+            return _error(403, why)
         sid = request.headers.get("mcp-session-id")
         if sid:
             owner = await self.session_owner(srv, sid)
